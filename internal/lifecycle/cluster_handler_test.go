@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -44,7 +43,7 @@ func expectNotDone(t *testing.T, c *Controller, within time.Duration) {
 
 func TestClusterHandler_FreshMessageTriggersRestart(t *testing.T) {
 	startedAt := time.Now().Add(-time.Minute)
-	c := NewController(RoleWorker)
+	c := NewController()
 	h := NewClusterHandler(c, startedAt, logger.NewNop())
 	h.delay = 20 * time.Millisecond
 
@@ -58,7 +57,7 @@ func TestClusterHandler_FreshMessageTriggersRestart(t *testing.T) {
 
 func TestClusterHandler_IgnoresMessageOlderThanStart(t *testing.T) {
 	startedAt := time.Now()
-	c := NewController(RoleWorker)
+	c := NewController()
 	h := NewClusterHandler(c, startedAt, logger.NewNop())
 	h.delay = 10 * time.Millisecond
 
@@ -68,20 +67,8 @@ func TestClusterHandler_IgnoresMessageOlderThanStart(t *testing.T) {
 	expectNotDone(t, c, 100*time.Millisecond)
 }
 
-func TestClusterHandler_SingleModeRejects(t *testing.T) {
-	c := NewController(RoleSingle)
-	h := NewClusterHandler(c, time.Now().Add(-time.Minute), logger.NewNop())
-	h.delay = 10 * time.Millisecond
-
-	err := h.Handle(context.Background(), restartMsg(time.Now()))
-	if !errors.Is(err, ErrRestartUnsupported) {
-		t.Fatalf("Handle = %v, want ErrRestartUnsupported", err)
-	}
-	expectNotDone(t, c, 100*time.Millisecond)
-}
-
 func TestClusterHandler_DuplicateTriggersOnce(t *testing.T) {
-	c := NewController(RoleWorker)
+	c := NewController()
 	h := NewClusterHandler(c, time.Now().Add(-time.Minute), logger.NewNop())
 	h.delay = 10 * time.Millisecond
 
@@ -96,7 +83,7 @@ func TestClusterHandler_DuplicateTriggersOnce(t *testing.T) {
 }
 
 func TestClusterHandler_UnknownTypeIsError(t *testing.T) {
-	c := NewController(RoleWorker)
+	c := NewController()
 	h := NewClusterHandler(c, time.Now().Add(-time.Minute), logger.NewNop())
 	m := restartMsg(time.Now())
 	m.Type = "shutdown"
@@ -107,7 +94,7 @@ func TestClusterHandler_UnknownTypeIsError(t *testing.T) {
 }
 
 func TestClusterHandler_NilLoggerDoesNotPanic(t *testing.T) {
-	c := NewController(RoleWorker)
+	c := NewController()
 	h := NewClusterHandler(c, time.Now().Add(-time.Minute), nil)
 	h.delay = 10 * time.Millisecond
 	if err := h.Handle(context.Background(), restartMsg(time.Now())); err != nil {

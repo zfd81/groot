@@ -445,7 +445,7 @@ func TestPrintStatusOutput_ProcessInfo(t *testing.T) {
 func TestProcessModeLabel(t *testing.T) {
 	cases := map[string]string{
 		"supervised": "监督进程 + 工作进程（支持重启）",
-		"single":     "单进程（不支持重启）",
+		"single":     "single",
 		"":           "",
 		"weird":      "weird",
 	}

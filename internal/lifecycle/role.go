@@ -11,18 +11,12 @@ const (
 	RoleSupervisor Role = iota
 	// RoleWorker 工作进程：由监督进程拉起，承担全部业务，支持重启。
 	RoleWorker
-	// RoleSingle 单进程：直接承担全部业务，没有监督进程，不支持重启。
-	RoleSingle
 )
 
-// DetectRole 按优先级判定角色：环境变量 GROOT_SUPERVISED=1 → Worker；
-// 否则 --single-process → Single；否则 Supervisor。
-func DetectRole(supervisedEnv string, singleFlag bool) Role {
+// DetectRole 判定角色：环境变量 GROOT_SUPERVISED=1 → Worker；否则 Supervisor。
+func DetectRole(supervisedEnv string) Role {
 	if supervisedEnv == "1" {
 		return RoleWorker
-	}
-	if singleFlag {
-		return RoleSingle
 	}
 	return RoleSupervisor
 }
@@ -32,14 +26,7 @@ func (r Role) ProcessMode() string {
 	switch r {
 	case RoleWorker:
 		return "supervised"
-	case RoleSingle:
-		return "single"
 	default:
 		return "supervisor"
 	}
-}
-
-// RestartSupported 只有工作进程支持重启：以退出码 3 退出后由监督进程拉起。
-func (r Role) RestartSupported() bool {
-	return r == RoleWorker
 }

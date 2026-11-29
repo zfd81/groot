@@ -41,10 +41,9 @@ import (
 )
 
 var (
-	port          int
-	showHelp      bool
-	showVersion   bool
-	singleProcess bool
+	port        int
+	showHelp    bool
+	showVersion bool
 )
 
 func init() {
@@ -54,7 +53,6 @@ func init() {
 	flag.BoolVar(&showHelp, "help", false, "显示帮助")
 	flag.BoolVar(&showVersion, "v", false, "显示版本")
 	flag.BoolVar(&showVersion, "version", false, "显示版本")
-	flag.BoolVar(&singleProcess, "single-process", false, "单进程运行（无监督进程，不支持重启）")
 }
 
 func main() {
@@ -101,7 +99,7 @@ func main() {
 	}
 
 	// No subcommand: 按角色启动
-	role := lifecycle.DetectRole(os.Getenv(lifecycle.EnvSupervised), singleProcess)
+	role := lifecycle.DetectRole(os.Getenv(lifecycle.EnvSupervised))
 	if role == lifecycle.RoleSupervisor {
 		os.Exit(runSupervisor())
 	}
@@ -267,7 +265,7 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 	}
 	log.Info("进程模式", zap.String("mode", role.ProcessMode()), zap.Int("pid", os.Getpid()))
 	startedAt := time.Now()
-	ctrl := lifecycle.NewController(role)
+	ctrl := lifecycle.NewController()
 
 	// Initialize skills via eino skill middleware
 	skillsDir := filepath.Join(homeDir, "skills")
@@ -548,7 +546,7 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 		}
 	}()
 
-	// 停止来源 2：监督进程关闭了 stdin 管道（仅受监督模式；单进程的 stdin 可能是终端或 /dev/null）
+	// 停止来源 2：监督进程关闭了 stdin 管道（仅工作进程）
 	if role == lifecycle.RoleWorker {
 		lifecycle.WatchStdin(os.Stdin, func() {
 			log.Info("监督进程已关闭管道，准备关闭")
@@ -630,7 +628,6 @@ func printHelp() {
 	fmt.Println()
 	fmt.Println("选项:")
 	fmt.Println("  -p, --port <port> HTTP端口 (默认配置文件值)")
-	fmt.Println("  --single-process  单进程运行（无监督进程，不支持 Web 重启；调试或容器托管场景使用）")
 	fmt.Println("  -h, --help        显示帮助")
 	fmt.Println("  -v, --version     显示版本")
 	fmt.Println()
@@ -668,5 +665,4 @@ func printHelp() {
 	fmt.Println("  groot tail -n 50 -l error     # 显示最近 50 行错误日志")
 	fmt.Println("  groot plugins                 # 进入 Python 插件环境")
 	fmt.Println("  groot plugins init            # 初始化 Python 插件环境")
-	fmt.Println("  groot --single-process        # 单进程运行，不启动监督进程")
 }

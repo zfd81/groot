@@ -110,10 +110,6 @@ async function doRestart(m: ClusterMemberInfo) {
       void load(true)
       return
     }
-    if (e instanceof ApiError && e.code === 'restart_unsupported') {
-      ElNotification.warning({ title: t('cluster.restartTitle'), message: t('cluster.restartUnsupported') })
-      return
-    }
     const message = e instanceof ApiError || e instanceof Error ? e.message : String(e)
     ElNotification.error({ title: t('cluster.restartTitle'), message })
   } finally {

@@ -31,27 +31,25 @@ type RestartSender interface {
 // 成员数据直接来自 cluster_members 表：过期成员由 leader 的心跳循环清理，
 // 因此这里读到的即为当前存活成员，无需在查询侧再按超时过滤。
 type ClusterHandler struct {
-	members          repo.MemberRepo
-	selfID           func() string
-	sender           RestartSender
-	restartSupported bool
-	log              *logger.Logger
+	members repo.MemberRepo
+	selfID  func() string
+	sender  RestartSender
+	log     *logger.Logger
 }
 
 // NewClusterHandler 构造 ClusterHandler。
 //   - members 为 nil（未启用集群）时列表为空、重启一律 404
 //   - selfID 返回本实例 reg_id；nil 视为未注册（空串）
 //   - sender 为 nil 时重启端点返回 500；调用方须传 nil 接口而非 nil 的 *cluster.MessageService（typed-nil 会绕过判空）
-//   - restartSupported 为本实例是否支持重启（工作进程模式为 true）
 //   - log 为 nil 时用 NewNop() 兜底
-func NewClusterHandler(members repo.MemberRepo, selfID func() string, sender RestartSender, restartSupported bool, log *logger.Logger) *ClusterHandler {
+func NewClusterHandler(members repo.MemberRepo, selfID func() string, sender RestartSender, log *logger.Logger) *ClusterHandler {
 	if log == nil {
 		log = logger.NewNop()
 	}
 	if selfID == nil {
 		selfID = func() string { return "" }
 	}
-	return &ClusterHandler{members: members, selfID: selfID, sender: sender, restartSupported: restartSupported, log: log}
+	return &ClusterHandler{members: members, selfID: selfID, sender: sender, log: log}
 }
 
 // Serve 输出 200 JSON：{"members":[{reg_id,role,address,pid,heartbeat_at,created_at}],"self":"<reg_id>"}
@@ -114,11 +112,6 @@ func (h *ClusterHandler) Restart(ctx context.Context, rc *app.RequestContext) {
 	}
 
 	self := regID == h.selfID()
-	if self && !h.restartSupported {
-		errbody.Write(rc, 409, "实例以单进程模式运行，不支持重启",
-			errbody.TypeInvalidRequest, "", "restart_unsupported")
-		return
-	}
 	if h.sender == nil {
 		h.log.Error("集群消息服务未挂接，无法投递重启指令")
 		errbody.Write(rc, 500, "集群消息服务不可用", errbody.TypeAPI, "", errbody.CodeInternalError)

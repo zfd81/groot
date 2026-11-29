@@ -1,7 +1,6 @@
 package lifecycle
 
 import (
-	"errors"
 	"sync"
 )
 
@@ -13,10 +12,6 @@ const (
 	// 取 3：1 是通用错误，2 是 Go 运行时 panic 与 flag 解析失败的退出码。
 	ExitRestart = 3
 )
-
-// ErrRestartUnsupported 在没有监督进程的模式下请求重启时返回：
-// 此时以 ExitRestart 退出等同于停机，必须拒绝。
-var ErrRestartUnsupported = errors.New("lifecycle: 实例以单进程模式运行，不支持重启")
 
 // Reason 是工作进程停止的原因。
 type Reason int
@@ -53,16 +48,15 @@ func (r Reason) ExitCode() int {
 // Controller 把工作进程的所有停止来源收敛为唯一出口：
 // 只有第一个到达的原因生效，之后的请求被忽略，保证关闭流程不会重入。
 type Controller struct {
-	role   Role
 	once   sync.Once
 	mu     sync.RWMutex
 	reason Reason
 	done   chan Reason
 }
 
-// NewController 创建控制器。role 决定是否接受重启请求。
-func NewController(role Role) *Controller {
-	return &Controller{role: role, done: make(chan Reason, 1)}
+// NewController 创建控制器。
+func NewController() *Controller {
+	return &Controller{done: make(chan Reason, 1)}
 }
 
 // RequestStop 请求以给定原因停止。只有第一次调用生效。传入 ReasonNone 会被忽略。
@@ -78,18 +72,9 @@ func (c *Controller) RequestStop(r Reason) {
 	})
 }
 
-// RequestRestart 请求重启。非工作进程模式返回 ErrRestartUnsupported 且不改变状态。
-func (c *Controller) RequestRestart() error {
-	if !c.role.RestartSupported() {
-		return ErrRestartUnsupported
-	}
+// RequestRestart 请求以重启原因停止。
+func (c *Controller) RequestRestart() {
 	c.RequestStop(ReasonRestart)
-	return nil
-}
-
-// RestartSupported 报告当前角色是否接受重启请求（供消息处理器在调度前判断）。
-func (c *Controller) RestartSupported() bool {
-	return c.role.RestartSupported()
 }
 
 // Done 返回一个通道，首次停止请求到达时收到其原因；只会发送一次。

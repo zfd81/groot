@@ -324,7 +324,6 @@ export default {
     restartAccepted: '已向 {address} 发出重启指令',
     restartSelfWaiting: '实例重启中，完成后将跳转到登录页…',
     restartMemberGone: '该实例已不在集群中',
-    restartUnsupported: '该实例以单进程模式运行，不支持重启',
     restartTimeout: '{address} 未在预期时间内恢复，请检查其日志与运行模式',
     restartSelfTimeout: '实例未在预期时间内恢复，请检查服务日志',
   },

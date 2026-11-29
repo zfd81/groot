@@ -55,7 +55,7 @@ func NewServer(
 	syncResources repo.ResourceRepo, // 配置同步的远端仓储；SQLite 单机模式下为 nil（同步禁用）
 	settings *setting.Settings, // 配置对象：YAML 与配置表的统一读取入口
 	clusterInst *cluster.Cluster, // 集群实例：提供本机 reg_id 与消息发送能力
-	role lifecycle.Role, // 进程角色：决定健康检查的 process_mode 与是否支持重启
+	role lifecycle.Role, // 进程角色：决定健康检查的 process_mode
 	pluginMgr *plugin.Manager, // Python 插件管理器；为 nil 时不代理插件、健康检查不含 plugins 项
 ) *Server {
 	// 放宽框架自身的请求体上限，200MB 硬上限由下面的 BodyLimit 中间件统一执行并以
@@ -132,7 +132,7 @@ func NewServer(
 	if ms := clusterInst.MessageService(); ms != nil {
 		restartSender = ms
 	}
-	clusterH := handler.NewClusterHandler(members, clusterInst.RegID, restartSender, role.RestartSupported(), log)
+	clusterH := handler.NewClusterHandler(members, clusterInst.RegID, restartSender, log)
 	logsH := handler.NewLogsHandler(cfg.Logging)
 
 	// 文件面板：home 目录解析失败时禁用该功能（不影响其他路由）

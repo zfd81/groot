@@ -53,18 +53,13 @@ func (h *ClusterHandler) Handle(ctx context.Context, msg cluster.Message) error 
 			zap.Time("started_at", h.startedAt))
 		return nil
 	}
-	if !h.ctrl.RestartSupported() {
-		return ErrRestartUnsupported
-	}
 	h.log.Info("收到重启指令",
 		zap.Int64("msg_id", msg.ID),
 		zap.String("source", msg.SourceInstance),
 		zap.Any("payload", msg.Payload),
 		zap.Duration("delay", h.delay))
 	time.AfterFunc(h.delay, func() {
-		if err := h.ctrl.RequestRestart(); err != nil {
-			h.log.Error("触发重启失败", zap.Error(err))
-		}
+		h.ctrl.RequestRestart()
 	})
 	return nil
 }

@@ -112,13 +112,11 @@
 
 | 测试函数 | 测试内容 |
 |---------|---------|
-| TestDetectRole | 环境变量 / --single-process / 默认 → Worker / Single / Supervisor |
-| TestRole_ProcessMode | 角色到 supervised / single / supervisor 字符串 |
-| TestRole_RestartSupported | 只有 Worker 支持重启 |
+| TestDetectRole | 环境变量 / 默认 → Worker / Supervisor |
+| TestRole_ProcessMode | 角色到 supervised / supervisor 字符串 |
 | TestController_FirstReasonWins | 第一个停止原因生效，后续忽略 |
 | TestController_RestartReason | RequestRestart → ReasonRestart |
 | TestController_NotStoppingInitially | 初始无停止原因 |
-| TestController_SingleRejectsRestart | 单进程模式拒绝重启且不改变状态 |
 | TestController_RequestStopNoneIsIgnored | RequestStop(ReasonNone) 被忽略，不消耗 Once |
 | TestReason_ExitCode | signal / supervisor_closed → 0，restart → 3 |
 | TestReason_String | 原因字符串 |
@@ -137,7 +135,6 @@
 | TestExitCodeOf | Wait 错误到退出码 |
 | TestClusterHandler_FreshMessageTriggersRestart | 先返回成功，延迟后触发重启 |
 | TestClusterHandler_IgnoresMessageOlderThanStart | 早于进程启动的指令被忽略 |
-| TestClusterHandler_SingleModeRejects | 单进程模式返回 ErrRestartUnsupported |
 | TestClusterHandler_DuplicateTriggersOnce | 重复指令只触发一次 |
 | TestClusterHandler_UnknownTypeIsError | 未知类型报错 |
 | TestClusterHandler_NilLoggerDoesNotPanic | nil logger 兜底 |
@@ -148,7 +145,6 @@
 |---------|---------|
 | TestClusterHandler_SelfField | 响应含本机 reg_id，未注册时为空串 |
 | TestRestart_UnknownMember404 | 未知 reg_id → 404 member_not_found，不发消息 |
-| TestRestart_SelfUnsupported409 | 本机单进程模式 → 409 restart_unsupported |
 | TestRestart_OtherMemberSendsPointToPoint | 202；消息类型 / 模块 / 目标 / 优先级 / Payload / 有效期正确 |
 | TestRestart_SelfSupported202 | 本机重启同样走消息投递，self=true |
 | TestRestart_SenderError500 | 发送失败 → 500，不泄漏底层错误 |
@@ -163,7 +159,7 @@
 |---------|---------|
 | TestEnvironmentInfo（`internal/api/handler/health_test.go`） | environment 含 pid / process_mode |
 | TestPrintStatusOutput_ProcessInfo（`internal/cmd/status_test.go`） | status 输出进程模式与 PID |
-| TestProcessModeLabel（`internal/cmd/status_test.go`） | 模式字符串到中文说明 |
+| TestProcessModeLabel（`internal/cmd/status_test.go`） | 模式字符串到中文说明，未知值原样返回 |
 
 ---
 

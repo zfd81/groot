@@ -88,7 +88,7 @@ func TestClusterHandler_ListsLeaderFirst(t *testing.T) {
 		{RegID: "n-002", Role: cluster.RoleLeader, Host: "10.0.0.2", Port: 9090, Pid: 22, HeartbeatAt: beat, CreatedAt: joined},
 	}}
 
-	resp := decodeCluster(t, serveCluster(NewClusterHandler(fake, nil, nil, false, logger.NewNop())))
+	resp := decodeCluster(t, serveCluster(NewClusterHandler(fake, nil, nil, logger.NewNop())))
 
 	if len(resp.Members) != 3 {
 		t.Fatalf("expected 3 members, got %d: %+v", len(resp.Members), resp.Members)
@@ -121,7 +121,7 @@ func TestClusterHandler_ListsLeaderFirst(t *testing.T) {
 // TestClusterHandler_NilRepo 验证未启用集群（members 为 nil）时返回 200 空列表，
 // 且 members 字段是 [] 而非 null，前端可直接遍历。
 func TestClusterHandler_NilRepo(t *testing.T) {
-	rc := serveCluster(NewClusterHandler(nil, nil, nil, false, logger.NewNop()))
+	rc := serveCluster(NewClusterHandler(nil, nil, nil, logger.NewNop()))
 	resp := decodeCluster(t, rc)
 
 	if len(resp.Members) != 0 {
@@ -134,7 +134,7 @@ func TestClusterHandler_NilRepo(t *testing.T) {
 
 // TestClusterHandler_EmptyList 验证仓库返回空切片时同样输出 [] 而非 null。
 func TestClusterHandler_EmptyList(t *testing.T) {
-	rc := serveCluster(NewClusterHandler(&fakeMemberRepo{}, nil, nil, false, logger.NewNop()))
+	rc := serveCluster(NewClusterHandler(&fakeMemberRepo{}, nil, nil, logger.NewNop()))
 	decodeCluster(t, rc)
 
 	if body := string(rc.Response.Body()); !contains(body, `"members":[]`) {
@@ -145,7 +145,7 @@ func TestClusterHandler_EmptyList(t *testing.T) {
 // TestClusterHandler_RepoError 验证查询失败返回 500，且不泄漏底层错误细节。
 func TestClusterHandler_RepoError(t *testing.T) {
 	fake := &fakeMemberRepo{err: errors.New("db connection refused")}
-	rc := serveCluster(NewClusterHandler(fake, nil, nil, false, logger.NewNop()))
+	rc := serveCluster(NewClusterHandler(fake, nil, nil, logger.NewNop()))
 
 	assertEnvelopeError(t, rc, 500, errbody.TypeAPI, errbody.CodeInternalError)
 	if body := string(rc.Response.Body()); contains(body, "db connection refused") {
@@ -158,7 +158,7 @@ func TestClusterHandler_NilLogger(t *testing.T) {
 	fake := &fakeMemberRepo{members: []*repo.Member{
 		{RegID: "n-001", Role: cluster.RoleLeader, Host: "127.0.0.1", Port: 8080},
 	}}
-	resp := decodeCluster(t, serveCluster(NewClusterHandler(fake, nil, nil, false, nil)))
+	resp := decodeCluster(t, serveCluster(NewClusterHandler(fake, nil, nil, nil)))
 
 	if len(resp.Members) != 1 || resp.Members[0].Address != "127.0.0.1:8080" {
 		t.Errorf("unexpected members: %+v", resp.Members)
@@ -206,12 +206,12 @@ func TestClusterHandler_SelfField(t *testing.T) {
 	fake := &fakeMemberRepo{members: []*repo.Member{
 		{RegID: "n-001", Role: cluster.RoleLeader, Host: "10.0.0.1", Port: 8080},
 	}}
-	resp := decodeCluster(t, serveCluster(NewClusterHandler(fake, fixedSelfID("n-001"), nil, true, logger.NewNop())))
+	resp := decodeCluster(t, serveCluster(NewClusterHandler(fake, fixedSelfID("n-001"), nil, logger.NewNop())))
 	if resp.Self != "n-001" {
 		t.Errorf("Self = %q, want n-001", resp.Self)
 	}
 	// 未注册集群（selfID 为 nil）时 self 为空串且字段仍存在
-	rc := serveCluster(NewClusterHandler(nil, nil, nil, false, logger.NewNop()))
+	rc := serveCluster(NewClusterHandler(nil, nil, nil, logger.NewNop()))
 	if body := string(rc.Response.Body()); !contains(body, `"self":""`) {
 		t.Errorf("expected self:\"\" in body, got %s", body)
 	}
@@ -220,20 +220,10 @@ func TestClusterHandler_SelfField(t *testing.T) {
 func TestRestart_UnknownMember404(t *testing.T) {
 	fake := &fakeMemberRepo{members: []*repo.Member{{RegID: "n-001", Host: "10.0.0.1", Port: 8080}}}
 	s := &fakeSender{}
-	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, true, logger.NewNop()), "n-999")
+	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, logger.NewNop()), "n-999")
 	assertEnvelopeError(t, rc, 404, errbody.TypeInvalidRequest, "member_not_found")
 	if len(s.sent) != 0 {
 		t.Errorf("未知成员不应发送消息，sent=%+v", s.sent)
-	}
-}
-
-func TestRestart_SelfUnsupported409(t *testing.T) {
-	fake := &fakeMemberRepo{members: []*repo.Member{{RegID: "n-001", Host: "10.0.0.1", Port: 8080}}}
-	s := &fakeSender{}
-	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, false, logger.NewNop()), "n-001")
-	assertEnvelopeError(t, rc, 409, errbody.TypeInvalidRequest, "restart_unsupported")
-	if len(s.sent) != 0 {
-		t.Errorf("单进程模式本机不应发送消息，sent=%+v", s.sent)
 	}
 }
 
@@ -244,7 +234,7 @@ func TestRestart_OtherMemberSendsPointToPoint(t *testing.T) {
 	}}
 	s := &fakeSender{}
 	before := time.Now()
-	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, true, logger.NewNop()), "n-002")
+	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, logger.NewNop()), "n-002")
 	if got := rc.Response.StatusCode(); got != 202 {
 		t.Fatalf("expected 202, got %d body=%s", got, rc.Response.Body())
 	}
@@ -279,7 +269,7 @@ func TestRestart_OtherMemberSendsPointToPoint(t *testing.T) {
 func TestRestart_SelfSupported202(t *testing.T) {
 	fake := &fakeMemberRepo{members: []*repo.Member{{RegID: "n-001", Host: "10.0.0.1", Port: 8080}}}
 	s := &fakeSender{}
-	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, true, logger.NewNop()), "n-001")
+	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, logger.NewNop()), "n-001")
 	if got := rc.Response.StatusCode(); got != 202 {
 		t.Fatalf("expected 202, got %d body=%s", got, rc.Response.Body())
 	}
@@ -296,7 +286,7 @@ func TestRestart_SelfSupported202(t *testing.T) {
 func TestRestart_SenderError500(t *testing.T) {
 	fake := &fakeMemberRepo{members: []*repo.Member{{RegID: "n-002", Host: "10.0.0.2", Port: 8080}}}
 	s := &fakeSender{err: errors.New("db down")}
-	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, true, logger.NewNop()), "n-002")
+	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, logger.NewNop()), "n-002")
 	assertEnvelopeError(t, rc, 500, errbody.TypeAPI, errbody.CodeInternalError)
 	if body := string(rc.Response.Body()); contains(body, "db down") {
 		t.Errorf("不应泄漏底层错误: %s", body)
@@ -305,19 +295,19 @@ func TestRestart_SenderError500(t *testing.T) {
 
 func TestRestart_NoSender500(t *testing.T) {
 	fake := &fakeMemberRepo{members: []*repo.Member{{RegID: "n-002", Host: "10.0.0.2", Port: 8080}}}
-	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), nil, true, logger.NewNop()), "n-002")
+	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), nil, logger.NewNop()), "n-002")
 	assertEnvelopeError(t, rc, 500, errbody.TypeAPI, errbody.CodeInternalError)
 }
 
 func TestRestart_NilRepo404(t *testing.T) {
-	rc := serveRestart(NewClusterHandler(nil, nil, &fakeSender{}, true, logger.NewNop()), "n-001")
+	rc := serveRestart(NewClusterHandler(nil, nil, &fakeSender{}, logger.NewNop()), "n-001")
 	assertEnvelopeError(t, rc, 404, errbody.TypeInvalidRequest, "member_not_found")
 }
 
 func TestRestart_RepoError500(t *testing.T) {
 	fake := &fakeMemberRepo{err: errors.New("db connection refused")}
 	s := &fakeSender{}
-	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, true, logger.NewNop()), "n-002")
+	rc := serveRestart(NewClusterHandler(fake, fixedSelfID("n-001"), s, logger.NewNop()), "n-002")
 	assertEnvelopeError(t, rc, 500, errbody.TypeAPI, errbody.CodeInternalError)
 	if body := string(rc.Response.Body()); contains(body, "db connection refused") {
 		t.Errorf("不应泄漏底层错误: %s", body)
@@ -333,7 +323,7 @@ func TestRestart_NoWebUserIDYieldsEmptyRequestedBy(t *testing.T) {
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodPost)
 	rc.Params = param.Params{{Key: "reg_id", Value: "n-002"}}
-	NewClusterHandler(fake, fixedSelfID("n-001"), s, true, logger.NewNop()).Restart(context.Background(), rc)
+	NewClusterHandler(fake, fixedSelfID("n-001"), s, logger.NewNop()).Restart(context.Background(), rc)
 	if got := rc.Response.StatusCode(); got != 202 {
 		t.Fatalf("expected 202, got %d", got)
 	}

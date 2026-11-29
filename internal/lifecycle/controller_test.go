@@ -1,17 +1,14 @@
 package lifecycle
 
 import (
-	"errors"
 	"testing"
 	"time"
 )
 
 func TestController_FirstReasonWins(t *testing.T) {
-	c := NewController(RoleWorker)
+	c := NewController()
 	c.RequestStop(ReasonSignal)
-	if err := c.RequestRestart(); err != nil {
-		t.Fatalf("RequestRestart 在工作进程模式下不应报错: %v", err)
-	}
+	c.RequestRestart()
 	c.RequestStop(ReasonSupervisorClosed)
 
 	select {
@@ -31,10 +28,8 @@ func TestController_FirstReasonWins(t *testing.T) {
 }
 
 func TestController_RestartReason(t *testing.T) {
-	c := NewController(RoleWorker)
-	if err := c.RequestRestart(); err != nil {
-		t.Fatalf("RequestRestart: %v", err)
-	}
+	c := NewController()
+	c.RequestRestart()
 	select {
 	case r := <-c.Done():
 		if r != ReasonRestart {
@@ -46,7 +41,7 @@ func TestController_RestartReason(t *testing.T) {
 }
 
 func TestController_NotStoppingInitially(t *testing.T) {
-	c := NewController(RoleWorker)
+	c := NewController()
 	if c.Stopping() {
 		t.Error("初始 Stopping() 应为 false")
 	}
@@ -61,7 +56,7 @@ func TestController_NotStoppingInitially(t *testing.T) {
 }
 
 func TestController_RequestStopNoneIsIgnored(t *testing.T) {
-	c := NewController(RoleWorker)
+	c := NewController()
 	c.RequestStop(ReasonNone)
 	if c.Stopping() {
 		t.Fatal("RequestStop(ReasonNone) 不应进入停止状态")
@@ -69,23 +64,6 @@ func TestController_RequestStopNoneIsIgnored(t *testing.T) {
 	c.RequestStop(ReasonSignal)
 	if got := c.Reason(); got != ReasonSignal {
 		t.Fatalf("Reason() = %v, want ReasonSignal（ReasonNone 不应消耗 Once）", got)
-	}
-}
-
-func TestController_SingleRejectsRestart(t *testing.T) {
-	c := NewController(RoleSingle)
-	err := c.RequestRestart()
-	if !errors.Is(err, ErrRestartUnsupported) {
-		t.Fatalf("RequestRestart = %v, want ErrRestartUnsupported", err)
-	}
-	if c.Stopping() {
-		t.Error("单进程模式拒绝重启后不应进入停止状态")
-	}
-	if c.RestartSupported() {
-		t.Error("单进程模式 RestartSupported() 应为 false")
-	}
-	if !NewController(RoleWorker).RestartSupported() {
-		t.Error("工作进程模式 RestartSupported() 应为 true")
 	}
 }
 

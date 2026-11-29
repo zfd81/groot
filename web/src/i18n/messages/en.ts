@@ -324,7 +324,6 @@ export default {
     restartAccepted: 'Restart command sent to {address}',
     restartSelfWaiting: 'Instance restarting, you will be redirected to the sign-in page…',
     restartMemberGone: 'That instance is no longer in the cluster',
-    restartUnsupported: 'That instance runs in single-process mode and cannot be restarted',
     restartTimeout: '{address} did not come back in time; check its logs and process mode',
     restartSelfTimeout: 'The instance did not come back in time; check the service logs',
   },

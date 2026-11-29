@@ -248,8 +248,6 @@ func processModeLabel(mode string) string {
 	switch mode {
 	case "supervised":
 		return "监督进程 + 工作进程（支持重启）"
-	case "single":
-		return "单进程（不支持重启）"
 	default:
 		return mode
 	}
