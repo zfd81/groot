@@ -635,7 +635,7 @@ func printHelp() {
 	fmt.Println("  -h, --help        显示 init 子命令帮助")
 	fmt.Println()
 	fmt.Println("status 子命令选项:")
-	fmt.Println("  -p <port>        指定 Groot 服务端口")
+	fmt.Println("  -p <port>         指定 Groot 服务端口")
 	fmt.Println("  -h, --help        显示 status 子命令帮助")
 	fmt.Println()
 	fmt.Println("user 子命令:")
