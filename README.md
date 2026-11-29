@@ -947,7 +947,7 @@ MCP 配置目录固定位于 `{GROOT_HOME}/mcp`，无需在配置文件中指定
 | `description` | MCP 功能描述，注册给 Agent 作为工具说明 |
 | `isActive` | 是否启用，`false` 时跳过加载 |
 | `baseUrl` | 远程服务的 SSE 接口地址 |
-| `headers` | HTTP 请求头，用于认证等，支持环境变量引用 `${VAR}` |
+| `headers` | HTTP 请求头，用于认证等，支持环境变量引用 `${VAR}`；连接、初始化、工具发现与工具调用均携带。配置的请求头不应覆盖传输层必需的头（如 `Content-Type`、`Mcp-Session-Id`、`Mcp-Protocol-Version`） |
 
 **streamable_http 类型（HTTP 流式服务）：**
 
@@ -971,7 +971,7 @@ MCP 配置目录固定位于 `{GROOT_HOME}/mcp`，无需在配置文件中指定
 | `description` | MCP 功能描述，注册给 Agent 作为工具说明 |
 | `isActive` | 是否启用，`false` 时跳过加载 |
 | `baseUrl` | 远程服务的 API 地址 |
-| `headers` | HTTP 请求头，用于认证等，支持环境变量引用 `${VAR}` |
+| `headers` | HTTP 请求头，用于认证等，支持环境变量引用 `${VAR}`；连接、初始化、工具发现与工具调用均携带。配置的请求头不应覆盖传输层必需的头（如 `Content-Type`、`Mcp-Session-Id`、`Mcp-Protocol-Version`） |
 
 ---
 

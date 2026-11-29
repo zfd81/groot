@@ -562,6 +562,18 @@
 
 ---
 
+### 1.19 MCP 请求头传递测试
+
+位于 `internal/mcp/manager_headers_test.go`，通过进程内 MCP 服务端（`server.NewStreamableHTTPServer` / `server.NewSSEServer`）走完整生产路径：`Manager.Load` → `mcpp.GetTools` → eino `tool.InvokableTool.InvokableRun`。
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestManager_LoadStreamableHTTP_SendsHeadersOnToolCall | `streamable_http` 配置的 `headers` 在工具调用时到达服务端；`whoami` 工具返回请求头值 `smoke` |
+| TestManager_LoadSSE_SendsHeadersOnToolCall | `sse` 配置的 `headers` 在工具调用时到达服务端；同时覆盖 SSE 连接在 `Load` 返回后仍然存活（`context.WithoutCancel`） |
+| TestStartSSEClient_TimesOutWithoutHeaders | SSE 连接在接受 TCP 后不发送响应头时，30 秒（测试用 200ms）超时并返回错误，客户端被关闭 |
+
+---
+
 ## 二、系统测试（Python）
 
 位于 `tests/python/` 目录，使用 pytest 框架。

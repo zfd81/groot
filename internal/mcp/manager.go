@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	"go.uber.org/zap"
 
@@ -400,6 +401,12 @@ func (m *Manager) Load(path string) error {
 	// Discover tools via eino-ext GetTools
 	einoTools, err := mcpp.GetTools(ctx, mcppConf)
 	if err != nil {
+		// 发现失败时客户端不会存进 m.clients，Manager.Close 无从关闭它。
+		// 直接关掉，避免（尤其 SSE）留下永不释放的连接与 goroutine。
+		if cerr := cli.Close(); cerr != nil {
+			m.logger.Warn("Failed to close MCP client after tool discovery error",
+				zap.String("name", config.Name), zap.Error(cerr))
+		}
 		m.Register(&config, nil, err.Error())
 		return nil
 	}
@@ -484,23 +491,77 @@ func (m *Manager) createStdioClient(config *MCPConfig) (*client.Client, error) {
 
 // createSSEClient creates an SSE-based MCP client
 func (m *Manager) createSSEClient(ctx context.Context, config *MCPConfig) (*client.Client, error) {
-	cli, err := client.NewSSEMCPClient(config.BaseURL)
+	headers := expandHeaders(config.Headers)
+	var opts []transport.ClientOption
+	if len(headers) > 0 {
+		opts = []transport.ClientOption{client.WithHeaders(headers)}
+	}
+	cli, err := client.NewSSEMCPClient(config.BaseURL, opts...)
 	if err != nil {
 		return nil, err
 	}
-	if err := cli.Start(ctx); err != nil {
+	// SSE 的 Start 会建立长连接并以传入 ctx 作为流的生命周期。Load 传入的 ctx
+	// 在 Load 返回时即取消，若直接用它会立刻断开 SSE 流，服务端随之删除会话，
+	// 后续工具调用全部报 Invalid session ID。startSSEClient 内部使用
+	// context.WithoutCancel 让连接存活到 Close，并以 sseStartTimeout 限定握手，
+	// 超时或启动失败时由它负责关闭客户端。
+	if err := m.startSSEClient(ctx, cli, sseStartTimeout); err != nil {
 		return nil, fmt.Errorf("failed to start SSE client: %w", err)
 	}
 	return cli, nil
 }
 
+// sseStartTimeout 约束 SSE 客户端 Start 的握手时间。
+//
+// mcp-go 的 SSE 传输把 Start 的上下文当作数据流生命周期，因此启动时用
+// context.WithoutCancel 去掉 Load 的取消信号与 30 秒截止时间；而传输层的
+// endpointTimeout（默认 30 秒）只在收到响应头之后等待 endpoint 事件时生效，
+// 初始 TCP 连接与响应头等待本身没有上限。本超时从外部兜住这段等待。
+const sseStartTimeout = 30 * time.Second
+
+// startSSEClient 在 timeout 内完成 SSE 客户端的 Start。
+//
+// Start 放在独立 goroutine 中执行，用计时器限时；超时或启动失败时关闭客户端：
+// Close 会取消 Start 的流上下文，中断仍在进行的 HTTP 请求，因此不会遗留连接
+// 或 goroutine。成功时返回 nil，由调用方保留客户端直到 Close。
+func (m *Manager) startSSEClient(ctx context.Context, cli *client.Client, timeout time.Duration) error {
+	streamCtx := context.WithoutCancel(ctx)
+	startErr := make(chan error, 1)
+	go func() {
+		startErr <- cli.Start(streamCtx)
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case err := <-startErr:
+		if err != nil {
+			cli.Close()
+			return err
+		}
+		return nil
+	case <-timer.C:
+		// Close 取消流上下文，使阻塞在 HTTP 请求中的 Start 返回。
+		cli.Close()
+		return fmt.Errorf("SSE client start timed out after %s", timeout)
+	}
+}
+
 // createStreamableHTTPClient creates a streamable HTTP MCP client
 func (m *Manager) createStreamableHTTPClient(ctx context.Context, config *MCPConfig) (*client.Client, error) {
-	cli, err := client.NewStreamableHttpClient(config.BaseURL)
+	headers := expandHeaders(config.Headers)
+	var opts []transport.StreamableHTTPCOption
+	if len(headers) > 0 {
+		opts = []transport.StreamableHTTPCOption{transport.WithHTTPHeaders(headers)}
+	}
+	cli, err := client.NewStreamableHttpClient(config.BaseURL, opts...)
 	if err != nil {
 		return nil, err
 	}
 	if err := cli.Start(ctx); err != nil {
+		// 启动失败的客户端不会登记到 Manager，这里直接关闭，保持所有权一致。
+		cli.Close()
 		return nil, fmt.Errorf("failed to start streamable HTTP client: %w", err)
 	}
 	return cli, nil
