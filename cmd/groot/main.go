@@ -662,7 +662,7 @@ func printHelp() {
 	fmt.Println("  groot                         # 使用默认配置启动服务")
 	fmt.Println("  groot init                    # 初始化默认工作目录 ~/.groot")
 	fmt.Println("  groot status                  # 查看实例状态")
-	fmt.Println("  groot status -p 9090         # 查看 9090 端口实例状态")
+	fmt.Println("  groot status -p 9090          # 查看 9090 端口实例状态")
 	fmt.Println("  groot -p 9090                 # 指定端口启动服务")
 	fmt.Println("  groot tail                    # 显示最近 100 行日志")
 	fmt.Println("  groot tail -n 50 -l error     # 显示最近 50 行错误日志")
