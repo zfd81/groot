@@ -47,7 +47,9 @@ func TestToolsHandler_NilRegistryReturns400(t *testing.T) {
 //
 // 即使主 Agent 没声明 MCP（mcpManager==nil），call_agent 也应可见。
 func TestToolsHandler_MainAgentExposesCallAgent(t *testing.T) {
-	h := NewToolsHandler(nil, agent.NewRegistryForTest(1), logger.NewNop())
+	reg := agent.NewRegistryForTest(1)
+	reg.SetEntryForTest("weather", &agent.SubAgentEntry{Name: "weather"})
+	h := NewToolsHandler(nil, reg, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	h.Serve(context.Background(), rc)
@@ -70,7 +72,9 @@ func TestToolsHandler_MainAgentExposesCallAgent(t *testing.T) {
 // TestToolsHandler_GrootHeaderEquivalentToOmit 验证 X-Agent-Name=groot 与不传 header 等价。
 // 主 Agent 路径下 call_agent 同样可见。
 func TestToolsHandler_GrootHeaderEquivalentToOmit(t *testing.T) {
-	h := NewToolsHandler(nil, agent.NewRegistryForTest(1), logger.NewNop())
+	reg := agent.NewRegistryForTest(1)
+	reg.SetEntryForTest("weather", &agent.SubAgentEntry{Name: "weather"})
+	h := NewToolsHandler(nil, reg, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	rc.Request.Header.Set("X-Agent-Name", agent.MainAgentName)
@@ -127,7 +131,9 @@ func TestToolsHandler_GroupCarriesMCPTypeAndDescription(t *testing.T) {
 		[]mcp.ToolDefinition{{Name: "call_api", Description: "Call predefined HTTP APIs"}},
 		"",
 	)
-	h := NewToolsHandler(mgr, agent.NewRegistryForTest(1), logger.NewNop())
+	reg := agent.NewRegistryForTest(1)
+	reg.SetEntryForTest("weather", &agent.SubAgentEntry{Name: "weather"})
+	h := NewToolsHandler(mgr, reg, logger.NewNop())
 
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
@@ -161,5 +167,24 @@ func TestToolsHandler_GroupCarriesMCPTypeAndDescription(t *testing.T) {
 	}
 	if builtin.Type != "" || builtin.Description != "" {
 		t.Errorf("_builtin 合成分组不应携带 type/description，实际 type=%q desc=%q", builtin.Type, builtin.Description)
+	}
+}
+
+// TestToolsHandler_EmptyRegistryHidesCallAgent 验证没有任何子 Agent 时，
+// 主 Agent 不暴露 call_agent：与 Executor 的空注册表不挂载保持一致。
+func TestToolsHandler_EmptyRegistryHidesCallAgent(t *testing.T) {
+	h := NewToolsHandler(nil, agent.NewRegistryForTest(1), logger.NewNop())
+	rc := app.NewContext(0)
+	rc.Request.Header.SetMethod(consts.MethodGet)
+	h.Serve(context.Background(), rc)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("expected 200, got %d", rc.Response.StatusCode())
+	}
+	var grouped map[string]types.ToolsGroup
+	if err := json.Unmarshal(rc.Response.Body(), &grouped); err != nil {
+		t.Fatalf("解析失败：%v body=%s", err, rc.Response.Body())
+	}
+	if _, ok := grouped["_builtin"]; ok {
+		t.Fatalf("空注册表不应含 _builtin (call_agent)，实际 %+v", grouped)
 	}
 }

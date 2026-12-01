@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cloudwego/eino-ext/adk/backend/local"
 	"github.com/cloudwego/eino/adk"
@@ -24,6 +25,7 @@ import (
 	"github.com/zfd81/groot/internal/llm"
 	"github.com/zfd81/groot/internal/logger"
 	"github.com/zfd81/groot/internal/mcp"
+	"github.com/zfd81/groot/internal/memory"
 )
 
 // reactRuntime 是从 config.ReactConfig 派生出的、可直接喂给 adk 的推理参数。
@@ -132,6 +134,15 @@ func (r *SubAgentRegistry) Get(name string) (*SubAgentEntry, bool) {
 	return e, ok
 }
 
+// HasEntries 报告注册表是否有可调度的子 Agent。
+// 空注册表不挂载 call_agent：eino 不会把工具错误回灌给模型，没有目标时
+// 暴露该工具只会诱导模型编造名称并终止整轮对话。
+func (r *SubAgentRegistry) HasEntries() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.entries) > 0
+}
+
 // Acquire 占用一个并发名额，返回释放该名额的函数；ctx 取消时立即返回错误
 // （此时返回的释放函数为空操作，调用方无需区分）。
 //
@@ -208,6 +219,30 @@ func (r *SubAgentRegistry) BuildDescription() string {
 	return sb.String()
 }
 
+// BuildInstruction 生成挂载 call_agent 时追加到系统提示词的子 Agent 调度说明。
+// 空注册表返回空串：没有可调度目标时不产生提示段。
+func (r *SubAgentRegistry) BuildInstruction() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.entries) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(r.entries))
+	for n := range r.entries {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var sb strings.Builder
+	sb.WriteString("# 子 Agent 调度\n\n可以通过 call_agent 工具把独立任务委派给以下子 Agent：\n\n")
+	for _, n := range names {
+		fmt.Fprintf(&sb, "- %s: %s\n", n, r.entries[n].Description)
+	}
+	sb.WriteString("\n使用时机：任务与某个子 Agent 的描述匹配，且可以独立完成。\n")
+	sb.WriteString("不要使用：任务简单、只需直接回答，或没有合适的子 Agent。\n")
+	sb.WriteString("调用时 task 必须自带完成任务所需的完整上下文，子 Agent 看不到主对话历史。\n")
+	return sb.String()
+}
+
 // Names 返回所有已注册子 Agent 名（按字典序）。
 func (r *SubAgentRegistry) Names() []string {
 	r.mu.RLock()
@@ -255,9 +290,10 @@ type parsedSubAgent struct {
 //
 // 跳过规则（任一命中即跳过该目录，并记录 error 日志）：
 //  1. 与主 Agent 同名（MainAgentName="groot"）
-//  2. 不是目录（含「指向目录的符号链接被解析失败」）
-//  3. 缺失 agent.md 文件
-//  4. parseAgentMd 失败（缺 description 等）
+//  2. 目录名超过 MaxChildAgentNameLen（字符数），无法拼进 VARCHAR(64) 的子 chat_id
+//  3. 不是目录（含「指向目录的符号链接被解析失败」）
+//  4. 缺失 agent.md 文件
+//  5. parseAgentMd 失败（缺 description 等）
 //
 // 关于符号链接：os.DirEntry.IsDir() 对「指向目录的符号链接」返回 false，
 // 因此通过 os.Stat 解析后再判定，使 `ln -s` 共享子 Agent 模板的常见用法生效。
@@ -286,6 +322,13 @@ func scanSubAgentDirs(dir string, log *logger.Logger) []parsedSubAgent {
 		// 与主 Agent 同名的子目录直接跳过（防止冒名顶替）
 		if name == MainAgentName {
 			log.Error("subagent dir name conflicts with main agent, skip", zap.String("name", name))
+			continue
+		}
+		if n := utf8.RuneCountInString(name); n > memory.MaxChildAgentNameLen {
+			log.Error("subagent name too long for child chat id, skip",
+				zap.String("name", name),
+				zap.Int("chars", n),
+				zap.Int("max_chars", memory.MaxChildAgentNameLen))
 			continue
 		}
 		mdPath := filepath.Join(subDir, "agent.md")

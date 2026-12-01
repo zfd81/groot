@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+	"go.uber.org/zap"
 
 	"github.com/zfd81/groot/internal/config"
 	"github.com/zfd81/groot/internal/logger"
@@ -96,18 +99,41 @@ func NewCallAgentTool(cfg CallAgentToolConfig) *CallAgentTool {
 
 // Info 满足 tool.InvokableTool。工具描述启动期由 BuildDescription 拼接。
 func (t *CallAgentTool) Info(_ context.Context) (*schema.ToolInfo, error) {
+	agentParam := &schema.ParameterInfo{Desc: "子 Agent 名称", Required: true, Type: schema.String}
+	if names := t.registry.Names(); len(names) > 0 {
+		agentParam.Enum = names
+	}
 	return &schema.ToolInfo{
 		Name: "call_agent",
 		Desc: t.registry.BuildDescription(),
 		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
-			"agent_name": {Desc: "子 Agent 名称", Required: true, Type: schema.String},
+			"agent_name": agentParam,
 			"task":       {Desc: "任务描述。子 Agent 看不到主对话历史，task 必须自带完成任务所需的完整上下文", Required: true, Type: schema.String},
 		}),
 	}, nil
 }
 
+// unknownAgentToolResult 把「名称未注册」转成模型可读的工具结果。
+// 返回字符串而不是 error：eino 的工具 error 会终止整轮 ReAct 图，
+// 模型没有机会换名字或改为直接回答。
+func unknownAgentToolResult(name string, names []string) string {
+	if len(names) == 0 {
+		return fmt.Sprintf("未知的子 Agent %q。当前没有可用的子 Agent，请直接完成用户请求，不要调用 call_agent。", name)
+	}
+	return fmt.Sprintf("未知的子 Agent %q。当前可用的子 Agent：%s。请从可用列表中选择；若都不合适，请直接完成用户请求，不要再次调用 call_agent。", name, strings.Join(names, "、"))
+}
+
+func subagentUnavailableToolResult(name string, err error) string {
+	return fmt.Sprintf("子 Agent %q 当前不可用：%v。请尝试其他子 Agent，或直接完成用户请求。", name, err)
+}
+
+func subagentRunFailedToolResult(name string, err error) string {
+	return fmt.Sprintf("子 Agent %q 执行失败：%v。你可以简化 task 后重试、换用其他子 Agent，或直接完成用户请求。", name, err)
+}
+
 // InvokableRun 委托链路：参数校验 → semaphore → 独立超时 ctx → 子 chatID 注入 →
-// 调用子 Agent tool → 结果截断 → ChatRecord 写入。错误对外按 tool 标准方式返回。
+// 调用子 Agent tool → 结果截断 → ChatRecord 写入。模型可纠正的失败（名称未注册、
+// task 超长、构建/执行失败/超时）以工具结果返回；父 ctx 取消与非法 JSON 返回 error。
 func (t *CallAgentTool) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
 	var input CallAgentArgument
 	if err := json.Unmarshal([]byte(argumentsInJSON), &input); err != nil {
@@ -116,10 +142,19 @@ func (t *CallAgentTool) InvokableRun(ctx context.Context, argumentsInJSON string
 
 	entry, ok := t.registry.Get(input.AgentName)
 	if !ok {
-		return "", fmt.Errorf("未知的子 Agent: %s，请检查 call_agent 工具描述中的可用列表", input.AgentName)
+		if t.log != nil {
+			t.log.Error("call_agent unknown subagent",
+				zap.String("agent_name", input.AgentName),
+				zap.Strings("available", t.registry.Names()),
+				zap.String("parent_chat_id", t.parentChatID),
+				zap.String("session_id", t.sessionID))
+		}
+		return unknownAgentToolResult(input.AgentName, t.registry.Names()), nil
 	}
-	if t.maxTaskLen > 0 && len(input.Task) > t.maxTaskLen {
-		return "", fmt.Errorf("task 长度超过 %d 字符上限", t.maxTaskLen)
+	if t.maxTaskLen > 0 {
+		if n := utf8.RuneCountInString(input.Task); n > t.maxTaskLen {
+			return fmt.Sprintf("task 长度超过 %d 字符上限（实际 %d 字符），请缩短后重试。", t.maxTaskLen, n), nil
+		}
 	}
 
 	release, err := t.registry.Acquire(ctx)
@@ -154,7 +189,15 @@ func (t *CallAgentTool) InvokableRun(ctx context.Context, argumentsInJSON string
 	parentModel := ParentModelFromContext(ctx)
 	subTool, resolvedModel, buildErr := entry.BuildAgentTool(execCtx, parentModel, t.react)
 	if buildErr != nil {
-		return "", fmt.Errorf("build subagent tool: %w", buildErr)
+		// 构建失败也要归还累加项并落盘 ChatRecord，避免泄漏与失败不可见。
+		var aggregate ChatAggregate
+		if t.tokenAccumulators != nil {
+			aggregate = t.tokenAccumulators.PopChild(t.parentChatID, input.AgentName, childChatID)
+		}
+		if t.memory != nil {
+			t.saveChildChatRecord(childChatID, input, "", buildErr, startTime, time.Now(), aggregate)
+		}
+		return subagentUnavailableToolResult(input.AgentName, buildErr), nil
 	}
 
 	// 把本次实际选用的 model 名提前写入累加器，结束时随 token / steps 一起 PopChild 取出。
@@ -173,7 +216,7 @@ func (t *CallAgentTool) InvokableRun(ctx context.Context, argumentsInJSON string
 	result, runErr := subTool.InvokableRun(execCtx, string(params), opts...)
 	endTime := time.Now()
 
-	if t.maxResultLen > 0 && len(result) > t.maxResultLen {
+	if t.maxResultLen > 0 {
 		result = truncateWithWarning(result, t.maxResultLen)
 	}
 
@@ -190,6 +233,12 @@ func (t *CallAgentTool) InvokableRun(ctx context.Context, argumentsInJSON string
 	// 写 ChatRecord（错误吞掉，不影响主 Agent 返回）
 	if t.memory != nil {
 		t.saveChildChatRecord(childChatID, input, result, runErr, startTime, endTime, aggregate)
+	}
+
+	// 父 ctx 仍存活时，子 Agent 的执行失败/超时是可纠正的：回灌为工具结果。
+	// 父 ctx 已取消时没有可恢复的后续步骤，保持返回 error。
+	if runErr != nil && ctx.Err() == nil {
+		return subagentRunFailedToolResult(input.AgentName, runErr), nil
 	}
 	return result, runErr
 }
@@ -228,13 +277,18 @@ func (t *CallAgentTool) saveChildChatRecord(childChatID string, input CallAgentA
 	}
 }
 
-// truncateWithWarning 超过 maxLen 时截断，并在结果前添加警告横幅。
+// truncateWithWarning 超过 maxLen 个字符时截断，并在结果前添加警告横幅。
+// maxLen 与警告文案中的长度均为 Unicode 码点数；截断按 rune 边界，绝不切开多字节字符。
 func truncateWithWarning(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	if maxLen <= 0 || len(s) <= maxLen {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
 	return fmt.Sprintf(
 		"⚠️ 结果已被截断（原始长度: %d 字符，仅显示前 %d 字符）。如需完整数据，请缩小 task 范围或指定输出字段。\n──────────────────\n%s",
-		len(s), maxLen, s[:maxLen],
+		len(runes), maxLen, string(runes[:maxLen]),
 	)
 }

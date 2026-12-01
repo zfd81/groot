@@ -247,3 +247,19 @@ func TestSSEAgentName(t *testing.T) {
 		}
 	}
 }
+
+// TestShouldMountCallAgent 验证挂载条件：nil 与空注册表都不挂载，有条目的注册表挂载。
+func TestShouldMountCallAgent(t *testing.T) {
+	if shouldMountCallAgent(nil) {
+		t.Fatal("nil registry must not mount call_agent")
+	}
+	empty := NewRegistryForTest(1)
+	if shouldMountCallAgent(empty) {
+		t.Fatal("empty registry must not mount call_agent")
+	}
+	withEntry := NewRegistryForTest(1)
+	withEntry.SetEntryForTest("weather", &SubAgentEntry{Name: "weather"})
+	if !shouldMountCallAgent(withEntry) {
+		t.Fatal("registry with entries must mount call_agent")
+	}
+}

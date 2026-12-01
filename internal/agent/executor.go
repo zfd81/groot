@@ -56,6 +56,7 @@ type Task struct {
 	CallerHistory      []memory.Message // 调用方在 messages 中提供的历史，接在服务端上下文之后
 	ModelName          string
 	AgentName          string // Solo 模式时为子 Agent 名；编排模式空字符串
+	DisableTools       bool   // 请求级工具开关：true 时不挂 MCP 工具、call_agent 与 skill 中间件
 }
 
 // TaskError represents task error
@@ -123,6 +124,13 @@ func NewExecutor(
 	}
 }
 
+// shouldMountCallAgent 报告主 Agent 是否挂载 call_agent。
+// 只有注册表非空时才挂载：没有任何可调度目标时，该工具只会诱导模型
+// 编造子 Agent 名，而 eino 的工具错误会直接终止本轮 ReAct 图。
+func shouldMountCallAgent(reg *SubAgentRegistry) bool {
+	return reg != nil && reg.HasEntries()
+}
+
 // Execute starts task execution
 // events 为事件写出目标（SSE / 聚合 / 丢弃）；传 nil 时按 NopEventWriter 处理。
 func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Task, events EventWriter) {
@@ -134,6 +142,11 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 	// 同时放入 ctx，作为后续下游代码的取用入口（当前尚无 FromContext 消费方，
 	// 实际带上 session_id 的路径是下方 CallAgentToolConfig.Log 与 EngineConfig.Log）。
 	sessionLog := e.logger.With(zap.String("session_id", sessionID))
+
+	// 请求级禁用工具时显式记录一次，便于排障时区分「模型没调工具」与「请求禁用了工具」。
+	if task.DisableTools {
+		sessionLog.Info("请求级禁用工具：本回合不挂载任何工具", zap.String("chat_id", task.ID))
+	}
 
 	// 运行时配置在每次执行开始时读一次，本次执行内保持一致：
 	// 中途被改动不影响正在跑的对话，下一次对话即用新值。
@@ -156,15 +169,16 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 
 	// 区分 Solo / 编排模式：
 	// - Solo：task.AgentName 指向已注册子 Agent，使用其 Instruction/MCP/Skill 直接执行
-	// - 编排（默认/主 Agent）：挂载 call_agent 工具 + 打开 EmitInternalEvents
+	// - 编排（默认/主 Agent）：注册表非空时挂载 call_agent 工具并打开 EmitInternalEvents
 	var (
-		agentName      = MainAgentName
-		agentMdContent = ""
-		mcpMgr         = e.mcpManager
-		middlewares    = e.middlewares
-		extraTools     []tool.BaseTool
-		emitInternal   = false
-		soloErr        error
+		agentName           = MainAgentName
+		agentMdContent      = ""
+		mcpMgr              = e.mcpManager
+		middlewares         = e.middlewares
+		extraTools          []tool.BaseTool
+		emitInternal        = false
+		subAgentInstruction = ""
+		soloErr             error
 	)
 
 	if task.AgentName != "" && task.AgentName != MainAgentName {
@@ -202,8 +216,8 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 			// Solo 模式不挂 call_agent；emitInternal 保持 false
 		}
 	} else {
-		// 编排模式 - 主 Agent；当 registry 不为 nil 时才挂 call_agent
-		if e.subAgentRegistry != nil {
+		// 编排模式 - 主 Agent；空注册表不挂 call_agent，请求级禁用工具时同样不挂
+		if !task.DisableTools && shouldMountCallAgent(e.subAgentRegistry) {
 			execTimeout, _ := time.ParseDuration(rt.SubAgent.ExecTimeout)
 			if execTimeout <= 0 {
 				execTimeout = 5 * time.Minute
@@ -225,6 +239,8 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 			})
 			extraTools = append(extraTools, callAgent)
 			emitInternal = true
+			// 挂载 call_agent 时把子 Agent 调度说明追加到系统提示词末尾
+			subAgentInstruction = e.subAgentRegistry.BuildInstruction()
 		}
 	}
 
@@ -271,16 +287,18 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 
 	// Create engine using eino
 	engine := NewEngine(EngineConfig{
-		Models:             e.models,
-		HomeDir:            e.homeDir,
-		Middlewares:        middlewares,
-		MCP:                mcpMgr,
-		ExtraTools:         extraTools,
-		React:              rt.React,
-		Log:                sessionLog,
-		AgentName:          agentName,
-		EmitInternalEvents: emitInternal,
-		TokenAccumulators:  e.tokenAccumulators,
+		Models:              e.models,
+		HomeDir:             e.homeDir,
+		Middlewares:         middlewares,
+		MCP:                 mcpMgr,
+		ExtraTools:          extraTools,
+		React:               rt.React,
+		Log:                 sessionLog,
+		AgentName:           agentName,
+		EmitInternalEvents:  emitInternal,
+		TokenAccumulators:   e.tokenAccumulators,
+		DisableTools:        task.DisableTools,
+		SubAgentInstruction: subAgentInstruction,
 	})
 
 	// Create context derived from parent (SSE disconnect will cancel parentCtx).

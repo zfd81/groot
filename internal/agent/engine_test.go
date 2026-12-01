@@ -5,8 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cloudwego/eino/adk"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/mcp"
 	"github.com/zfd81/groot/internal/memory"
 )
 
@@ -107,12 +111,13 @@ func TestEngine_AccumulateUsage_NilAccumulators(t *testing.T) {
 func TestEngine_BuildSystemInstruction_AgentMdReplacesGroot(t *testing.T) {
 	e := &Engine{}
 	cases := []struct {
-		name             string
-		prompt           string
-		sessionMdContent string
-		agentMdContent   string
-		wantContains     []string
-		wantNotContains  []string
+		name                string
+		prompt              string
+		sessionMdContent    string
+		agentMdContent      string
+		subAgentInstruction string
+		wantContains        []string
+		wantNotContains     []string
 	}{
 		{
 			name:           "solo: agent.md 替换 GROOT.md",
@@ -134,10 +139,17 @@ func TestEngine_BuildSystemInstruction_AgentMdReplacesGroot(t *testing.T) {
 			// GROOT.md 内容由 grootmd 包决定，可能为空，所以只断言 prompt 出现
 			wantContains: []string{"PROMPT_Y"},
 		},
+		{
+			name:                "编排：追加子 Agent 调度提示段作为最后一段",
+			prompt:              "PROMPT_Z",
+			sessionMdContent:    "SESSION_MD",
+			subAgentInstruction: "SUBAGENT_GUIDE",
+			wantContains:        []string{"SUBAGENT_GUIDE", "PROMPT_Z", "SESSION_MD"},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := e.buildSystemInstruction(c.prompt, c.sessionMdContent, c.agentMdContent)
+			got := e.buildSystemInstruction(c.prompt, c.sessionMdContent, c.agentMdContent, c.subAgentInstruction)
 			for _, s := range c.wantContains {
 
 				if !strings.Contains(got, s) {
@@ -147,6 +159,11 @@ func TestEngine_BuildSystemInstruction_AgentMdReplacesGroot(t *testing.T) {
 			for _, s := range c.wantNotContains {
 				if strings.Contains(got, s) {
 					t.Errorf("did NOT expect %q in result, got: %q", s, got)
+				}
+			}
+			if c.subAgentInstruction != "" {
+				if !strings.HasSuffix(strings.TrimRight(got, "\n"), c.subAgentInstruction) {
+					t.Errorf("subagent instruction must be the last segment, got: %q", got)
 				}
 			}
 		})
@@ -217,7 +234,7 @@ func TestClassifyRunError(t *testing.T) {
 		{"dial tcp 1.2.3.4: connection refused", runErrFatalConn},
 		{"no such host", runErrFatalConn},
 		{"request timeout", runErrFatalConn},
-		{"NodeRunError: something broke", runErrRecoverable},
+		{"NodeRunError: something broke", runErrAgentFailed},
 		{"unknown garbage", runErrIgnored},
 		{"", runErrIgnored},
 		{"mcp NodeRunError", runErrMCP},                     // mcp 优先于 NodeRunError
@@ -233,10 +250,20 @@ func TestClassifyRunError(t *testing.T) {
 	}
 }
 
-// TestAgentErrorToolName 锁定可恢复错误 tool_result 所用的工具名常量。
-func TestAgentErrorToolName(t *testing.T) {
-	if AgentErrorToolName != "agent_error" {
-		t.Errorf("AgentErrorToolName = %q, want %q", AgentErrorToolName, "agent_error")
+func TestActionForRunError(t *testing.T) {
+	cases := []struct {
+		kind runErrorKind
+		want runErrorAction
+	}{
+		{runErrFatalConn, runErrorAbortLLMConn},
+		{runErrMCP, runErrorAbortAgent},
+		{runErrAgentFailed, runErrorAbortAgent},
+		{runErrIgnored, runErrorAbortAgent},
+	}
+	for _, c := range cases {
+		if got := actionForRunError(c.kind); got != c.want {
+			t.Errorf("actionForRunError(%v) = %v, want %v", c.kind, got, c.want)
+		}
 	}
 }
 
@@ -325,5 +352,34 @@ func TestEngine_MessageOrderServerThenCallerThenUser(t *testing.T) {
 			t.Errorf("第 %d 条消息 = (%s, %q), want (%s, %q)",
 				i, msgs[i].Role, msgs[i].Content, w.role, w.content)
 		}
+	}
+}
+
+type fakeBaseTool struct{}
+
+func (f *fakeBaseTool) Info(context.Context) (*schema.ToolInfo, error) {
+	return &schema.ToolInfo{Name: "fake"}, nil
+}
+
+type fakeMW struct {
+	adk.BaseChatModelAgentMiddleware
+}
+
+func TestEngine_EffectiveToolsAndMiddlewares(t *testing.T) {
+	mgr := mcp.NewManager(logger.NewNop())
+	fake := &fakeBaseTool{}
+	enabled := &Engine{mcpManager: mgr, extraTools: []tool.BaseTool{fake}, middlewares: []adk.ChatModelAgentMiddleware{&fakeMW{}}}
+	if len(enabled.effectiveTools()) != 1 {
+		t.Fatal("enabled engine should expose extra tools")
+	}
+	if len(enabled.effectiveMiddlewares()) != 1 {
+		t.Fatal("enabled engine should expose middlewares")
+	}
+	disabled := &Engine{disableTools: true, mcpManager: mgr, extraTools: []tool.BaseTool{fake}, middlewares: []adk.ChatModelAgentMiddleware{&fakeMW{}}}
+	if got := disabled.effectiveTools(); got != nil {
+		t.Fatalf("disabled engine must expose no tools, got %d", len(got))
+	}
+	if got := disabled.effectiveMiddlewares(); got != nil {
+		t.Fatalf("disabled engine must expose no middlewares, got %d", len(got))
 	}
 }

@@ -234,6 +234,7 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 		CallerHistory:      p.CallerHistory,
 		ModelName:          mdl.Name,
 		AgentName:          agentName,
+		DisableTools:       p.DisableTools,
 	}
 
 	sessionLog := h.log.With(

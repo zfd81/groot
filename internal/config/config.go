@@ -48,7 +48,7 @@ type SubAgentConfig struct {
 	MaxConcurrency  int    `yaml:"max_concurrency"`   // 全局 semaphore 大小
 	ExecTimeout     string `yaml:"exec_timeout"`      // 排队结束后开始计时，e.g. "5m"
 	MaxTaskLength   int    `yaml:"max_task_length"`   // task 参数最大字符数
-	MaxResultLength int    `yaml:"max_result_length"` // 子 Agent 返回文本截断长度
+	MaxResultLength int    `yaml:"max_result_length"` // 子 Agent 返回文本截断长度（字符）
 }
 
 // ReactConfig holds ReAct execution limits

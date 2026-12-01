@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zfd81/groot/internal/memory"
 )
 
 // TestScaffold_Skill 验证生成 skills/<名>/SKILL.md 且 frontmatter 含名称。
@@ -118,6 +120,13 @@ func TestScaffold_NameLimits(t *testing.T) {
 	}
 	if _, err := svc.Scaffold("skill", strings.Repeat("a", 65), ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("65 字符名称应 ErrInvalid, got %v", err)
+	}
+	// agent 名称另有 31 字符上限（拼入 VARCHAR(64) 的 chat_id）；skill/mcp 不受影响。
+	if _, err := svc.Scaffold("agent", strings.Repeat("a", memory.MaxChildAgentNameLen), ""); err != nil {
+		t.Errorf("31 字符的 agent 名称应成功: %v", err)
+	}
+	if _, err := svc.Scaffold("agent", strings.Repeat("a", memory.MaxChildAgentNameLen+1), ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("32 字符的 agent 名称应 ErrInvalid, got %v", err)
 	}
 }
 

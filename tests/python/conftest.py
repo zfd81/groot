@@ -319,10 +319,8 @@ class SSEClient:
 
         # tool_calls 和 tool_result: 如果有 tool_result，前面必须有 tool_calls
         tool_calls_indices = [i for i, e in enumerate(order) if e == "tool_calls"]
-        # agent_error 是服务端为可恢复的节点运行错误合成的 tool_result，没有对应的 tool_calls，跳过校验
         tool_results_indices = [
-            i for i, e in enumerate(self.events)
-            if e["event"] == "tool_result" and e["data"].get("tool_name") != "agent_error"
+            i for i, e in enumerate(self.events) if e["event"] == "tool_result"
         ]
 
         # 每个 tool_result 前至少有一个 tool_calls（tool_calls 可能比 tool_result 多，比如调用失败）

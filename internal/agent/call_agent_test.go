@@ -7,11 +7,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/zfd81/groot/internal/db"
+	"github.com/zfd81/groot/internal/llm"
 	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/repo/modeldb"
 )
 
 // fakeAgentTool 用于测试的子 Agent tool 桩；实现 tool.InvokableTool 接口。
@@ -82,24 +86,49 @@ func TestCallAgentTool_InfoTaskDescMentionsNoHistory(t *testing.T) {
 	}
 }
 
-// TestCallAgentTool_UnknownAgent 验证调用未知子 Agent 时返回带有该名称的错误。
+// TestCallAgentTool_UnknownAgent 验证调用未注册子 Agent 时返回带名称与可用列表的工具结果，
+// 而不是终止整轮图。
 func TestCallAgentTool_UnknownAgent(t *testing.T) {
 	reg := NewRegistryForTest(2)
-	tool := newTestCallAgentTool(reg, 100, 100)
-	_, err := tool.InvokableRun(context.Background(), `{"agent_name":"nope","task":"do it"}`)
-	if err == nil || !strings.Contains(err.Error(), "nope") {
-		t.Fatalf("expected unknown agent error, got: %v", err)
+	reg.entries["alpha"] = newFakeEntry("alpha", &fakeAgentTool{result: "ok"})
+	reg.entries["beta"] = newFakeEntry("beta", &fakeAgentTool{result: "ok"})
+	tl := newTestCallAgentTool(reg, 100, 100)
+	out, err := tl.InvokableRun(context.Background(), `{"agent_name":"translator","task":"do it"}`)
+	if err != nil {
+		t.Fatalf("unknown agent must be a tool result, got error: %v", err)
+	}
+	for _, want := range []string{"translator", "alpha", "beta", "不要再次调用 call_agent"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("result missing %q: %q", want, out)
+		}
 	}
 }
 
-// TestCallAgentTool_TaskTooLong 验证 task 长度超限时返回错误。
+// TestCallAgentTool_UnknownAgentNoEntries 验证注册表为空时的工具结果提示没有可用子 Agent。
+func TestCallAgentTool_UnknownAgentNoEntries(t *testing.T) {
+	tl := newTestCallAgentTool(NewRegistryForTest(1), 100, 100)
+	out, err := tl.InvokableRun(context.Background(), `{"agent_name":"translator","task":"t"}`)
+	if err != nil {
+		t.Fatalf("must be a tool result, got error: %v", err)
+	}
+	if !strings.Contains(out, "没有可用的子 Agent") {
+		t.Errorf("result should say no agents are available: %q", out)
+	}
+}
+
+// TestCallAgentTool_TaskTooLong 验证 task 长度超限时返回可纠正的工具结果。
 func TestCallAgentTool_TaskTooLong(t *testing.T) {
 	reg := NewRegistryForTest(2)
 	reg.entries["fake"] = newFakeEntry("fake", &fakeAgentTool{result: "ok"})
 	tool := newTestCallAgentTool(reg, 5, 100)
-	_, err := tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"too long task"}`)
-	if err == nil || !strings.Contains(err.Error(), "task") {
-		t.Fatalf("expected task length error, got: %v", err)
+	out, err := tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"too long task"}`)
+	if err != nil {
+		t.Fatalf("task too long must be a tool result, got error: %v", err)
+	}
+	for _, want := range []string{"上限", "5", "13", "缩短"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("result missing %q: %q", want, out)
+		}
 	}
 }
 
@@ -150,14 +179,59 @@ func TestCallAgentTool_ConcurrencyAcquireBlocks(t *testing.T) {
 	<-done
 }
 
-// TestCallAgentTool_PropagatesErr 验证子 Agent 返回的错误被透传。
-func TestCallAgentTool_PropagatesErr(t *testing.T) {
+// TestCallAgentTool_RunErrorBecomesToolResult 验证子 Agent 执行失败被回灌为工具结果。
+func TestCallAgentTool_RunErrorBecomesToolResult(t *testing.T) {
 	reg := NewRegistryForTest(2)
 	reg.entries["fake"] = newFakeEntry("fake", &fakeAgentTool{err: errors.New("boom")})
 	tool := newTestCallAgentTool(reg, 100, 100)
-	_, err := tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"t"}`)
-	if err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Fatalf("expected propagated error, got: %v", err)
+	out, err := tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"t"}`)
+	if err != nil {
+		t.Fatalf("subagent run failure must be a tool result, got error: %v", err)
+	}
+	for _, want := range []string{"fake", "执行失败", "boom"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("result missing %q: %q", want, out)
+		}
+	}
+}
+
+// TestCallAgentTool_ParentCancelReturnsError 验证父上下文取消仍返回 error：
+// 父调用方已结束，没有可供模型恢复的循环。
+func TestCallAgentTool_ParentCancelReturnsError(t *testing.T) {
+	reg := NewRegistryForTest(1)
+	reg.entries["slow"] = newFakeEntry("slow", &fakeAgentTool{sleep: time.Second})
+	tool := newTestCallAgentTool(reg, 100, 100)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	_, err := tool.InvokableRun(ctx, `{"agent_name":"slow","task":"t"}`)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("parent cancellation must stay an error, got: %v", err)
+	}
+}
+
+// TestCallAgentTool_BuildErrorBecomesToolResult 验证子 Agent 现场构建失败
+// （模型配置不可用）被回灌为工具结果。
+func TestCallAgentTool_BuildErrorBecomesToolResult(t *testing.T) {
+	sqlxDB, dialect, err := db.Open(nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("db open: %v", err)
+	}
+	t.Cleanup(func() { sqlxDB.Close() })
+	models := llm.NewModelService(modeldb.New(sqlxDB, dialect))
+
+	reg := NewRegistryForTest(1)
+	// 无 testTool，空模型库 → BuildAgentTool 在 GetByName 失败
+	reg.SetEntryForTest("broken", &SubAgentEntry{Name: "broken", Models: models})
+
+	tool := newTestCallAgentTool(reg, 100, 100)
+	out, err := tool.InvokableRun(context.Background(), `{"agent_name":"broken","task":"t"}`)
+	if err != nil {
+		t.Fatalf("build failure must be a tool result, got error: %v", err)
+	}
+	for _, want := range []string{"broken", "不可用"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("result missing %q: %q", want, out)
+		}
 	}
 }
 
@@ -172,18 +246,22 @@ func TestCallAgentTool_InvalidJSON(t *testing.T) {
 }
 
 // TestCallAgentTool_ExecTimeoutFires 验证 execTimeout 真的触发：
-// 子 Agent 沉睡 200ms，工具的 execTimeout 设为 20ms，应在子 Agent 自然返回前被取消。
+// 子 Agent 沉睡 200ms，工具的 execTimeout 设为 20ms，应在子 Agent 自然返回前被取消，
+// 且超时以工具结果返回（父 ctx 未取消，模型仍可继续）。
 func TestCallAgentTool_ExecTimeoutFires(t *testing.T) {
 	reg := NewRegistryForTest(1)
 	reg.entries["fake"] = newFakeEntry("fake", &fakeAgentTool{sleep: 200 * time.Millisecond})
 	tool := newTestCallAgentTool(reg, 100, 100)
 	tool.execTimeout = 20 * time.Millisecond
 	start := time.Now()
-	_, err := tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"t"}`)
-	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatal("expected timeout error")
+	out, err := tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"t"}`)
+	if err != nil {
+		t.Fatalf("exec timeout must be a tool result, got error: %v", err)
 	}
+	if !strings.Contains(out, "执行失败") {
+		t.Errorf("timeout result should report failure: %q", out)
+	}
+	elapsed := time.Since(start)
 	// 给 50ms 余量；如果远超 200ms，说明 execTimeout 没生效
 	if elapsed > 100*time.Millisecond {
 		t.Errorf("expected execTimeout to fire within ~20ms+overhead, but took %v", elapsed)
@@ -313,5 +391,110 @@ func TestCallAgentTool_RegistersChildAndRetiresTokens(t *testing.T) {
 	_, round := acc.PopRound("chat_p")
 	if round != (TokenUsage{31, 13, 44}) {
 		t.Fatalf("round = %+v, child tokens (incl. late chunk) must be summed into round", round)
+	}
+}
+
+func TestCallAgentTool_TaskLimitCountsCharacters(t *testing.T) {
+	reg := NewRegistryForTest(1)
+	reg.entries["fake"] = newFakeEntry("fake", &fakeAgentTool{result: "ok"})
+	tool := newTestCallAgentTool(reg, 3, 100)
+
+	// "你好世" = 3 个字符 / 9 字节：按字节会被误拒，按字符应通过。
+	out, err := tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"你好世"}`)
+	if err != nil || out != "ok" {
+		t.Fatalf("3 个中文字符不应超限: out=%q err=%v", out, err)
+	}
+
+	// "你好世界" = 4 个字符 / 12 字节：超限，返回可纠正工具结果并给出字符数。
+	out, err = tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"你好世界"}`)
+	if err != nil {
+		t.Fatalf("超限应是工具结果: %v", err)
+	}
+	for _, want := range []string{"4 字符", "3 字符", "上限"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("result missing %q: %q", want, out)
+		}
+	}
+}
+
+func TestCallAgentTool_TruncatesByCharacters(t *testing.T) {
+	reg := NewRegistryForTest(1)
+	reg.entries["fake"] = newFakeEntry("fake", &fakeAgentTool{result: "你好世界"})
+	tool := newTestCallAgentTool(reg, 100, 3)
+
+	out, err := tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"t"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(out) {
+		t.Fatalf("truncated output must be valid UTF-8: %q", out)
+	}
+	if !strings.Contains(out, "你好世") || strings.Contains(out, "你好世界") {
+		t.Errorf("must keep exactly the first 3 characters: %q", out)
+	}
+	for _, want := range []string{"4 字符", "3 字符"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("warning should count characters: %q", out)
+		}
+	}
+}
+
+// TestCallAgentTool_InfoEnumAgentNames 验证 agent_name 参数带注册名枚举，
+// 引导模型只能从已注册名称中选择。
+func TestCallAgentTool_InfoEnumAgentNames(t *testing.T) {
+	reg := NewRegistryForTest(1)
+	reg.SetEntryForTest("weather", &SubAgentEntry{Name: "weather"})
+	tl := newTestCallAgentTool(reg, 100, 100)
+	info, err := tl.Info(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := js.Properties.Get("agent_name")
+	if !ok || len(p.Enum) != 1 || p.Enum[0] != "weather" {
+		t.Fatalf("agent_name enum = %+v, want [weather]", p)
+	}
+}
+
+// TestCallAgentTool_UnknownAgentLogsNames 验证未注册名称会写排障日志：
+// 记录请求名、可用名单与 call_agent 来源，便于定位模型编造名称的问题。
+func TestCallAgentTool_UnknownAgentLogsNames(t *testing.T) {
+	logDir := t.TempDir()
+	log := newExecutorFileLogger(t, logDir)
+	reg := NewRegistryForTest(1)
+	reg.SetEntryForTest("weather", &SubAgentEntry{Name: "weather"})
+	tl := newTestCallAgentTool(reg, 100, 100)
+	tl.log = log
+	if _, err := tl.InvokableRun(context.Background(), `{"agent_name":"translator","task":"t"}`); err != nil {
+		t.Fatal(err)
+	}
+	lines := readExecutorLogLines(t, logDir)
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"translator", "weather", "call_agent", "chat_p", "sess_x"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("log missing %q: %s", want, joined)
+		}
+	}
+}
+
+// TestCallAgentTool_TruncationNoOpAtRuneBoundary 验证字节数超限但字符数未超限时不截断：
+// "你好" 6 字节 > 3，但只有 2 个字符；截断按字符计量，应原样返回且不出现警告横幅。
+func TestCallAgentTool_TruncationNoOpAtRuneBoundary(t *testing.T) {
+	reg := NewRegistryForTest(1)
+	reg.entries["fake"] = newFakeEntry("fake", &fakeAgentTool{result: "你好"})
+	tool := newTestCallAgentTool(reg, 100, 3)
+
+	out, err := tool.InvokableRun(context.Background(), `{"agent_name":"fake","task":"t"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "你好" {
+		t.Errorf("2 个字符未超 3 字符上限，应原样返回，实际: %q", out)
+	}
+	if strings.Contains(out, "⚠️") {
+		t.Errorf("未发生截断时不应出现警告横幅: %q", out)
 	}
 }

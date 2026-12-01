@@ -104,9 +104,9 @@ func (h *ToolsHandler) Serve(ctx context.Context, rc *app.RequestContext) {
 
 	// 主 Agent 路径下，把 call_agent 作为合成 group 暴露给 /tools。
 	// 与 Executor.Execute 的 ExtraTools 注入逻辑保持一致：仅当
-	// requestedAgent 为空（主 Agent）且 registry 非 nil 时挂载。
+	// requestedAgent 为空（主 Agent）且 registry 非空时挂载。
 	// Solo 模式（X-Agent-Name 指向子 Agent）不挂载——与 executor.go 的「Solo 模式不挂 call_agent」保持一致。
-	if requestedAgent == "" && h.registry != nil {
+	if requestedAgent == "" && h.registry != nil && h.registry.HasEntries() {
 		grouped["_builtin"] = types.ToolsGroup{
 			Tools: []types.ToolInfo{
 				{

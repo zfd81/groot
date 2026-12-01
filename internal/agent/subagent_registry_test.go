@@ -5,11 +5,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/zfd81/groot/internal/config"
 	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/memory"
 )
 
 // TestSubAgentRegistry_GetReturnsRegisteredEntry 验证 Get 能取回已注册的子 Agent。
@@ -164,6 +166,22 @@ func TestSubAgentRegistry_BuildDescriptionEmpty(t *testing.T) {
 	}
 }
 
+// TestSubAgentRegistry_BuildInstruction 验证调度提示段：空注册表不产生提示，
+// 非空时包含每个子 Agent 的名称、描述与 call_agent 使用约束。
+func TestSubAgentRegistry_BuildInstruction(t *testing.T) {
+	reg := NewRegistryForTest(1)
+	if got := reg.BuildInstruction(); got != "" {
+		t.Fatalf("empty registry must produce no instruction, got %q", got)
+	}
+	reg.SetEntryForTest("weather", &SubAgentEntry{Name: "weather", Description: "查天气"})
+	got := reg.BuildInstruction()
+	for _, want := range []string{"weather", "查天气", "call_agent", "不要使用"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("instruction missing %q: %q", want, got)
+		}
+	}
+}
+
 // newEmptyRegistry 仅用于测试，跳过启动期扫描。
 func newEmptyRegistry(maxConc int) *SubAgentRegistry {
 	return NewRegistryForTest(maxConc)
@@ -210,6 +228,33 @@ description: 冒名顶替
 	}
 	if names["no-desc"] || names["no-md"] || names[MainAgentName] {
 		t.Errorf("invalid agents should be skipped: %v", names)
+	}
+}
+
+// TestScanSubAgentDirs_NameTooLong 验证目录名超过 MaxChildAgentNameLen 时被跳过：
+// 名称会拼进 VARCHAR(64) 的 chat_id，超限目录必须在启动扫描阶段丢弃。
+// 同时覆盖 CJK：长度按字符（码点）而非字节判断——31 个中文字符（93 字节）必须保留，
+// 按字节实现会误判为超限。
+func TestScanSubAgentDirs_NameTooLong(t *testing.T) {
+	root := t.TempDir()
+	good := strings.Repeat("a", memory.MaxChildAgentNameLen)
+	bad := strings.Repeat("a", memory.MaxChildAgentNameLen+1)
+	goodCJK := strings.Repeat("中", memory.MaxChildAgentNameLen)
+	badCJK := strings.Repeat("中", memory.MaxChildAgentNameLen+1)
+	for _, name := range []string{good, bad, goodCJK, badCJK} {
+		mustMkdir(t, filepath.Join(root, name))
+		mustWrite(t, filepath.Join(root, name, "agent.md"), "---\ndescription: x\n---\nbody\n")
+	}
+	parsed := scanSubAgentDirs(root, newTestLogger(t))
+	got := make(map[string]bool)
+	for _, p := range parsed {
+		got[p.name] = true
+	}
+	if len(parsed) != 2 || !got[good] || !got[goodCJK] {
+		t.Fatalf("only the 31-char names (ASCII and CJK) should survive, got %+v", parsed)
+	}
+	if got[bad] || got[badCJK] {
+		t.Fatalf("over-length names (ASCII and CJK) must be skipped, got %+v", parsed)
 	}
 }
 
@@ -345,5 +390,23 @@ func TestDeriveReactRuntime(t *testing.T) {
 	}
 	if z.stepTimeout != 0 {
 		t.Errorf("零值 stepTimeout = %v, want 0", z.stepTimeout)
+	}
+}
+
+// TestSubAgentRegistry_HasEntries 验证空注册表、有条目、关闭后三种状态的报告。
+func TestSubAgentRegistry_HasEntries(t *testing.T) {
+	reg := NewRegistryForTest(1)
+	if reg.HasEntries() {
+		t.Fatal("empty registry must report no entries")
+	}
+	reg.SetEntryForTest("weather", &SubAgentEntry{Name: "weather"})
+	if !reg.HasEntries() {
+		t.Fatal("registry with one entry must report entries")
+	}
+	if err := reg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if reg.HasEntries() {
+		t.Fatal("closed registry must report no entries")
 	}
 }

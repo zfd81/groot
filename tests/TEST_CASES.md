@@ -570,6 +570,40 @@
 
 ---
 
+### 1.20 子 Agent 调度加固测试
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestSubAgentRegistry_HasEntries | 空/非空/Close 后注册表是否有条目 |
+| TestShouldMountCallAgent | nil、空、非空注册表的挂载判断 |
+| TestToolsHandler_EmptyRegistryHidesCallAgent | 空注册表时 `/tools` 不含 `_builtin` |
+| TestCallAgentTool_UnknownAgent | 未注册名称返回工具结果并列出可用名单 |
+| TestCallAgentTool_UnknownAgentNoEntries | 空注册表的未注册名称文案 |
+| TestCallAgentTool_TaskTooLong | task 超限返回可纠正工具结果 |
+| TestCallAgentTool_RunErrorBecomesToolResult | 子 Agent 执行失败回灌为工具结果 |
+| TestCallAgentTool_BuildErrorBecomesToolResult | 子 Agent 构建失败回灌为工具结果并释放累加项 |
+| TestCallAgentTool_ParentCancelReturnsError | 父 ctx 取消仍返回 error |
+| TestCallAgentTool_ExecTimeoutFires | 子 Agent 超时回灌为工具结果 |
+| TestCallAgentTool_TaskLimitCountsCharacters | task 上限按字符而非字节 |
+| TestCallAgentTool_TruncatesByCharacters | 结果按字符截断且为合法 UTF-8 |
+| TestActionForRunError | 连接错误按连接失败终止，其余（MCP/NodeRunError/未识别）一律按 Agent 失败终止 |
+| TestScanSubAgentDirs_NameTooLong | 超过 31 字符的子 Agent 目录被跳过 |
+| TestGenerateChildChatID_MaxNameFitsColumn | 31 字符名称生成 64 字符 chat_id |
+| TestScaffold_NameLimits | agent 名称 31 字符可建、32 字符拒绝（含原有 skill/mcp 规则） |
+
+### 1.21 运行时加固测试（工具开关/子 Agent 引导/ID 上限）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestParseChatRequest_ToolOptOut | `tools: []`（含空白）或 `tool_choice: "none"` 置 `DisableTools`；缺省、非空 `tools`、`tool_choice: "auto"`、`tools: null`、`tool_choice: null/{}` 不置位 |
+| TestEngine_EffectiveToolsAndMiddlewares | `disableTools` 时 `effectiveTools` / `effectiveMiddlewares` 均为空；未禁用时数量与原值一致（非空） |
+| TestSubAgentRegistry_BuildInstruction | 空注册表返回空串；非空时提示段含名单、description、`call_agent` 与「不要使用」时机 |
+| TestCallAgentTool_InfoEnumAgentNames | `agent_name` 参数 JSON Schema 的枚举等于已注册子 Agent 名单 |
+| TestCallAgentTool_UnknownAgentLogsNames | 未注册名称写排障日志，含请求名、可用名单与 `call_agent` 来源 |
+| TestGenerateChildChatID_LongParentCompacts | 超长父 ID 的子 chat ID ≤64 字符且以 `p` 开头；短父 ID 保留可读前缀 |
+
+---
+
 ## 二、系统测试（Python）
 
 位于 `tests/python/` 目录，使用 pytest 框架。
@@ -860,6 +894,8 @@ sleep 2
 | `subagents/<name>/agent.md` 缺 description | 启动跳过该目录，日志 ERROR；其它 Agent 正常加载 |
 | `subagents/<name>/agent.md` 缺失 | 启动跳过该目录 |
 | 子目录名 == `groot`（与主 Agent 同名） | 启动跳过，日志 ERROR |
+| 子目录名超过 31 字符 | 启动跳过该目录，日志 ERROR |
+| UI 创建 Agent 名称超过 31 字符 | HTTP 400（名称会拼入 VARCHAR(64) 的子 chat_id） |
 | `subagents/<name>` 是符号链接到目录 | 正常识别为子 Agent |
 
 #### 2.21.2 Solo 模式（X-Agent-Name header）
@@ -891,7 +927,7 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 
 #### 2.21.3 编排模式（call_agent 工具）
 
-要求 GROOT.md 含调度引导段（`groot init` 已自动写入）。
+主 Agent 通过 `call_agent` 工具描述发现子 Agent；`groot init` 创建的是空 GROOT.md，不写调度引导。
 
 ```bash
 curl -X POST http://localhost:8080/chat \
@@ -901,12 +937,20 @@ curl -X POST http://localhost:8080/chat \
 
 | 场景 | 期望 |
 |------|------|
-| 主 Agent 工具列表含 `call_agent` | tools 列表内出现，描述含已注册子 Agent 列表 |
+| 主 Agent 工具列表含 `call_agent` | 仅在已注册 ≥1 个子 Agent 时出现；空注册表时主 Agent 工具列表与 `/tools` 都不含 `call_agent` / `_builtin` |
 | `call_agent(agent_name, task)` 委托 | 子 Agent 接收 task 并执行 |
 | 子 Agent SSE 事件透传 | 事件 JSON 含 `agent_name` 字段（子 Agent 名） |
 | 子 Agent ChatRecord chatID 含父前缀 | 形如 `<parent_chat_id>_<HHMMSSmmm>_<r4>_<agent_name>` |
-| `call_agent` task 超 `max_task_length` | 工具调用拒绝并返回错误说明 |
+| `call_agent` task 超 `max_task_length` | 返回可纠正的工具结果（非 error 事件），模型可缩短后重试 |
 | 子 Agent 结果超 `max_result_length` | 截断，开头加警告标记 |
+| task / 结果含中文 | 上限与截断按字符计，截断结果仍是合法 UTF-8 |
+| 未注册的 `agent_name` | 返回工具结果，列出当前可用名单 |
+| 子 Agent 执行失败/超时 | 返回工具结果，主对话继续 |
+| 非 MCP 的 `NodeRunError` | SSE 一条 `error` + `[DONE]`，ChatRecord `status=failed` |
+| MCP 工具调用失败 | SSE 一条 `error` + `[DONE]`，ChatRecord `status=failed`；不经 `tool_result` 下发，本轮不再继续 |
+| 请求 `tools: []` 或 `tool_choice: "none"` | 本轮模型看不到任何工具，SSE 无 `tool_calls`；MCP 工具、`call_agent` 与 skill 均不执行 |
+| 挂载 `call_agent` 时的系统提示 | 末尾包含子 Agent 名单与使用时机；`agent_name` 参数枚举为已注册子 Agent 名；未挂载（空注册表）时提示段与枚举都不出现 |
+| 超长父 chat ID（如定时任务） | 子 chat ID 字符数 ≤64，父前缀替换为 `p` + 16 位十六进制摘要；短父 ID 仍保留 `{父ID}_` 前缀 |
 | 并发超 `sub_agent.max_concurrency` | FIFO 排队（`semaphore.Weighted`） |
 | Token 累加 | 子 Agent token 累计回到父 chat 的 ChatRecord |
 
@@ -935,7 +979,7 @@ curl -X POST http://localhost:8080/chat \
 | 操作 | 期望 |
 |------|------|
 | `groot init` 全新目录 | 创建 `subagents/` 子目录 |
-| `groot init` 全新目录 | 写入 `GROOT.md`，含「子 Agent 调度」段（`call_agent` / 按需调用 / 逐个调用 / 明确传参 / 附件引用 关键词） |
+| `groot init` 全新目录 | 创建空的 `GROOT.md`（不写调度引导内容） |
 | `groot init` 已有 `GROOT.md` | 跳过不覆盖用户内容 |
 
 ### 2.22 Web 认证测试
@@ -1181,11 +1225,11 @@ cd tests/python && pytest test_api_endpoints.py -v
 
 | 测试类型 | 测试类/函数数 | 测试文件数 |
 |---------|-------------|-----------|
-| Go 单元测试 | 1226 个函数 | 135 |
+| Go 单元测试 | 1257 个函数 | 136 |
 | Python 系统测试 | 419 个测试（pytest --collect-only） | 34 |
 | Python 插件与 SDK 单元测试 | 51 个测试（pytest --collect-only，其中 1 个需 MLX 模型会 skip） | 7 |
 
-**总计**: 约 1696 个测试点覆盖核心功能。
+**总计**: 约 1727 个测试点覆盖核心功能。
 
 ---
 

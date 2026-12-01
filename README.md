@@ -602,7 +602,7 @@ security:
 | 推理循环 | 错误重试次数 | `2` | 单步失败后的重试次数，`0` 表示不重试 |
 | 子 Agent | 并发上限 | `5` | 同时运行的子 Agent 数上限（全局 semaphore，超出 FIFO 排队），对保存后新发起的调用生效 |
 | 子 Agent | 执行超时 | `5m` | 子 Agent 单次执行的时限（Go duration 格式，如 `5m`/`90s`，排队不计入） |
-| 子 Agent | 任务描述上限 | `16000` | `call_agent` 工具 `task` 参数最大字符数，超出报错 |
+| 子 Agent | 任务描述上限 | `16000` | `call_agent` 工具 `task` 参数最大字符数；超出时返回可纠正的工具结果，告知模型该上限与实际长度，模型可缩短后重试 |
 | 子 Agent | 返回结果上限 | `8000` | 子 Agent 返回内容的最大字符数，超出截断并附警告 |
 | 附件 | 单文件上限（MB） | `50` | 单个附件允许的最大体积 |
 | 附件 | 单次合计上限（MB） | `100` | 一次上传所有附件的体积之和上限 |
@@ -1009,11 +1009,11 @@ frontmatter 字段：
 | `description` | 是 | 子 Agent 用途说明，主 Agent 编排时据此选择调用哪个子 Agent |
 | `model` | 否 | 钉死特定模型（覆盖运行期跟随逻辑），值需为 Web UI 中已创建的模型名称；省略时跟随主 Agent 当前 model |
 
-注：子 Agent 目录名不能为 `groot`（主 Agent 保留名）；缺 `description` 或 `agent.md` 的目录会在启动期被跳过并记录日志。
+注：子 Agent 目录名不能为 `groot`（主 Agent 保留名），且最多 31 个字符。子 chat_id 形如 `{17 位父 chat_id}_{9 位时间}_{4 位随机}_{agent_name}`，固定部分占 33 个字符，而 `memory_chats.chat_id` 为 `VARCHAR(64)`，留给名称的余量正好 31 个字符；超过的目录会在启动期被跳过并记录 ERROR 日志。缺 `description` 或 `agent.md` 的目录同样会在启动期被跳过并记录日志。Web 文件面板的重命名/上传操作不校验该长度限制，请自行保证 `subagents/` 下一级目录名不超过 31 个字符。父 chat ID 过长时（如定时任务），子 chat_id 的父前缀会替换为 17 个字符的固定长度摘要（`p` + 16 位十六进制摘要前缀），保证不超过 64 个字符。
 
 #### 5.3.2 调用方式
 
-**编排模式（默认）**：主 Agent 根据 GROOT.md 引导段与子 Agent 描述，通过 `call_agent` 工具自动调度：
+**编排模式（默认）**：主 Agent 通过 `call_agent` 工具描述中的子 Agent 名单与描述自动调度（`groot init` 创建空 `GROOT.md`，不写引导段）：
 
 ```bash
 curl -X POST http://localhost:8080/chat/completions \
@@ -1468,7 +1468,8 @@ user: alice
 | `no_history` | 否 | **扩展字段**。为 `true` 时本轮仍归入 `session_id` 指定的会话并按轮次留档，但不把该会话的历史作为上下文，每轮独立回答；缺省或 `false` 时按会话历史构建上下文。未传 `session_id` 时无实际影响 |
 | `agent_name` | 否 | **扩展字段**。直连指定子 Agent（Solo 模式，见 5.3.2）；为空或 `groot` 走主 Agent 编排；指定未注册名返回 400 `unknown_agent` |
 | `n` | 否 | 仅支持 `1`，其它取值返回 400 |
-| 其它采样参数 | 否 | `temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`response_format`、`tools`、`tool_choice`、`logprobs`、`top_logprobs` 被接受但不生效；采样参数以 Web 界面中模型记录的配置为准 |
+| `tools` / `tool_choice` | 否 | 仅用于**关闭本轮工具**：`tools: []`（空数组）或 `tool_choice: "none"` 时，本轮不挂载 MCP 工具、子 Agent 调度（`call_agent`）与 skill 能力，模型看不到任何工具。Groot 不解析客户端自定义工具定义，非空 `tools` 数组与其它 `tool_choice` 取值（如 `auto`、`required`）只表示「不禁用」，不会把客户端工具注入本轮 |
+| 其它采样参数 | 否 | `temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`response_format`、`logprobs`、`top_logprobs` 被接受但不生效；采样参数以 Web 界面中模型记录的配置为准 |
 
 `role` 为 `tool`、`function`、`developer` 的消息返回 400 `invalid_request`：Groot 的工具调用由服务端 Agent 编排产生，不接受调用方注入工具结果。
 
@@ -1638,9 +1639,9 @@ choices[0].finish_reason 非 null      → finish 事件
 | `message` | `role:"assistant"`, `content` | `null` | 可见 | **正文区逐字追加渲染** |
 | `tool_calls` | `role:"assistant"`, `tool_calls[]` | `null` | 可见 | 「正在调用 xxx」提示；skill 调用为 `function.name == "skill"`，子 Agent 调用为 `function.name == "call_agent"` |
 | `finish` | `{}`（可含 `agent_name`） | 上游模型返回的 OpenAI 结束原因，原样透传；常见为 `"stop"` / `"tool_calls"` / `"length"` / `"content_filter"` | 可见 | 阶段结束标记，位于 `choices[0].finish_reason`；一次对话可出现多次（每轮 ReAct 一次），不展示 |
-| `tool_result` | `role:"tool"`, `tool_call_id`, `tool_name`, `content`, `error` | `null` | 忽略（Groot 扩展） | **工具调用结果区（调用详情面板）**，不放入正文；`error:true` 表示工具执行失败 |
+| `tool_result` | `role:"tool"`, `tool_call_id`, `tool_name`, `content`, `error` | `null` | 忽略（Groot 扩展） | **工具调用结果区（调用详情面板）**，不放入正文；`error` 恒为 `false`（工具失败走 `error` 事件） |
 | `usage` | —（`choices` 为 `[]`，顶层 `usage` 对象） | — | 可见（OpenAI `include_usage` 标准形状） | 本次对话 token 用量；一次对话最多一条，紧邻 `[DONE]` 之前；仅在请求带 `stream_options.include_usage: true` 时下发，未开启时不出现 |
-| `error` | —（无 `choices`，顶层为 `error` 对象） | — | 可见 | **终结性**：致命错误（LLM 连接失败、Agent 执行 panic、Solo 模式子 Agent 构建失败等），之后紧跟 `[DONE]`，收到即视为对话结束 |
+| `error` | —（无 `choices`，顶层为 `error` 对象） | — | 可见 | **终结性**：致命错误（LLM 连接失败、Agent 执行失败即 `NodeRunError`（含 `failed to stream tool call ...`）、Agent 执行 panic、Solo 模式子 Agent 构建失败等），之后紧跟 `[DONE]`，收到即视为对话结束；此时该对话以 `failed` 状态持久化 |
 | `done` | — | — | 可见 | `data: [DONE]`，对话流结束 |
 
 **关键规则：**
@@ -1649,7 +1650,7 @@ choices[0].finish_reason 非 null      → finish 事件
 - `tool_result` 事件 —— **不应出现在正文区**，放入独立的调用详情面板（含 tool_name、error、content）
 - `thinking` 事件 —— 放入思考过程折叠区，用户可选展开
 - `finish` 事件 —— 只用于判断 `stop` / `tool_calls`，不展示
-- `error` 事件 —— 只用于无法继续执行的致命错误；执行过程中可恢复的错误（MCP 工具调用失败、单步节点运行错误等）以 `tool_result` 事件下发且 `error:true`，Agent 随后继续执行。节点运行错误没有对应的工具调用时，`tool_call_id` 为空字符串、`tool_name` 为 `"agent_error"`
+- `error` 事件 —— 只用于无法继续执行的致命错误，且具备终结性：任何 `NodeRunError`（含 MCP 工具调用失败与未识别错误）都不可恢复——Groot 下发一条 `error` 事件并紧跟 `[DONE]`，同时将该对话记录为 `failed`
 
 ---
 
@@ -1756,7 +1757,7 @@ choices[0].finish_reason 非 null      → finish 事件
 
 | finish_reason | 含义 | 后续事件 |
 |--------------|------|---------|
-| `tool_calls` | LLM 决定调用工具 | 下一个事件为 `tool_result` |
+| `tool_calls` | LLM 决定调用工具 | 下一个事件通常为 `tool_result`；工具执行失败时为 `error` + `[DONE]` |
 | `stop` | 当前回答正常完成 | 可能继续下一轮 tool_calls，最终 `[DONE]` |
 | `length` | 达到最大 token 限制 | 当前回答截断，可能继续或 `[DONE]` |
 | `content_filter` | 内容被安全过滤 | 当前回答中断 |
@@ -1786,7 +1787,7 @@ choices[0].finish_reason 非 null      → finish 事件
 }
 ```
 
-工具执行失败时 `error` 为 `true`，错误信息包含在 `content` 字段中。Agent 单步节点运行出错但无对应工具调用时，以 `tool_result` 下发：`tool_call_id` 为 `""`，`tool_name` 为 `"agent_error"`，`error` 为 `true`，`content` 为错误信息，Agent 随后继续执行。
+`tool_result` 的 `error` 字段恒为 `false`，仅用于工具正常返回的执行结果。任何工具执行失败（含 MCP 工具调用失败及其它 `NodeRunError`）都属于终结性错误，不经 `tool_result` 下发，而是由 Groot 下发一条 `error` 事件、紧跟 `[DONE]`，并将该对话记录为 `failed`。
 
 **error：**
 

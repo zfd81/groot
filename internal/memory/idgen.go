@@ -2,9 +2,11 @@ package memory
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"fmt"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // GenerateSessionID 生成会话ID
@@ -50,16 +52,26 @@ func randomString(n int) string {
 // 格式: {parentChatID}_{HHMMSSmmm}_{random4}_{agentName}
 // parentChatID 已含完整日期；子时间戳只保留 HHMMSSmmm；random4 避免同毫秒并发冲突。
 //
+// 当拼装结果超过 64 字符（memory_chats.chat_id 为 VARCHAR(64)）时，父前缀替换为
+// 紧凑形式：`p` + sha256(parentChatID)[:8] 的十六进制，共 17 个字符，子 ID 因此仍不超过 64。
+// 前置条件：agentName 不超过 MaxChildAgentNameLen（31 个字符），该上限在子 Agent
+// 注册期（扫描 subagents/ 目录时）强制校验。
+//
 // 实现说明：纯随机 4 字符在同毫秒高频生成下存在生日悖论碰撞风险（36^4≈1.68M），
 // 因此采用「每毫秒随机起点 + 同毫秒内严格自增」策略：random4 = base36((offset+counter) mod 36^4, 4)。
 // 同一毫秒内 counter 严格递增（远小于 36^4），保证不重复；跨毫秒由 HHMMSSmmm 区分，整体 ID 仍唯一。
 const childIDBase36Range = 36 * 36 * 36 * 36 // 36^4
 
+// MaxChildAgentNameLen 是子 Agent 名允许的最大字符数（Unicode 码点）。
+// 子 chatID 形如 {17 位父 chatID}_{9 位时间}_{4 位随机}_{agentName}，
+// 固定部分 33 个字符；memory_chats.chat_id 为 VARCHAR(64)，余量 31。
+const MaxChildAgentNameLen = 31
+
 var (
-	childIDMu       sync.Mutex
-	childIDLastMs   int64
-	childIDCounter  uint32
-	childIDOffset   uint32
+	childIDMu      sync.Mutex
+	childIDLastMs  int64
+	childIDCounter uint32
+	childIDOffset  uint32
 )
 
 func GenerateChildChatID(parentChatID, agentName string) string {
@@ -91,7 +103,14 @@ func GenerateChildChatID(parentChatID, agentName string) string {
 	childIDMu.Unlock()
 
 	random := base36Encode4(v)
-	return fmt.Sprintf("%s_%s_%s_%s", parentChatID, timeStr, random, agentName)
+	id := fmt.Sprintf("%s_%s_%s_%s", parentChatID, timeStr, random, agentName)
+	if utf8.RuneCountInString(id) <= 64 {
+		return id
+	}
+	// 父 ID 超长（如定时任务）时用固定 17 字符摘要替代父前缀，保证 VARCHAR(64) 可写。
+	sum := sha256.Sum256([]byte(parentChatID))
+	compactParent := fmt.Sprintf("p%x", sum[:8])
+	return fmt.Sprintf("%s_%s_%s_%s", compactParent, timeStr, random, agentName)
 }
 
 // base36Encode4 把 0..36^4-1 编码为定长 4 位 base36 字符串（小写字母+数字）。

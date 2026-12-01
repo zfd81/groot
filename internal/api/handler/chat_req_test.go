@@ -324,3 +324,32 @@ func TestParseChatRequest_NoHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestParseChatRequest_ToolOptOut(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"absent", `{"messages":[{"role":"user","content":"hi"}]}`, false},
+		{"empty tools array", `{"tools":[],"messages":[{"role":"user","content":"hi"}]}`, true},
+		{"tool_choice none", `{"tool_choice":"none","messages":[{"role":"user","content":"hi"}]}`, true},
+		{"non-empty tools", `{"tools":[{"type":"function","function":{"name":"x"}}],"messages":[{"role":"user","content":"hi"}]}`, false},
+		{"tool_choice auto", `{"tool_choice":"auto","messages":[{"role":"user","content":"hi"}]}`, false},
+		{"null tools", `{"tools":null,"messages":[{"role":"user","content":"hi"}]}`, false},
+		{"whitespace empty tools array", `{"tools": [ ],"messages":[{"role":"user","content":"hi"}]}`, true},
+		{"null tool_choice", `{"tool_choice":null,"messages":[{"role":"user","content":"hi"}]}`, false},
+		{"object tool_choice", `{"tool_choice":{},"messages":[{"role":"user","content":"hi"}]}`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p, rerr := parseChatRequest([]byte(c.body))
+			if rerr != nil {
+				t.Fatalf("unexpected request error: %v", rerr)
+			}
+			if p.DisableTools != c.want {
+				t.Errorf("DisableTools = %v, want %v", p.DisableTools, c.want)
+			}
+		})
+	}
+}

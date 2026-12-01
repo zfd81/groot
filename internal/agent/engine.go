@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -37,30 +36,35 @@ type ProgressCallback struct {
 	WriteDone  func() error
 }
 
-// AgentErrorToolName 是可恢复的节点运行错误以 tool_result 形式下发时所用的工具名。
-// OpenAI 流式语义下 error 事件意味着流终结，因此非致命错误不能走 WriteError，
-// 而是以 isError=true 的 tool_result 发出，流继续。
-const AgentErrorToolName = "agent_error"
-
 // runErrorKind 是事件循环中 event.Err 的分类结果。
 type runErrorKind int
 
 const (
-	// runErrIgnored 其他未识别错误：仅记日志，不下发任何事件，流继续。
+	// runErrIgnored 其他未识别错误：本轮同样按 Agent 执行失败终止。
 	runErrIgnored runErrorKind = iota
-	// runErrMCP MCP 工具执行错误（含 command_not_allowed）：以 mcp_tool 的 tool_result 下发，流继续。
+	// runErrMCP MCP 工具执行错误（含 command_not_allowed）：eino 图已终止，本轮终结。
 	runErrMCP
 	// runErrFatalConn LLM 服务连接类错误：返回 error 终止 Run，由 Executor 写出 error 事件。
 	runErrFatalConn
-	// runErrRecoverable 其他 NodeRunError：以 AgentErrorToolName 的 tool_result 下发，流继续。
-	runErrRecoverable
+	// runErrAgentFailed 其他 NodeRunError：eino 图已终止，本轮不能继续。
+	runErrAgentFailed
+)
+
+// runErrorAction 是事件循环对运行错误的处理方式。
+type runErrorAction int
+
+const (
+	// runErrorAbortLLMConn 终止本轮，按 LLM 连接失败上报。
+	runErrorAbortLLMConn runErrorAction = iota
+	// runErrorAbortAgent 终止本轮，按 Agent 执行失败上报。
+	runErrorAbortAgent
 )
 
 // classifyRunError 按错误文本把 event.Err 归类，纯函数。
-// 优先级固定为：mcp/command_not_allowed → 连接类 → NodeRunError → 其他，
-// 调用方据此决定下发 tool_result、返回 error 终止，或仅忽略。
-// 引擎自身不再写 error 事件：致命错误（runErrFatalConn）以 error 返回值上抛，
-// 由 Executor 统一负责写出唯一的 error 事件并紧跟 [DONE]。
+// 优先级固定为：mcp/command_not_allowed → 连接类 → NodeRunError → 其他。
+// 分类只决定失败前缀：连接类为 "LLM 服务连接失败"，其余均为 "Agent 执行失败"。
+// 所有 event.Err 都终结本轮，引擎以 error 返回值上抛，由 Executor 统一负责写出
+// 唯一的 error 事件并紧跟 [DONE]。
 func classifyRunError(errStr string) runErrorKind {
 	if strings.Contains(errStr, "mcp") || strings.Contains(errStr, "command_not_allowed") {
 		return runErrMCP
@@ -72,9 +76,18 @@ func classifyRunError(errStr string) runErrorKind {
 		return runErrFatalConn
 	}
 	if strings.Contains(errStr, "NodeRunError") {
-		return runErrRecoverable
+		return runErrAgentFailed
 	}
 	return runErrIgnored
+}
+
+// actionForRunError 把错误分类映射为事件循环动作。
+// 连接类错误按 LLM 服务连接失败上报，其余错误一律按 Agent 执行失败终结本轮。
+func actionForRunError(kind runErrorKind) runErrorAction {
+	if kind == runErrFatalConn {
+		return runErrorAbortLLMConn
+	}
+	return runErrorAbortAgent
 }
 
 // Engine wraps eino's ChatModelAgent for task execution
@@ -89,20 +102,26 @@ type Engine struct {
 	agentName          string // MainAgentName 或子 Agent 名（Solo 模式）
 	emitInternalEvents bool   // 主 Agent 路径打开以透传子 Agent 事件
 	tokenAccumulators  *TokenAccumulators
+	disableTools       bool // 请求级工具开关：true 时本轮不暴露任何工具与中间件
+	// subAgentInstruction 是挂载 call_agent 时追加到系统提示词末尾的子 Agent 调度说明。
+	// 未挂载 call_agent（Solo、请求级禁用工具、空注册表）时为空串。
+	subAgentInstruction string
 }
 
 // EngineConfig 是 NewEngine 的命名参数集合，避免位置参数过多。
 type EngineConfig struct {
-	Models             *llm.ModelService
-	HomeDir            string // GROOT_HOME 目录
-	Middlewares        []adk.ChatModelAgentMiddleware
-	MCP                *mcp.Manager
-	ExtraTools         []tool.BaseTool
-	React              config.ReactConfig
-	Log                *logger.Logger
-	AgentName          string
-	EmitInternalEvents bool
-	TokenAccumulators  *TokenAccumulators
+	Models              *llm.ModelService
+	HomeDir             string // GROOT_HOME 目录
+	Middlewares         []adk.ChatModelAgentMiddleware
+	MCP                 *mcp.Manager
+	ExtraTools          []tool.BaseTool
+	React               config.ReactConfig
+	Log                 *logger.Logger
+	AgentName           string
+	EmitInternalEvents  bool
+	TokenAccumulators   *TokenAccumulators
+	DisableTools        bool
+	SubAgentInstruction string
 }
 
 // NewEngine creates a new Agent Engine.
@@ -114,16 +133,18 @@ func NewEngine(cfg EngineConfig) *Engine {
 		name = MainAgentName
 	}
 	return &Engine{
-		models:             cfg.Models,
-		homeDir:            cfg.HomeDir,
-		middlewares:        cfg.Middlewares,
-		mcpManager:         cfg.MCP,
-		extraTools:         cfg.ExtraTools,
-		reactConfig:        cfg.React,
-		log:                cfg.Log,
-		agentName:          name,
-		emitInternalEvents: cfg.EmitInternalEvents,
-		tokenAccumulators:  cfg.TokenAccumulators,
+		models:              cfg.Models,
+		homeDir:             cfg.HomeDir,
+		middlewares:         cfg.Middlewares,
+		mcpManager:          cfg.MCP,
+		extraTools:          cfg.ExtraTools,
+		reactConfig:         cfg.React,
+		log:                 cfg.Log,
+		agentName:           name,
+		emitInternalEvents:  cfg.EmitInternalEvents,
+		tokenAccumulators:   cfg.TokenAccumulators,
+		disableTools:        cfg.DisableTools,
+		subAgentInstruction: cfg.SubAgentInstruction,
 	}
 }
 
@@ -176,11 +197,11 @@ func (e *Engine) Run(
 		return fail(fmt.Errorf("failed to create chat model: %w", err))
 	}
 
-	// 2. Build tools from MCP Manager
-	tools := e.buildTools()
+	// 2. Build tools from MCP Manager（请求级禁用时为空）
+	tools := e.effectiveTools()
 
 	// 3. Build system instruction
-	systemInstruction := e.buildSystemInstruction(prompt, sessionMdContent, agentMdContent)
+	systemInstruction := e.buildSystemInstruction(prompt, sessionMdContent, agentMdContent, e.subAgentInstruction)
 
 	// 4. Create ChatModelAgent config
 	maxIter := e.reactConfig.MaxIterations
@@ -209,9 +230,9 @@ func (e *Engine) Run(
 		}
 	}
 
-	// Inject middlewares (skill middleware, etc.)
-	if len(e.middlewares) > 0 {
-		agentConfig.Handlers = e.middlewares
+	// Inject middlewares (skill middleware, etc.)，请求级禁用工具时一并禁用
+	if mws := e.effectiveMiddlewares(); len(mws) > 0 {
+		agentConfig.Handlers = mws
 	}
 
 	// 5. Create Agent
@@ -282,38 +303,11 @@ eventLoop:
 				errStr := event.Err.Error()
 				e.log.Error("Agent event error: " + errStr)
 
-				// 在错误分支中也提取 agentName，主 Agent 自身事件折叠为空串保持向后兼容
-				errEventAgentName := event.AgentName
-				if errEventAgentName == e.agentName {
-					errEventAgentName = ""
-				}
-
-				switch classifyRunError(errStr) {
-				case runErrMCP:
-					// MCP tool execution errors → send as tool_result so agent can continue
-					toolCallID := extractToolCallID(errStr)
-					if cb.WriteToolResult != nil {
-						cb.WriteToolResult(errEventAgentName, toolCallID, "mcp_tool", "MCP 工具错误: "+formatMCPError(errStr), true)
-					}
-					continue
-
-				case runErrFatalConn:
-					// LLM 连接类错误 → 致命，直接返回 error 终止 Run。
-					// 此处不调用 cb.WriteError：Executor 收到返回的 error 后统一写出
-					// 唯一的 error 事件并紧跟 [DONE]；若这里也写，流中会出现两条 error。
+				switch actionForRunError(classifyRunError(errStr)) {
+				case runErrorAbortLLMConn:
 					return fail(fmt.Errorf("LLM 服务连接失败: %w", event.Err))
-
-				case runErrRecoverable:
-					// 其他 NodeRunError → 以 isError=true 的 tool_result 下发后继续。
-					// 不能用 WriteError：OpenAI 流式语义下 error 事件是终结事件，
-					// 发出后客户端会关闭流；用 tool_result 承载可保持流符合 OpenAI 规范。
-					if cb.WriteToolResult != nil {
-						cb.WriteToolResult(errEventAgentName, "", AgentErrorToolName, errStr, true)
-					}
-					continue
-
 				default:
-					continue
+					return fail(fmt.Errorf("Agent 执行失败: %w", event.Err))
 				}
 			}
 
@@ -573,6 +567,22 @@ func convertToolCalls(tcs []schema.ToolCall) []ToolCall {
 	return result
 }
 
+// effectiveTools 返回本轮可用工具；请求级禁用时为空。
+func (e *Engine) effectiveTools() []tool.BaseTool {
+	if e.disableTools {
+		return nil
+	}
+	return e.buildTools()
+}
+
+// effectiveMiddlewares 返回本轮中间件；请求级禁用工具时一并禁用（skill 中间件会注入工具）。
+func (e *Engine) effectiveMiddlewares() []adk.ChatModelAgentMiddleware {
+	if e.disableTools {
+		return nil
+	}
+	return e.middlewares
+}
+
 // buildTools returns mcp tools followed by extraTools (e.g., call_agent for orchestrated mode).
 // 主动拷贝以避免对 mcpManager.GetTools() 内部 slice 的隐式依赖——即使将来 GetTools 改为复用底层数组，
 // 这里也不会污染原始 slice。
@@ -589,7 +599,8 @@ func (e *Engine) buildTools() []tool.BaseTool {
 // buildSystemInstruction builds the system prompt.
 // Solo 模式（agentMdContent 非空）：用 agent.md 替换 GROOT.md；
 // 编排/主 Agent 模式：保留原有 GROOT.md 注入。
-func (e *Engine) buildSystemInstruction(prompt, sessionMdContent, agentMdContent string) string {
+// subAgentInstruction 非空时（挂载 call_agent）作为最后一段追加在 prompt 之后。
+func (e *Engine) buildSystemInstruction(prompt, sessionMdContent, agentMdContent, subAgentInstruction string) string {
 	sb := &strings.Builder{}
 
 	if agentMdContent != "" {
@@ -614,6 +625,12 @@ func (e *Engine) buildSystemInstruction(prompt, sessionMdContent, agentMdContent
 	// 3. prompt（用户传入）
 	if prompt != "" {
 		sb.WriteString(prompt)
+		sb.WriteString("\n\n")
+	}
+
+	// 4. 子 Agent 调度说明（仅挂载 call_agent 时非空，作为最后一段）
+	if subAgentInstruction != "" {
+		sb.WriteString(subAgentInstruction)
 		sb.WriteString("\n\n")
 	}
 
@@ -853,78 +870,6 @@ var thinkTagRegex = regexp.MustCompile(`(?s)<think>.*?</think>`)
 // 并清理多余的首尾空白。
 func stripThinkingTags(s string) string {
 	return strings.TrimSpace(thinkTagRegex.ReplaceAllString(s, ""))
-}
-
-var toolCallIDRegex = regexp.MustCompile(`tool call (\S+)`)
-
-// formatMCPError parses the nested MCP error JSON and returns a readable error message.
-// Falls back to extracting the tool_call_id and a short summary if parsing fails.
-func formatMCPError(errStr string) string {
-	// Find the JSON part: look for {"content": pattern
-	jsonStart := strings.Index(errStr, `{"content":`)
-	if jsonStart < 0 {
-		// Fallback: look for "mcp server return error: " prefix
-		if idx := strings.Index(errStr, "mcp server return error: "); idx >= 0 {
-			jsonStart = idx + len("mcp server return error: ")
-		}
-	}
-	if jsonStart < 0 {
-		return shortMCPError(errStr)
-	}
-
-	jsonStr := errStr[jsonStart:]
-	// Find matching closing brace
-	if idx := strings.LastIndex(jsonStr, "}}"); idx > 0 {
-		jsonStr = jsonStr[:idx+2]
-	}
-
-	var mcpErr struct {
-		Content []struct {
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if err := json.Unmarshal([]byte(jsonStr), &mcpErr); err != nil {
-		return shortMCPError(errStr)
-	}
-	if len(mcpErr.Content) == 0 || mcpErr.Content[0].Text == "" {
-		return shortMCPError(errStr)
-	}
-
-	var inner struct {
-		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(mcpErr.Content[0].Text), &inner); err != nil {
-		return shortMCPError(mcpErr.Content[0].Text)
-	}
-
-	if inner.Error.Message != "" {
-		return fmt.Sprintf("%s (code: %s)", inner.Error.Message, inner.Error.Code)
-	}
-	return shortMCPError(errStr)
-}
-
-// shortMCPError extracts the tool_call_id from the error and returns a brief summary.
-func shortMCPError(errStr string) string {
-	id := extractToolCallID(errStr)
-	if strings.Contains(errStr, "command_not_allowed") {
-		return fmt.Sprintf("工具 %s 执行被拒绝 (code: command_not_allowed)", id)
-	}
-	if strings.Contains(errStr, "mcp") {
-		return fmt.Sprintf("工具 %s MCP 调用失败", id)
-	}
-	return fmt.Sprintf("工具 %s 执行失败", id)
-}
-
-// extractToolCallID extracts the tool call ID from an error message.
-func extractToolCallID(errStr string) string {
-	match := toolCallIDRegex.FindStringSubmatch(errStr)
-	if len(match) > 1 {
-		return match[1]
-	}
-	return "unknown"
 }
 
 // RunResult holds the result of agent run

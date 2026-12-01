@@ -20,8 +20,11 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-// 与后端 scaffoldNameRe 一致：字母开头（不能以数字开头），之后仅字母、数字、下划线、连字符，≤64 字符
+// 与后端 scaffoldNameRe 一致：字母开头（不能以数字开头），之后仅字母、数字、下划线、连字符，≤64 字符。
+// 上限随类型变化：skill / mcp 为 64，agent 另受 MaxChildAgentNameLen=31 约束（见 nameValid）。
 const NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+// 与后端 memory.MaxChildAgentNameLen 一致：子 chat_id 为 VARCHAR(64)，固定部分占 33 字符，余量 31。
+const MAX_AGENT_NAME_LEN = 31
 
 const name = ref('')
 // 主 Agent 选项值。不能用空字符串：el-select 把 '' 视作未选择，既不回显也无法选中。
@@ -32,8 +35,20 @@ const submitting = ref(false)
 const inputRef = ref<{ focus: () => void } | null>(null)
 
 const hasAgentField = computed(() => props.kind !== 'agent') // 子 Agent 不能嵌套
-const nameValid = computed(() => NAME_RE.test(name.value.trim()))
-const nameError = computed(() => (name.value && !nameValid.value ? t('files.nameInvalid') : ''))
+// agent 名称除满足 NAME_RE 外，trim 后的字符数（码点）不得超过 31；skill / mcp 沿用 64 字符规则。
+const nameTooLong = computed(
+  () =>
+    props.kind === 'agent' &&
+    NAME_RE.test(name.value.trim()) &&
+    Array.from(name.value.trim()).length > MAX_AGENT_NAME_LEN
+)
+const nameValid = computed(() => NAME_RE.test(name.value.trim()) && !nameTooLong.value)
+// 仅在「格式合法、只是长度超限」时提示长度限制，与后端 ErrInvalid 的具体原因保持一致。
+const nameError = computed(() => {
+  if (!name.value) return ''
+  if (nameTooLong.value) return t('files.nameTooLong')
+  return nameValid.value ? '' : t('files.nameInvalid')
+})
 
 // subagents/ 下的一级目录即候选子 Agent；目录不存在（尚无子 Agent）按空列表处理。
 async function loadAgents() {

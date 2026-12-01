@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"unicode/utf8"
+
+	"github.com/zfd81/groot/internal/memory"
 )
 
 // scaffoldNameRe 创建名称：ASCII 字母开头（不能以数字开头），之后仅字母、数字、下划线、连字符，≤64 字符。
@@ -48,6 +51,11 @@ description: ""
 // 指定的子 Agent 目录不存在返回 ErrNotFound。
 func (s *Service) Scaffold(kind, name, agent string) (string, error) {
 	if !scaffoldNameRe.MatchString(name) {
+		return "", ErrInvalid
+	}
+	// agent 名会拼进 VARCHAR(64) 的子 chat_id，另受 MaxChildAgentNameLen 约束；
+	// skill / mcp 名称仍沿用 scaffoldNameRe 的 64 字符上限。
+	if kind == "agent" && utf8.RuneCountInString(name) > memory.MaxChildAgentNameLen {
 		return "", ErrInvalid
 	}
 	base, err := s.scaffoldBase(kind, agent)

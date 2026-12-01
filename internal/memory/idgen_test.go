@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestGenerateChildChatID_Format(t *testing.T) {
@@ -21,6 +22,19 @@ func TestGenerateChildChatID_Format(t *testing.T) {
 	re := regexp.MustCompile(`^chat_\d{17}_\d{9}_[a-z0-9]{4}_db-agent$`)
 	if !re.MatchString(got) {
 		t.Fatalf("child chatID format mismatch: %q", got)
+	}
+}
+
+func TestGenerateChildChatID_MaxNameFitsColumn(t *testing.T) {
+	parent := "20260101120000000" // GenerateChatID 的固定 17 位形态
+	for _, name := range []string{
+		strings.Repeat("a", MaxChildAgentNameLen),
+		strings.Repeat("中", MaxChildAgentNameLen),
+	} {
+		id := GenerateChildChatID(parent, name)
+		if got := utf8.RuneCountInString(id); got != 64 {
+			t.Errorf("child chat id for %d-char name = %d chars, want 64: %q", MaxChildAgentNameLen, got, id)
+		}
 	}
 }
 
@@ -121,5 +135,21 @@ func TestGenerateChildChatID_StressManyMs(t *testing.T) {
 	}
 	if len(seen) != goroutines*perGoroutine {
 		t.Fatalf("expected %d unique IDs, got %d", goroutines*perGoroutine, len(seen))
+	}
+}
+
+func TestGenerateChildChatID_LongParentCompacts(t *testing.T) {
+	longParent := strings.Repeat("task-check-daily-report-", 3) // > 17 字符
+	name := strings.Repeat("a", MaxChildAgentNameLen)
+	id := GenerateChildChatID(longParent, name)
+	if got := utf8.RuneCountInString(id); got > 64 {
+		t.Fatalf("child chat id must fit 64 chars, got %d: %q", got, id)
+	}
+	if !strings.HasPrefix(id, "p") {
+		t.Fatalf("long parent should be replaced by a compact token: %q", id)
+	}
+	short := GenerateChildChatID("20260101120000000", "weather")
+	if !strings.HasPrefix(short, "20260101120000000_") {
+		t.Fatalf("short parent must keep the readable prefix: %q", short)
 	}
 }

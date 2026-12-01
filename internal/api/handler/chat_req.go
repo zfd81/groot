@@ -83,6 +83,7 @@ type parsedRequest struct {
 	Stream        bool
 	IncludeUsage  bool
 	NoHistory     bool
+	DisableTools  bool
 }
 
 // requestError 承载校验失败时的 OpenAI 信封字段，handler 直接转成响应。
@@ -186,6 +187,7 @@ func parseChatRequest(body []byte) (*parsedRequest, *requestError) {
 	history = dropEmptyMessages(history)
 	out.CallerHistory = history
 
+	out.DisableTools = toolsDisabled(req.Tools, req.ToolChoice)
 	out.Title = memory.TruncateTitle(out.Instruction)
 	if out.Title == "" {
 		out.Title = fallbackTitle
@@ -465,4 +467,24 @@ func decodeStringContent(raw json.RawMessage) string {
 		return ""
 	}
 	return s
+}
+
+// toolsDisabled 按 OpenAI 语义判断本轮是否禁用工具：
+//   - tools 显式为空数组（允许空白）；
+//   - tool_choice 为字符串 "none"。
+//
+// 非空 tools、其它 tool_choice 形状（auto/required/对象/null）保持现状（不禁用）。
+func toolsDisabled(tools, toolChoice json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(tools)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		var arr []json.RawMessage
+		if err := json.Unmarshal(trimmed, &arr); err == nil && len(arr) == 0 {
+			return true
+		}
+	}
+	var choice string
+	if err := json.Unmarshal(toolChoice, &choice); err == nil && choice == "none" {
+		return true
+	}
+	return false
 }
