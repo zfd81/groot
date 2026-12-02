@@ -444,7 +444,7 @@ func buildSubAgentEntry(
 		mcpMgr.Close()
 		return nil, fmt.Errorf("skill backend: %w", err)
 	}
-	skillMW, err := einoskill.NewMiddleware(ctx, &einoskill.Config{Backend: skillBK})
+	skillMW, err := BuildSkillMiddleware(ctx, skillBK)
 	if err != nil {
 		mcpMgr.Close()
 		return nil, fmt.Errorf("skill middleware: %w", err)

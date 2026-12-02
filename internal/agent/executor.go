@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/adk"
-	einoskill "github.com/cloudwego/eino/adk/middlewares/skill"
 	"github.com/cloudwego/eino/components/tool"
 	"go.uber.org/zap"
 
@@ -198,16 +197,22 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 				// 同步到 SSEWriter，使 Solo 模式下 chunk.model 为 agent.md 钉死的模型名
 				events.SetModel(entry.AgentMdModel)
 			}
-			if entry.SkillBK != nil {
-				mw, err := einoskill.NewMiddleware(parentCtx, &einoskill.Config{Backend: entry.SkillBK})
-				if err == nil {
+			if entry.SkillMW != nil {
+				middlewares = []adk.ChatModelAgentMiddleware{entry.SkillMW}
+			} else if entry.SkillBK != nil {
+				mw, err := BuildSkillMiddleware(parentCtx, entry.SkillBK)
+				if err == nil && mw != nil {
 					middlewares = []adk.ChatModelAgentMiddleware{mw}
-				} else {
+				} else if err != nil {
 					// skill 中间件构建失败时降级为「无 skill」继续执行子 Agent，
 					// 用户能感知到 skill 未生效，所以必须明确 log。
 					sessionLog.Error("子 Agent skill 中间件创建失败",
 						zap.String("agent", task.AgentName),
 						zap.Error(err))
+					middlewares = nil
+				} else {
+					// mw == nil 且无错误：backend 不可用，降级为「无 skill」，
+					// 不能沿用外部传入的 middlewares。
 					middlewares = nil
 				}
 			} else {
