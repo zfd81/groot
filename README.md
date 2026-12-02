@@ -2141,6 +2141,8 @@ curl -X POST http://localhost:8080/image/understanding \
 
 ### 7.8 Python 插件 - 插件托管与 /plugins/{name}
 
+**插件开发手册：** 要创建自定义 Python 插件、调试流式响应或编写插件单测，请阅读 [Python 插件开发手册](docs/plugin-development.md)。它包含完整可运行的 `word-count` 与 SSE 示例、入口契约、依赖安装、鉴权和故障排查。
+
 Groot 可托管 Python 插件并对外代理。`groot plugins init` 在 `{GROOT_HOME}/plugins/` 下创建固定布局：
 
 ```
