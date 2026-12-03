@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -147,6 +148,7 @@ func (m *Manager) GetHistory(sessionID string) (*History, error) {
 			DurationMs:       c.DurationMs,
 			StepsCount:       len(c.Steps),
 			AgentName:        c.AgentName,
+			ParentChatID:     c.ParentChatID,
 			PromptTokens:     c.PromptTokens,
 			CompletionTokens: c.CompletionTokens,
 			TotalTokens:      c.TotalTokens,
@@ -260,6 +262,14 @@ func (m *Manager) SaveChatRecord(sessionID string, record *ChatRecord) error {
 	return m.repo.SaveChat(context.Background(), record)
 }
 
+// SaveChildChatRecord 保存一次内部子 Agent 调用，保留原始父 ID，不推进轮次。
+func (m *Manager) SaveChildChatRecord(sessionID string, record *ChatRecord) error {
+	if record.SessionID == "" {
+		record.SessionID = sessionID
+	}
+	return m.repo.SaveChildChatRecord(context.Background(), record)
+}
+
 // GetChatRecord 获取单次对话详情。
 // 记录不存在或不属于 sessionID 时均视为未找到。
 func (m *Manager) GetChatRecord(sessionID string, chatID string) (*ChatRecord, error) {
@@ -270,16 +280,16 @@ func (m *Manager) GetChatRecord(sessionID string, chatID string) (*ChatRecord, e
 	return rec, nil
 }
 
-// GetLatestChatRecord 获取最近一次对话记录
+// GetLatestChatRecord 获取最近一次顶层对话记录，不加载整个历史。
 func (m *Manager) GetLatestChatRecord(sessionID string) (*ChatRecord, error) {
-	chats, err := m.repo.LoadHistory(context.Background(), sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("读取对话历史失败: %w", err)
-	}
-	if len(chats) == 0 {
+	rec, err := m.repo.GetLatestChat(context.Background(), sessionID)
+	if errors.Is(err, repo.ErrNotFound) {
 		return nil, nil
 	}
-	return chats[len(chats)-1], nil
+	if err != nil {
+		return nil, fmt.Errorf("读取最近对话失败: %w", err)
+	}
+	return rec, nil
 }
 
 // GetSessionMdContent 返回会话规则提示内容。

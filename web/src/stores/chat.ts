@@ -46,6 +46,8 @@ export interface ChatMessage {
   // 有序时间线：流式展示思考/工具用它，历史消息为空。
   steps: ChatStep[]
   streaming: boolean
+  // 回复的实际执行者：编排主 Agent 为空，直接 Solo 为子 Agent 名。
+  agentName?: string
   // 该消息所属的数据库轮次号（历史加载时透传，用于搜索结果定位）；流式新消息为空。
   round?: number
   error?: string
@@ -229,6 +231,7 @@ export const useChatStore = defineStore('chat', () => {
         steps: [],
         streaming: false,
         round: m.round,
+        agentName: m.agent_name || undefined,
         error: m.error?.message || undefined,
         durationMs:
           typeof m.duration_ms === 'number' && m.duration_ms > 0
@@ -274,6 +277,7 @@ export const useChatStore = defineStore('chat', () => {
       tools: [],
       steps: [],
       streaming: true,
+      agentName: agentName && agentName !== 'groot' ? agentName : undefined,
       // 墙钟起点：底部实时计时与最终「用时」都从这里算起。
       startedAt: Date.now(),
     }

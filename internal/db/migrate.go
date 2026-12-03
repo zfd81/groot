@@ -6,17 +6,16 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-// Migrate creates all tables if they don't exist. It only creates new schema;
-// it never alters existing tables or indices, because the project is still in
-// development and carries no legacy data to upgrade. To pick up a schema change
-// in a development database, drop the database and restart. Idempotent.
+// Migrate creates all tables if they don't exist and performs the approved,
+// targeted parent-chat column upgrade for existing memory_chats tables.
+// Other schema changes continue to use fresh-database creation only.
 func Migrate(db *sqlx.DB, dialect Dialect) error {
 	for _, stmt := range ddlStatements(dialect) {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("db migrate: %w", err)
 		}
 	}
-	return nil
+	return MigrateParentChatID(db, dialect)
 }
 
 func ddlStatements(d Dialect) []string {
@@ -86,6 +85,7 @@ func sqliteDDL() []string {
 			chat_id           TEXT NOT NULL PRIMARY KEY,
 			session_id        TEXT NOT NULL,
 			round             INTEGER NOT NULL,
+			parent_chat_id    VARCHAR(128) NOT NULL DEFAULT '',
 			agent_name        TEXT NOT NULL DEFAULT '',
 			caller            TEXT NOT NULL DEFAULT '',
 			prompt            TEXT NOT NULL DEFAULT '',
@@ -244,6 +244,7 @@ func mysqlDDL() []string {
 			chat_id           VARCHAR(64)  NOT NULL PRIMARY KEY,
 			session_id        VARCHAR(64)  NOT NULL,
 			round             INT          NOT NULL,
+			parent_chat_id    VARCHAR(128) NOT NULL DEFAULT '',
 			agent_name        VARCHAR(64)  NOT NULL DEFAULT '',
 			caller            VARCHAR(64)  NOT NULL DEFAULT '',
 			prompt            LONGTEXT     NOT NULL,
@@ -402,6 +403,7 @@ func postgresDDL() []string {
 			chat_id           VARCHAR(64)  NOT NULL PRIMARY KEY,
 			session_id        VARCHAR(64)  NOT NULL,
 			round             INTEGER      NOT NULL,
+			parent_chat_id    VARCHAR(128) NOT NULL DEFAULT '',
 			agent_name        VARCHAR(64)  NOT NULL DEFAULT '',
 			caller            VARCHAR(64)  NOT NULL DEFAULT '',
 			prompt            TEXT         NOT NULL DEFAULT '',

@@ -72,6 +72,7 @@ export default {
     copy: 'Copy',
     copied: 'Copied',
     copyFailed: 'Copy failed',
+    answeredBy: 'This reply was executed directly by a subagent (Solo mode)',
     speechFailed: 'Speech synthesis failed, sentence skipped',
     speechAutoOn: 'Auto read: on',
     speechAutoOff: 'Auto read: off',

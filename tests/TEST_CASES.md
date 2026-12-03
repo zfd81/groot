@@ -1464,3 +1464,23 @@ func (e *ToolExecutor) discoverStdio(ctx context.Context, config *MCPConfig) ([]
 `exec.CommandContext` 的行为：当 context 被 cancel 时，会向进程发送信号（SIGKILL）终止进程。这是 Go 标准库的设计，用于在 context 超时或取消时清理资源。
 
 MCP 进程需要跨多个请求持久运行，不应绑定到单个请求的 context。
+## 2026-12-02 直接 Solo/types/conversation-history
+
+| 测试函数 | 验证内容 |
+|----------|---------|
+| TestMigrate_ParentChatIDColumnEveryDialect | 三方方言 `parent_chat_id` 建表和 SQLite 幂等补列 |
+| TestMigrate_ParentChatIDBackfillShortAndCompactParent | SQLite 原父 ID 和压缩父 ID 回填原始关系，重复执行安全 |
+| TestMigrate_ParentChatIDBackfillRequiresParent | 不将无真实父记录的独立 Solo 误标成委派 |
+| TestMigrate_ParentChatIDBackfillsWhenColumnAlreadyExists | 新 Father 后到时具有已有字段也能补回关联 |
+| TestMigrate_ParentChatIDEarlyExitSkipsTopLevelSolo | 纯顶层 Agent 记录是空候选，不对只读旧库尝试 UPDATE |
+| TestMigratePostgresParentChatIDIntegration | 通过 PGURL 显式指定临时 Postgres，实测旧表补列与短、长父 ID 回填；默认跳过 |
+| TestSaveChat_ExplicitTopLevelAndChildRecords | 主/Solo 顶层轮次递增；内部不递增、先于父可落库 |
+| TestLoadHistory_TopLevelOnly | 成功后 Solo 与主 Agent 历史按时间正常排列，内部/失败/取消排除 |
+| TestGetLatestChat_SQLLimitOneAndSkipsInternal | latest 取顶层 Solo，不让内部子任务抢占，使用 SQL limit |
+| TestManager_TopLevelHistoryAndContext | 共享上下文与历史包覆盖相同顶层记录，显式内部详情仍可查 |
+| TestCallAgentTool_PersistsOriginalParentChatID | 内部委派原始父 ID（含长 ID）完整保存、不占轮次 |
+| TestGetSession_ReturnsDirectSoloButNotDelegatedChat | 会话历史 HTTP 直接 Solo 可见，执行者/顶层关系正确 |
+| TestDetail_GetLatestReturnsDirectSolo | latest HTTP 返回顶层 Solo，不被子任务抢占 |
+| TestSearchSessions_FindsDirectSolo | 搜索可命中 Solo，排除内部委派 |
+
+默认 Go 测试不连接任何外部数据库。Postgres 执行过程覆盖见开发报告 `.superpowers/sdd/2026-12-02-solo-chat-history/`（工作进度文件，不供运行服务读取）。

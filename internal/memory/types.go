@@ -24,16 +24,17 @@ type SessionInfo struct {
 
 // Message 单轮对话记录（用于 History 消息列表）
 type Message struct {
-	Round       int       `json:"round"`
-	ChatID      string    `json:"chat_id"`
-	Timestamp   time.Time `json:"timestamp"`
-	Instruction string    `json:"instruction"`
-	Result      string    `json:"result"`
-	Status      string    `json:"status"`   // completed/failed/cancelled
-	Duration    int       `json:"duration"` // 秒
-	DurationMs  int64     `json:"duration_ms"`
-	StepsCount  int       `json:"steps_count"`
-	AgentName   string    `json:"agent_name,omitempty"`
+	Round        int       `json:"round"`
+	ChatID       string    `json:"chat_id"`
+	Timestamp    time.Time `json:"timestamp"`
+	Instruction  string    `json:"instruction"`
+	Result       string    `json:"result"`
+	Status       string    `json:"status"`   // completed/failed/cancelled
+	Duration     int       `json:"duration"` // 秒
+	DurationMs   int64     `json:"duration_ms"`
+	StepsCount   int       `json:"steps_count"`
+	AgentName    string    `json:"agent_name,omitempty"`
+	ParentChatID string    `json:"parent_chat_id"`
 	// 本轮 LLM token 用量（输入/输出/合计），来自该轮 ChatRecord。
 	PromptTokens     int    `json:"prompt_tokens"`
 	CompletionTokens int    `json:"completion_tokens"`

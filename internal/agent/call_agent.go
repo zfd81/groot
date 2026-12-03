@@ -254,6 +254,7 @@ func (t *CallAgentTool) saveChildChatRecord(childChatID string, input CallAgentA
 	durationMs := endTime.Sub(startTime).Milliseconds()
 	record := &memory.ChatRecord{
 		ChatID:           childChatID,
+		ParentChatID:     t.parentChatID,
 		SessionID:        t.sessionID,
 		Round:            t.parentRound,
 		Timestamp:        endTime,
@@ -272,7 +273,7 @@ func (t *CallAgentTool) saveChildChatRecord(childChatID string, input CallAgentA
 		TotalTokens:      aggregate.Tokens.Total,
 		Error:            memErr,
 	}
-	if err := t.memory.SaveChatRecord(t.sessionID, record); err != nil && t.log != nil {
+	if err := t.memory.SaveChildChatRecord(t.sessionID, record); err != nil && t.log != nil {
 		t.log.Error("save subagent chat record failed: " + err.Error())
 	}
 }

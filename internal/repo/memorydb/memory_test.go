@@ -197,23 +197,21 @@ func TestSaveChat_SubAgentDoesNotAdvanceRound(t *testing.T) {
 
 	// 主 Agent 第 1 轮
 	if err := r.SaveChat(ctx, &repo.ChatRecord{
-		ChatID:    "20260610143022100",
-		SessionID: "s-sub",
-		Status:    "completed",
-		StartedAt: time.Now(),
+		ChatID: "20260610143022100", SessionID: "s-sub", Status: "completed", StartedAt: time.Now(),
 	}); err != nil {
 		t.Fatalf("main SaveChat: %v", err)
 	}
-	// 子 Agent，挂在父轮次 1 上
-	if err := r.SaveChat(ctx, &repo.ChatRecord{
-		ChatID:    "20260610143022100_143022500_aaaa_db-agent",
-		SessionID: "s-sub",
-		Status:    "completed",
-		StartedAt: time.Now(),
-		AgentName: "db-agent",
-		Round:     1,
+	// Explicit child API preserves parent identity and parent round.
+	if err := r.SaveChildChatRecord(ctx, &repo.ChatRecord{
+		ChatID:       "20260610143022100_143022500_aaaa_db-agent",
+		SessionID:    "s-sub",
+		AgentName:    "db-agent",
+		ParentChatID: "20260610143022100",
+		Round:        1,
+		Status:       "completed",
+		StartedAt:    time.Now(),
 	}); err != nil {
-		t.Fatalf("child SaveChat: %v", err)
+		t.Fatalf("child SaveChildChatRecord: %v", err)
 	}
 	// 主 Agent 第 2 轮
 	if err := r.SaveChat(ctx, &repo.ChatRecord{

@@ -153,3 +153,9 @@ func TestGenerateChildChatID_LongParentCompacts(t *testing.T) {
 		t.Fatalf("short parent must keep the readable prefix: %q", short)
 	}
 }
+
+func TestCompactChildPrefixUsesFullParentSHA(t *testing.T) {
+	if got, want := CompactChildPrefix("plain-parent-id"), "pf5db79598554bdba"; got != want {
+		t.Errorf("CompactChildPrefix = %q, want independently derived SHA-256/8-byte prefix %q", got, want)
+	}
+}

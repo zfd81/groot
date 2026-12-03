@@ -83,4 +83,12 @@ func Migrate(db *sqlx.DB, dialect Dialect) error {
 - 移除：`indexExists`、`columnExists` 的生产实现；测试中需要校验建表结果时，以测试辅助函数的形式保留同名能力。
 - 移除：依赖历史库修补行为的测试 `TestMigrate_AddsStatusColumnToLegacySharedResources`、`TestMigrate_StatusColumnIsIdempotent`、`TestMigrate_DropsLegacyUKSessionRound`、`TestMigrate_NoLegacyIndexIsNoop`。
 - 调整：`Migrate` 语义收敛为"按方言执行建表语句"，不含任何结构探测与修补。
+
+### 2.2 2026-12-02 定向父子关联升级
+
+- 新增：`memory_chats.parent_chat_id` 字段，用于区分直接 Solo 和主 Agent 内部委派。
+- 调整：经用户批准，启动阶段执行一项明确且幂等的 `parent_chat_id` 补列；检测已有字段后继续幂等回填旧委派记录。
+- 约束：该定向升级不重新引入通用结构探测或任意列的自动迁移，不删除已有记录或重建整库；其他表结构仍遵循只新建原则。
+- 要点：补列与回填为两步可重试动作，NULL 候选在 PostgreSQL 中显式设置 TEXT/INT 类型，避免类型推断失败。
+
 - 调整：`shared_resources.status` 列与 `memory_chats` 的非唯一索引 `idx_mc_session_round` 仅存在于建表语句中，由新建库直接建出。

@@ -52,6 +52,7 @@ export interface HistoryMessage {
   total_tokens?: number
   steps_count: number
   agent_name: string
+  parent_chat_id: string
   error: { code: string; message: string } | null
 }
 
@@ -93,6 +94,7 @@ export interface ChatRecord {
   caller: string
   steps: ChatStep[]
   agent_name: string
+  parent_chat_id: string
   model: string
   prompt_tokens: number
   completion_tokens: number

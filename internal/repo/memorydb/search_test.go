@@ -71,8 +71,8 @@ func TestSearchChats_ExcludesSubAgentAndUncompleted(t *testing.T) {
 	// 主 Agent 轮次（占 round 1），不含关键词
 	seedChat(t, r, "s2", "m1", "无关内容", "无关回复", time.Now())
 	// 子 Agent 记录：含关键词但不应命中
-	if err := r.SaveChat(ctx, &repo.ChatRecord{
-		ChatID: "sub1", SessionID: "s2", AgentName: "weather", Round: 1,
+	if err := r.SaveChildChatRecord(ctx, &repo.ChatRecord{
+		ChatID: "sub1", SessionID: "s2", AgentName: "weather", ParentChatID: "m1", Round: 1,
 		Instruction: "特殊关键词xyz", Result: "", Status: "completed", StartedAt: time.Now(),
 	}); err != nil {
 		t.Fatalf("SaveChat sub: %v", err)
@@ -172,6 +172,31 @@ func TestSearchChats_OwnerFilter(t *testing.T) {
 	}
 	if len(hits) != 0 {
 		t.Fatalf("expected 0 hits for crm/u2, got %d", len(hits))
+	}
+}
+
+func TestSearchChats_TopLevelOnly(t *testing.T) {
+	r := newMemRepo(t)
+	ctx := context.Background()
+	base := time.Now().Add(-time.Hour)
+	seedOwnedSession(t, r, "top-search", "tenant", "user")
+	seedOwnedSession(t, r, "other-owner", "tenant", "other")
+	if err := parentChatFixture(t, r, "top-search", "solo", "weather", "", "completed", base, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := parentChatFixture(t, r, "top-search", "solo_020000_aaaa_weather", "weather", "solo", "completed", base.Add(time.Second), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := parentChatFixture(t, r, "top-search", "failed", "", "", "failed", base.Add(2*time.Second), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := parentChatFixture(t, r, "other-owner", "other", "", "", "completed", base.Add(3*time.Second), false); err != nil {
+		t.Fatal(err)
+	}
+	owner := &repo.SessionOwner{TenantID: "tenant", UserID: "user"}
+	hits, err := r.SearchChats(ctx, owner, "needle", 10)
+	if err != nil || len(hits) != 1 || hits[0].ChatID != "solo" {
+		t.Errorf("hits = %#v, err=%v; direct Solo only, no internal/failed/foreign rows", hits, err)
 	}
 }
 

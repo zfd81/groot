@@ -72,6 +72,7 @@ export default {
     copy: '复制',
     copied: '已复制',
     copyFailed: '复制失败',
+    answeredBy: '该回复由子 Agent 直接执行（Solo 模式）',
     speechFailed: '朗读失败，已跳过该句',
     speechAutoOn: '自动朗读：开',
     speechAutoOff: '自动朗读：关',

@@ -21,6 +21,7 @@ type Memory interface {
 
 	// Chat 记录管理
 	SaveChatRecord(sessionID string, record *ChatRecord) error
+	SaveChildChatRecord(sessionID string, record *ChatRecord) error
 	GetChatRecord(sessionID string, chatID string) (*ChatRecord, error)
 	GetLatestChatRecord(sessionID string) (*ChatRecord, error)
 

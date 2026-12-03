@@ -46,7 +46,8 @@ Groot 是面向业务系统的 AI Agent 服务。通过 REST API 接入，让你
 
 **会话（Session）：**
 - 会话是多轮对话的容器，每个会话有唯一的 `session_id`
-- 会话内的所有对话共享历史上下文，Agent 能记住之前的交流
+- 会话内用户直接发起的问答共享历史上下文，Agent 能记住之前的交流。直接或轮流指定不同子 Agent（Solo）不会切断上下文
+- 主 Agent 内部调用子 Agent 的执行记录独立于用户问答，不额外占用会话轮次、不混入普通历史，也不会直接拼给后续模型的上下文
 - 会话可以按“只归组留档”的方式使用：请求带 `no_history: true` 时，对话照常归入会话并按轮次留档，但服务端不把该会话的历史作为上下文，每轮独立回答
 - 会话数据统一存储在数据库中（默认 SQLite，可切换 MySQL/PostgreSQL）
 
@@ -753,7 +754,7 @@ database:
 - 数据库连接只认 `bootstrap.yaml` 的 `database` 节；老部署迁移遗留的 `env.yaml` 不再生效（见 [3.6 从老版本升级](#36-从老版本升级)）
 - 多实例共享同一数据库即组成集群（SQLite 模式下为同一台机器上的多个实例，MySQL/PostgreSQL 模式下可跨主机），自动进行 Leader 选举（Leader 负责定时任务调度）；成员状态可在 Web 界面 **设置 → 集群管理** 中查看，并可在该面板重启指定实例
 - MySQL/PostgreSQL 模式下可在 Web 工作空间面板中将 skills、subagents、mcp 等配置资源在本地目录与数据库之间同步，详见 [4.7.1 配置同步](#471-配置同步web-工作空间)
-- 启动时只创建尚不存在的表和索引，不对已存在的表做任何结构修改。更换到表结构有变化的版本时，先删除旧库再启动：
+- 启动时创建尚不存在的表和索引。针对 `memory_chats.parent_chat_id`，允许一次专门的幂等补列与可确认的内部委派父子关系回填；不删除记录或整库重建。其他表结构仍遵循既有只新建规则，若需变更需按项目规范处理旧库，而不是自动搭建通用迁移机制。只新建模式下其他表结构的处理说明：
   - SQLite：删除 `{GROOT_HOME}/groot.db`、`groot.db-shm`、`groot.db-wal`
   - MySQL / PostgreSQL：`DROP DATABASE <库名>` 后重新 `CREATE DATABASE <库名>`
 
@@ -1055,7 +1056,7 @@ Solo 模式（`agent_name` 直连子 Agent）下，第 2 步的"主 Agent 当前
 
 #### 5.3.4 Web 界面切换
 
-Web 界面输入框左下角的 Agent 下拉可切换当前会话使用的 Agent：
+Web 界面输入框左下角的 Agent 下拉可切换当前会话使用的 Agent。直接 Solo 轮次会保存在当前会话中，刷新或重新打开会话后正常展示，助手回复底部显示实际执行者：
 
 | 选项 | 说明 |
 |------|------|
@@ -1160,7 +1161,7 @@ curl -X POST http://localhost:8080/chat/completions \
 - `groot`（默认）：主 Agent 编排模式
 - `weather`：直连 weather 子 Agent（Solo 模式）
 
-切换后当前会话即使用所选 Agent。
+切换后当前会话即使用所选 Agent。主 Agent 与 Solo 的直接问答共享续聊上下文；内部子 Agent 委派的记录仍属该次主对话的执行过程。
 
 详见 [设计文档](docs/superpowers/specs/2026-05-24-multi-agent-design.md)。
 
@@ -2309,7 +2310,7 @@ curl -X POST http://localhost:8080/plugins/asr-router \
 
 需要携带具有 `detail` 权限的 API Key，并使用请求头 `user` 声明当前用户（缺失或非法返回 `400 invalid_request`，API Key 未绑定租户返回 `403 tenant_not_bound`）。
 
-查询指定会话中某次对话的完整详情，包括指令、结果、执行步骤记录。省略 `cid`（即 `GET /chat/{sid}`）时返回该会话最近一次对话的详情。
+查询指定会话中某次对话的完整详情，包括指令、结果、执行步骤记录。省略 `cid`（即 `GET /chat/{sid}`）时返回该会话最近一次成功的顶层对话详情（包含直接 Solo，不含内部委派）；数据按开始时间排序，在 SQL 中限一条。指定 `cid` 时仍可读取内部委派的独立记录。
 
 只能查询当前（租户，用户）自己的会话：会话不存在或归属不符返回 `404 session_not_found`；`cid` 不属于该 `sid` 返回 `404 task_not_found`。
 
@@ -2408,7 +2409,7 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
 **说明：**
 
 - 中止是异步的。接口返回 `200` 时执行链路正在收尾，返回 `202` 时取消指令正在集群中传播。调用方通过 `POST /chat/completions` 的 SSE 流结束、或 `GET /chat/status/{sid}` 回到 `idle` 确认中止完成。
-- 被中止的对话 SSE 流正常收尾（以 `[DONE]` 结束），对话记录以 `status` 为 `cancelled` 落库，之后仍可通过 `GET /chat/{sid}/{cid}` 与 `GET /sess/{sid}` 查看。
+- 被中止的对话 SSE 流正常收尾（以 `[DONE]` 结束），对话记录以 `status` 为 `cancelled` 落库，之后仍可通过 `GET /chat/{sid}/{cid}` 查看；普通 `/sess/{sid}` 只包含成功的顶层问答，因此不会显示失败的内部委派。
 - `202` 表示广播已发出，不保证远端命中：若对话此时已经结束，或 `cid` 与各节点的活跃对话都不匹配，所有节点均为空操作。
 - 多实例集群下取消指令随心跳轮询传递（周期 3 秒），远端节点收到后在下一个检查点退出。
 
@@ -2418,7 +2419,7 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
 
 需要携带具有 `session` 权限的 API Key，并使用请求头 `user` 声明当前用户（缺失或非法返回 `400 invalid_request`，API Key 未绑定租户返回 `403 tenant_not_bound`）。
 
-查询会话详情，包括完整对话历史（所有轮次）。只能查询当前（租户，用户）自己的会话，会话不存在或归属不符均返回 `404 session_not_found`。
+查询会话详情，包括所有轮次的已完成顶层对话：主 Agent 与用户直接指定的子 Agent（Solo）均包含；内部 `call_agent` 委派记录与失败、取消的轮次不进入普通历史。只能查询当前（租户，用户）自己的会话，会话不存在或归属不符均返回 `404 session_not_found`。
 
 **请求参数：**
 
@@ -2486,6 +2487,7 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
 | `messages[].total_tokens` | 该轮 token 合计 |
 | `messages[].steps_count` | 该轮执行步骤数 |
 | `messages[].agent_name` | Solo 模式下实际执行的子 Agent 名称（编排模式下省略） |
+| `messages[].parent_chat_id` | 顶层对话为空字符串；内部委派详情中为对应的父对话 ID，普通历史仅返回空父关系的顶层对话 |
 
 ---
 
@@ -2641,7 +2643,7 @@ user: alice
 
 需要携带具有 `session` 权限的 API Key。`q` 为空时直接返回空结果，此时不校验 `user`；`q` 非空时要求请求头 `user`。
 
-按关键词在当前（租户，用户）历史对话（主 Agent 已完成轮次）的指令与执行结果中模糊搜索，返回轮次级结果，按轮次开始时间倒序。Web 登录的管理员搜索全部会话。
+按关键词在当前（租户，用户）历史对话（主 Agent 与直接 Solo 的已完成顶层轮次，不含内部委派）的指令与执行结果中模糊搜索，返回轮次级结果，按轮次开始时间倒序。Web 登录的管理员搜索全部会话。
 
 **请求示例：**
 

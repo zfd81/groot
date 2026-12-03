@@ -3,8 +3,17 @@ package repo
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"time"
 )
+
+// CompactChildPrefix is the SHA-based parent representation used when a
+// generated child chat ID cannot retain its original parent prefix.
+func CompactChildPrefix(parentChatID string) string {
+	sum := sha256.Sum256([]byte(parentChatID))
+	return fmt.Sprintf("p%x", sum[:8])
+}
 
 // Session holds metadata for a chat session.
 type Session struct {
@@ -40,6 +49,7 @@ type ChatRecord struct {
 	Caller           string `json:"caller"`
 	Steps            []Step `json:"steps"`
 	AgentName        string `json:"agent_name,omitempty"`
+	ParentChatID     string `json:"parent_chat_id,omitempty"`
 	Model            string `json:"model,omitempty"`
 	PromptTokens     int    `json:"prompt_tokens,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"`
@@ -94,15 +104,22 @@ type MemoryRepo interface {
 	ListSessions(ctx context.Context, owner *SessionOwner, limit, offset int) ([]*Session, error)
 	// CountSessions 返回与 ListSessions 相同过滤条件下的会话总数。
 	CountSessions(ctx context.Context, owner *SessionOwner) (int, error)
+	// SaveChat saves a top-level record (including direct Solo), persists an
+	// empty ParentChatID, and advances the session round.
 	SaveChat(ctx context.Context, rec *ChatRecord) error
+	// SaveChildChatRecord preserves the supplied parent ID and round, without
+	// advancing the session round. ParentChatID is required.
+	SaveChildChatRecord(ctx context.Context, rec *ChatRecord) error
 	GetChat(ctx context.Context, chatID string) (*ChatRecord, error)
+	// GetLatestChat returns only the latest completed top-level record.
+	GetLatestChat(ctx context.Context, sessionID string) (*ChatRecord, error)
 	LoadHistory(ctx context.Context, sessionID string) ([]*ChatRecord, error)
 	// UpdateTitle 只更新 title，不动 updated_at（以免影响 ListSessions 排序与
 	// last_active_at）；影响 0 行时再查会话是否存在：存在返回 nil（标题未变，
 	// MySQL 只统计变更行），不存在返回 ErrNotFound。
 	UpdateTitle(ctx context.Context, sessionID, title string) error
 	DeleteSession(ctx context.Context, sessionID string) error
-	// SearchChats 在主 Agent 的已完成轮次（agent_name='' 且 status='completed'）的
+	// SearchChats 在已完成顶层对话（parent_chat_id=''，包括直接 Solo）的
 	// instruction/result 中模糊匹配 keyword（大小写行为随数据库 collation）。
 	// owner 为 nil 时不按归属过滤；非 nil 时只搜 tenant_id 与 user_id 同时匹配的会话（与 ListSessions 一致）。
 	// 结果按轮次开始时间倒序，最多 limit 条。keyword 原样传入，LIKE 转义由实现负责。

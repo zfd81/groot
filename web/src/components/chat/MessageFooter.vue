@@ -111,7 +111,10 @@ async function copyContent() {
     <span>{{ t('chat.thinkingLive') }} {{ liveElapsed }}</span>
   </div>
   <!-- 完成后：复制按钮 + 输入/输出 Token + 总用时 + 完成时刻 -->
-  <div v-else-if="showDone" class="footer done">
+  <div v-else-if="showDone || message.agentName" class="footer done">
+    <el-tag v-if="message.agentName" size="small" type="info" effect="light" :title="t('chat.answeredBy')">
+      {{ message.agentName }}
+    </el-tag>
     <button
       v-if="message.content"
       class="copy-btn"

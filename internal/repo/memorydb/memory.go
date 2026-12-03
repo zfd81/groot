@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ type chatRow struct {
 	ChatID           string `db:"chat_id"`
 	SessionID        string `db:"session_id"`
 	Round            int    `db:"round"`
+	ParentChatID     string `db:"parent_chat_id"`
 	AgentName        string `db:"agent_name"`
 	Caller           string `db:"caller"`
 	Prompt           string `db:"prompt"`
@@ -50,6 +52,7 @@ func rowToChatRecord(row chatRow) *repo.ChatRecord {
 		ChatID:           row.ChatID,
 		SessionID:        row.SessionID,
 		Round:            row.Round,
+		ParentChatID:     row.ParentChatID,
 		AgentName:        row.AgentName,
 		Caller:           row.Caller,
 		Prompt:           row.Prompt,
@@ -80,7 +83,7 @@ func rowToChatRecord(row chatRow) *repo.ChatRecord {
 	return rec
 }
 
-const chatSelectCols = `chat_id, session_id, round, agent_name, caller, prompt, instruction, result, steps,
+const chatSelectCols = `chat_id, session_id, round, parent_chat_id, agent_name, caller, prompt, instruction, result, steps,
 	status, error, model, prompt_tokens, completion_tokens, total_tokens,
 	duration_ms, started_at, finished_at`
 
@@ -207,6 +210,17 @@ func ownerCond(owner *repo.SessionOwner) (string, []interface{}) {
 // --- Chat methods ---
 
 func (r *memoryRepo) SaveChat(ctx context.Context, rec *repo.ChatRecord) error {
+	return r.saveChat(ctx, rec, false)
+}
+
+func (r *memoryRepo) SaveChildChatRecord(ctx context.Context, rec *repo.ChatRecord) error {
+	if rec.ParentChatID == "" {
+		return fmt.Errorf("memorydb: parent_chat_id is required for internal chat record")
+	}
+	return r.saveChat(ctx, rec, true)
+}
+
+func (r *memoryRepo) saveChat(ctx context.Context, rec *repo.ChatRecord, internal bool) error {
 	stepsJSON, _ := json.Marshal(rec.Steps)
 	stepsStr := string(stepsJSON)
 	if stepsStr == "null" {
@@ -228,13 +242,11 @@ func (r *memoryRepo) SaveChat(ctx context.Context, rec *repo.ChatRecord) error {
 	}
 	defer tx.Rollback()
 
-	// 子 Agent 记录（agent_name 非空）使用 rec.Round（父轮次），不推进 session.round。
-	// 主 Agent 记录使用 session.round + 1，并在事务内 CAS 推进 session.round。
-	isChild := rec.AgentName != ""
-
+	// Ownership is explicit: agent_name identifies the executor, not whether
+	// the chat is an internal delegation.
 	var roundToInsert int
 	var curRound int
-	if isChild {
+	if internal {
 		// 校验 session 存在但不读 round
 		var exists int
 		q0 := r.db.Rebind(`SELECT COUNT(*) FROM memory_sessions WHERE session_id=?`)
@@ -257,13 +269,17 @@ func (r *memoryRepo) SaveChat(ctx context.Context, rec *repo.ChatRecord) error {
 		roundToInsert = curRound + 1
 	}
 
+	parentChatID := ""
+	if internal {
+		parentChatID = rec.ParentChatID
+	}
 	q2 := r.db.Rebind(`INSERT INTO memory_chats
-		   (chat_id, session_id, round, agent_name, caller, prompt, instruction, result, steps,
+		   (chat_id, session_id, round, parent_chat_id, agent_name, caller, prompt, instruction, result, steps,
 		    status, error, model, prompt_tokens, completion_tokens, total_tokens,
 		    duration_ms, started_at, finished_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err = tx.ExecContext(ctx, q2,
-		rec.ChatID, rec.SessionID, roundToInsert, rec.AgentName, rec.Caller, rec.Prompt,
+		rec.ChatID, rec.SessionID, roundToInsert, parentChatID, rec.AgentName, rec.Caller, rec.Prompt,
 		rec.Instruction, rec.Result, stepsStr,
 		rec.Status, errJSON, rec.Model,
 		rec.PromptTokens, rec.CompletionTokens, rec.TotalTokens,
@@ -273,7 +289,7 @@ func (r *memoryRepo) SaveChat(ctx context.Context, rec *repo.ChatRecord) error {
 		return repo.ErrConflict
 	}
 
-	if !isChild {
+	if !internal {
 		q3 := r.db.Rebind(`UPDATE memory_sessions SET round=?, updated_at=? WHERE session_id=? AND round=?`)
 		res, err := tx.ExecContext(ctx, q3,
 			roundToInsert, time.Now().UnixMilli(), rec.SessionID, curRound,
@@ -307,11 +323,38 @@ func (r *memoryRepo) GetChat(ctx context.Context, chatID string) (*repo.ChatReco
 	return rowToChatRecord(row), nil
 }
 
+func topLevelCompleted(alias string) string {
+	return alias + `.status='completed' AND ` + alias + `.parent_chat_id=''`
+}
+
+func getLatestChatQuery(selectCols, topLevelPredicate string) string {
+	return `SELECT ` + selectCols + ` FROM memory_chats c
+		WHERE c.session_id=? AND ` + topLevelPredicate + `
+		ORDER BY c.started_at DESC, c.chat_id DESC LIMIT 1`
+}
+
+func (r *memoryRepo) GetLatestChat(ctx context.Context, sessionID string) (*repo.ChatRecord, error) {
+	var row chatRow
+	q := r.db.Rebind(getLatestChatQuery(qualifiedChatSelectCols("c"), topLevelCompleted("c")))
+	err := r.db.GetContext(ctx, &row, q, sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, repo.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return rowToChatRecord(row), nil
+}
+
+func qualifiedChatSelectCols(alias string) string {
+	return alias + "." + strings.ReplaceAll(chatSelectCols, ", ", ", "+alias+".")
+}
+
 func (r *memoryRepo) LoadHistory(ctx context.Context, sessionID string) ([]*repo.ChatRecord, error) {
 	var rows []chatRow
-	q := r.db.Rebind(`SELECT ` + chatSelectCols + ` FROM memory_chats
-		 WHERE session_id=? AND status='completed' AND agent_name=''
-		 ORDER BY round ASC`)
+	q := r.db.Rebind(`SELECT ` + qualifiedChatSelectCols("c") + ` FROM memory_chats AS c
+		 WHERE c.session_id=? AND ` + topLevelCompleted("c") + `
+		 ORDER BY c.started_at ASC, c.chat_id ASC`)
 	if err := r.db.SelectContext(ctx, &rows, q, sessionID); err != nil {
 		return nil, err
 	}
@@ -399,7 +442,7 @@ func (r *memoryRepo) SearchChats(ctx context.Context, owner *repo.SessionOwner, 
 			s.title AS title
 		 FROM memory_chats c
 		 JOIN memory_sessions s ON s.session_id = c.session_id
-		 WHERE c.agent_name = '' AND c.status = 'completed'` + cond + `
+		 WHERE ` + topLevelCompleted("c") + cond + `
 		   AND (c.instruction LIKE ? ESCAPE '!' OR c.result LIKE ? ESCAPE '!')
 		 ORDER BY c.started_at DESC, c.round DESC
 		 LIMIT ?`)

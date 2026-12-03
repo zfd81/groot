@@ -2,11 +2,12 @@ package memory
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"fmt"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/zfd81/groot/internal/repo"
 )
 
 // GenerateSessionID 生成会话ID
@@ -74,6 +75,22 @@ var (
 	childIDOffset  uint32
 )
 
+// CompactChildPrefix is the SHA-based parent representation used when a
+// generated child chat ID cannot retain its original parent prefix.
+func CompactChildPrefix(parentChatID string) string {
+	return repo.CompactChildPrefix(parentChatID)
+}
+
+// ChildChatParentPrefix returns the conservative maximum-agent-name prefix
+// used for candidate recovery. GenerateChildChatID decides separately using
+// the actual agent name so existing raw vs compact IDs remain unchanged.
+func ChildChatParentPrefix(parentChatID string) string {
+	if utf8.RuneCountInString(parentChatID)+3+13+MaxChildAgentNameLen <= 64 {
+		return parentChatID
+	}
+	return CompactChildPrefix(parentChatID)
+}
+
 func GenerateChildChatID(parentChatID, agentName string) string {
 	childIDMu.Lock()
 	// 关键：在锁内取 time.Now()，保证同一锁观察到的 ms 单调非递减。
@@ -107,10 +124,7 @@ func GenerateChildChatID(parentChatID, agentName string) string {
 	if utf8.RuneCountInString(id) <= 64 {
 		return id
 	}
-	// 父 ID 超长（如定时任务）时用固定 17 字符摘要替代父前缀，保证 VARCHAR(64) 可写。
-	sum := sha256.Sum256([]byte(parentChatID))
-	compactParent := fmt.Sprintf("p%x", sum[:8])
-	return fmt.Sprintf("%s_%s_%s_%s", compactParent, timeStr, random, agentName)
+	return fmt.Sprintf("%s_%s_%s_%s", ChildChatParentPrefix(parentChatID), timeStr, random, agentName)
 }
 
 // base36Encode4 把 0..36^4-1 编码为定长 4 位 base36 字符串（小写字母+数字）。
