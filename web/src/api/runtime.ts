@@ -14,7 +14,8 @@ export interface ReactSettings {
 }
 
 export interface SubAgentSettings {
-  max_concurrency: number // 同时运行的子 Agent 数上限
+  max_concurrency: number // 同时运行的被委派 Agent 数上限
+  max_depth: number // 顶层 Agent 之下最多允许几层委派
   exec_timeout: string // Go duration 字面量，如 "5m"
   max_task_length: number
   max_result_length: number
@@ -56,6 +57,7 @@ export const runtimeLimits = {
   stepTimeout: { min: 1, max: 3600 },
   errorRetry: { min: 0, max: 10 },
   subAgentConcurrency: { min: 1, max: 100 },
+  subAgentDepth: { min: 1, max: 10 },
   subAgentTextLength: { min: 1, max: 200000 },
   attachmentSize: { min: 1, max: 1024 },
   attachmentCount: { min: 1, max: 100 },
@@ -71,6 +73,7 @@ export function defaultRuntimeSettings(): RuntimeSettings {
     react: { max_iterations: 20, step_timeout: 60, error_retry: 2 },
     subagent: {
       max_concurrency: 5,
+      max_depth: 3,
       exec_timeout: '5m',
       max_task_length: 16000,
       max_result_length: 8000,
@@ -100,6 +103,7 @@ export function cloneRuntimeSettings(s: RuntimeSettings): RuntimeSettings {
     },
     subagent: {
       max_concurrency: s.subagent.max_concurrency,
+      max_depth: s.subagent.max_depth,
       exec_timeout: s.subagent.exec_timeout,
       max_task_length: s.subagent.max_task_length,
       max_result_length: s.subagent.max_result_length,

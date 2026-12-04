@@ -9,7 +9,8 @@ GrootClient 测试（OpenAI 官方 SDK 驱动本地 mock 服务）。
     3. 扩展字段 session_id / agent_name / user 出现在请求体顶层
     4. 非流式响应顶层的 session_id 能被客户端读到
     5. 流式每个 chunk 顶层的 session_id 能被客户端读到
-    6. HTTP 400 错误体触发 openai.BadRequestError，且能取到 message
+    6. 流式只把顶层执行者的正文作为增量文本，工具结果与被委派 Agent 的输出不计入
+    7. HTTP 400 错误体触发 openai.BadRequestError，且能取到 message
 
 Usage:
     cd tests/examples/python
@@ -33,9 +34,12 @@ from groot_client import GrootClient, _extra  # noqa: E402
 
 # ---- 响应构造辅助 ----
 
-def _chunk(content=None, finish_reason=None, session_id=None, role=None):
-    """构造一条 chat.completion.chunk；session_id 放在顶层（Groot 扩展字段）。"""
-    delta = {}
+def _chunk(content=None, finish_reason=None, session_id=None, role=None, delta_extra=None):
+    """构造一条 chat.completion.chunk；session_id 放在顶层（Groot 扩展字段）。
+
+    delta_extra 是并入 delta 的其他字段（如被委派执行的 agent_name / chat_id / parent_chat_id）。
+    """
+    delta = dict(delta_extra or {})
     if role:
         delta["role"] = role
     if content is not None:
@@ -243,6 +247,29 @@ class TestGrootClient(unittest.TestCase):
         body = _last_request()["body"]
         self.assertIs(body["stream"], True)
         self.assertEqual(body["user"], "alice")
+
+    def test_chat_stream_excludes_tool_results_and_delegated_output(self):
+        delegated = {
+            "agent_name": "weather",
+            "chat_id": "chatcmpl-test_103002118_k3f9_weather",
+            "parent_chat_id": "chatcmpl-test",
+        }
+        tool_result = {"tool_call_id": "call_d1", "tool_name": "call_agent", "error": False}
+        _enqueue(200, "text/event-stream", _sse(
+            _chunk(role="assistant", content="北京今天晴。", session_id="s1", delta_extra=delegated),
+            _chunk(finish_reason="stop", session_id="s1", delta_extra=delegated),
+            _chunk(role="tool", content="北京今天晴。", session_id="s1", delta_extra=tool_result),
+            _chunk(role="assistant", content="北京今天", session_id="s1"),
+            _chunk(role="assistant", content="天气晴朗。", session_id="s1"),
+            _chunk(finish_reason="stop", session_id="s1"),
+        ))
+
+        pieces = list(self.client.chat_stream("北京天气", model="test-model"))
+
+        self.assertEqual("".join(p[0] for p in pieces), "北京今天天气晴朗。")
+        # 被排除的 chunk 仍然产出（增量文本为空），调用方照常能读到 session_id
+        self.assertEqual(len(pieces), 6)
+        self.assertEqual(pieces[0], ("", "s1"))
 
     def test_chat_stream_passes_session_id_in_body(self):
         _enqueue(200, "text/event-stream", _sse(

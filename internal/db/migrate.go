@@ -7,7 +7,7 @@ import (
 )
 
 // Migrate creates all tables if they don't exist and performs the approved,
-// targeted parent-chat column upgrade for existing memory_chats tables.
+// targeted parent-chat and root-chat column upgrades for existing memory_chats tables.
 // Other schema changes continue to use fresh-database creation only.
 func Migrate(db *sqlx.DB, dialect Dialect) error {
 	for _, stmt := range ddlStatements(dialect) {
@@ -15,7 +15,10 @@ func Migrate(db *sqlx.DB, dialect Dialect) error {
 			return fmt.Errorf("db migrate: %w", err)
 		}
 	}
-	return MigrateParentChatID(db, dialect)
+	if err := MigrateParentChatID(db, dialect); err != nil {
+		return err
+	}
+	return MigrateRootChatID(db, dialect)
 }
 
 func ddlStatements(d Dialect) []string {
@@ -86,6 +89,7 @@ func sqliteDDL() []string {
 			session_id        TEXT NOT NULL,
 			round             INTEGER NOT NULL,
 			parent_chat_id    VARCHAR(128) NOT NULL DEFAULT '',
+			root_chat_id      VARCHAR(128) NOT NULL DEFAULT '',
 			agent_name        TEXT NOT NULL DEFAULT '',
 			caller            TEXT NOT NULL DEFAULT '',
 			prompt            TEXT NOT NULL DEFAULT '',
@@ -245,6 +249,7 @@ func mysqlDDL() []string {
 			session_id        VARCHAR(64)  NOT NULL,
 			round             INT          NOT NULL,
 			parent_chat_id    VARCHAR(128) NOT NULL DEFAULT '',
+			root_chat_id      VARCHAR(128) NOT NULL DEFAULT '',
 			agent_name        VARCHAR(64)  NOT NULL DEFAULT '',
 			caller            VARCHAR(64)  NOT NULL DEFAULT '',
 			prompt            LONGTEXT     NOT NULL,
@@ -404,6 +409,7 @@ func postgresDDL() []string {
 			session_id        VARCHAR(64)  NOT NULL,
 			round             INTEGER      NOT NULL,
 			parent_chat_id    VARCHAR(128) NOT NULL DEFAULT '',
+			root_chat_id      VARCHAR(128) NOT NULL DEFAULT '',
 			agent_name        VARCHAR(64)  NOT NULL DEFAULT '',
 			caller            VARCHAR(64)  NOT NULL DEFAULT '',
 			prompt            TEXT         NOT NULL DEFAULT '',

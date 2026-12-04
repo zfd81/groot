@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/zfd81/groot/internal/agentdir"
 )
 
 // ErrInvalidPath 是路径校验失败的哨兵错误，供调用方（如 HTTP handler）用
@@ -25,18 +27,14 @@ func invalidPathf(format string, args ...any) error {
 }
 
 // SyncableResourceRoots 是受 sync 管理的根路径白名单，全部为纯资源文件。
+// 每个 Agent 的定义、MCP 配置与 skill 都位于 agents/<name>/ 之下。
 // 配置不在此列：bootstrap.yaml 是节点本地的启动配置（含数据库凭据，
 // 且各节点可以不同），业务配置经数据库配置表在集群内共享。
-var SyncableResourceRoots = []string{
-	"skills",
-	"subagents",
-	"mcp",
-	"GROOT.md",
-}
+var SyncableResourceRoots = []string{agentdir.AgentsDir}
 
 // ValidateSyncPath 校验用户指定的 path 是否在白名单范围内且符合资源对象操作规则:
 //   - 必须以白名单根为前缀
-//   - 不允许直接操作 skills/{name}/SKILL.md (必须操作整个 skill 目录)
+//   - 不允许直接操作 agents/{name}/skills/{skill}/ 之内的路径 (必须操作整个 skill 目录)
 //   - 不允许操作 bootstrap.yaml / env.yaml 等白名单之外的路径
 func ValidateSyncPath(path string) error {
 	if path == "" {
@@ -59,9 +57,8 @@ func ValidateSyncPath(path string) error {
 		return invalidPathf("sync: path %q is not in sync whitelist", path)
 	}
 
-	// 禁止直接操作 skill 目录内的单个文件:
-	//   skills/{name}/XXX → 必须操作 skills/{name}
-	//   subagents/{sa}/skills/{name}/XXX → 同上
+	// 禁止直接操作 skill 目录内的路径:
+	//   agents/{name}/skills/{skill}/XXX → 必须操作 agents/{name}/skills/{skill}
 	if isDirectSkillFile(path) {
 		return invalidPathf("sync: path %q is inside a skill directory — operate the skill directory instead (e.g. %q)",
 			path, parentSkillDir(path))
@@ -70,31 +67,19 @@ func ValidateSyncPath(path string) error {
 	return nil
 }
 
-// isDirectSkillFile 判断 path 是否是 skill 目录下的具体文件:
+// isDirectSkillFile 判断 path 是否位于某个 skill 目录之内:
 //
-//	skills/{skill}/{file}  (depth >= 3 且 prefix = "skills/")
-//	subagents/{sa}/skills/{skill}/{file} (depth >= 5 且含 "skills/")
+//	agents/{name}/skills/{skill}/{file...}  (段数 >= 5,首段 agents,第 3 段 skills)
 func isDirectSkillFile(path string) bool {
 	parts := strings.Split(path, "/")
-	switch {
-	case len(parts) >= 3 && parts[0] == "skills":
-		// skills/weather/SKILL.md — 深度 3,文件在 skill 目录里
-		return true
-	case len(parts) >= 5 && parts[0] == "subagents" && parts[2] == "skills":
-		// subagents/db-agent/skills/sql/SKILL.md
-		return true
-	}
-	return false
+	return len(parts) >= 5 && parts[0] == agentdir.AgentsDir && parts[2] == agentdir.SkillsDir
 }
 
-// parentSkillDir 返回 skill 目录路径(去掉末尾文件名)。
+// parentSkillDir 返回 path 所属的 skill 目录路径(前 4 段);
+// path 不在 skill 目录之内时原样返回。
 func parentSkillDir(path string) string {
-	parts := strings.Split(path, "/")
-	switch {
-	case len(parts) >= 3 && parts[0] == "skills":
-		return strings.Join(parts[:2], "/")
-	case len(parts) >= 5 && parts[0] == "subagents" && parts[2] == "skills":
-		return strings.Join(parts[:4], "/")
+	if !isDirectSkillFile(path) {
+		return path
 	}
-	return path
+	return strings.Join(strings.Split(path, "/")[:4], "/")
 }

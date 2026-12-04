@@ -244,9 +244,9 @@ const envInfo = ref<{ home_dir: string; database: string; log_dir: string } | nu
 const loading = ref(false)
 const loadedOnce = ref(false)
 
-// 主 Agent 哨兵：与 ChatInput 一致，用非空 'groot' 而非空串。
+// 默认 Agent 哨兵：与 ChatInput 一致，用非空 'groot' 而非空串。
 // el-select 把空串当作“未选中”而回落到 placeholder；用非空值才能正确显示选中态。
-// 后端把 X-Agent-Name=groot 视为等价于不传（即主 Agent）。
+// 后端把 X-Agent-Name=groot 视为等价于不传（即默认 Agent）。
 const MAIN_AGENT = 'groot'
 
 const themeMode = computed<ThemeMode>({
@@ -310,7 +310,7 @@ const envRows = computed(() =>
     : []
 )
 
-// 后端主 Agent 路径下会把内置工具（如 call_agent）合成为 "_builtin" 分组，
+// 后端会把内置工具（如 call_agent）合成为 "_builtin" 分组，
 // 设置页只展示真实配置的 MCP，展示时过滤掉该合成分组。
 const BUILTIN_GROUP = '_builtin'
 
@@ -353,6 +353,14 @@ watch(
   }
 )
 
+// Agent 卡片上的委派名单（/web/agents 的 agents 字段）：
+// 缺省或 null 表示可委派任一其他 Agent，[] 表示不委派。
+function agentDelegatesText(a: AgentInfo): string {
+  if (a.agents == null) return t('settings.agentDelegatesAny')
+  if (!a.agents.length) return t('settings.agentDelegatesNone')
+  return t('settings.agentDelegates', { names: a.agents.join(', ') })
+}
+
 // Agent 定义查看弹窗：点击卡片「查看」按钮时实时拉取该 Agent 的 md 文件原文。
 const defShow = ref(false)
 const defLoading = ref(false)
@@ -391,7 +399,7 @@ function openAgentSkills(a: AgentInfo) {
 }
 
 // Agent MCP 工具查看弹窗：打开时按 Agent 实时拉取 /web/tools。
-// 主 Agent（groot）不传 header；子 Agent 通过 X-Agent-Name 指定。
+// 默认 Agent（groot）不传 header；其余 Agent 通过 X-Agent-Name 指定。
 const toolsShow = ref(false)
 const toolsLoading = ref(false)
 const toolsAgentName = ref('')
@@ -613,6 +621,22 @@ async function openAgentTools(a: AgentInfo) {
                 v-model="runtime.subagent.max_concurrency"
                 :min="runtimeLimits.subAgentConcurrency.min"
                 :max="runtimeLimits.subAgentConcurrency.max"
+                controls-position="right"
+                style="width: 140px"
+                @change="saveRuntime"
+              />
+            </div>
+            <div class="row">
+              <div class="row-label">
+                <div class="label-title">{{ t('settings.maxDepth') }}</div>
+                <div class="label-desc">{{ t('settings.maxDepthDesc') }}</div>
+              </div>
+              <el-input-number
+                v-model="runtime.subagent.max_depth"
+                :min="runtimeLimits.subAgentDepth.min"
+                :max="runtimeLimits.subAgentDepth.max"
+                :step="1"
+                step-strictly
                 controls-position="right"
                 style="width: 140px"
                 @change="saveRuntime"
@@ -873,6 +897,9 @@ async function openAgentTools(a: AgentInfo) {
                 </div>
                 <div class="agent-card-desc">{{ a.description }}</div>
                 <div class="agent-card-id mono">{{ a.name }}</div>
+                <div class="agent-card-delegates" :title="agentDelegatesText(a)">
+                  {{ agentDelegatesText(a) }}
+                </div>
                 <div class="agent-card-footer">
                   <!-- 原生 title 提示的出现延迟由浏览器固定（约 1s），改用 el-tooltip 缩短到 200ms -->
                   <el-tooltip :content="t('settings.viewAgentDef')" :show-after="200" placement="top">
@@ -1279,6 +1306,15 @@ async function openAgentTools(a: AgentInfo) {
 .agent-card-id {
   margin-top: 10px;
   opacity: 0.45;
+}
+
+.agent-card-delegates {
+  margin-top: 6px;
+  font-size: 0.85em;
+  opacity: 0.7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-card-footer {

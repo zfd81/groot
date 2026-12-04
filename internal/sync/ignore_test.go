@@ -7,12 +7,12 @@ import "testing"
 // 不应被误伤,以及多层目录下的判断与顶层一致。
 func TestIsIgnoredPath(t *testing.T) {
 	ignored := []string{
-		"subagents/.DS_Store",
-		"subagents/weather/skills/.DS_Store",
+		"agents/.DS_Store",
+		"agents/weather/skills/.DS_Store",
 		".DS_Store",
-		"skills/Thumbs.db",
-		"skills/weather/._SKILL.md",
-		"skills/weather/SKILL.md.tmp",
+		"agents/groot/skills/Thumbs.db",
+		"agents/groot/skills/weather/._SKILL.md",
+		"agents/groot/skills/weather/SKILL.md.tmp",
 		"probe.tmp",
 	}
 	for _, p := range ignored {
@@ -23,13 +23,13 @@ func TestIsIgnoredPath(t *testing.T) {
 
 	kept := []string{
 		"config.yaml",
-		"GROOT.md",
-		"skills/weather/SKILL.md",
-		"subagents/weather/agent.md",
-		"skills/my.DS_Store.md",      // 含被忽略名但不等于它
-		"skills/DS_Store",            // 无前导点
-		"skills/weather/tmp/note.md", // 目录叫 tmp,文件本身不是 .tmp
-		"skills/_private.md",         // 单下划线,不是 AppleDouble 的 "._"
+		"agents/groot/agent.md",
+		"agents/groot/skills/weather/SKILL.md",
+		"agents/weather/agent.md",
+		"agents/groot/skills/my.DS_Store.md",      // 含被忽略名但不等于它
+		"agents/groot/skills/DS_Store",            // 无前导点
+		"agents/groot/skills/weather/tmp/note.md", // 目录叫 tmp,文件本身不是 .tmp
+		"agents/groot/skills/_private.md",         // 单下划线,不是 AppleDouble 的 "._"
 	}
 	for _, p := range kept {
 		if IsIgnoredPath(p) {

@@ -5,13 +5,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/cloudwego/eino/adk"
-	"github.com/cloudwego/eino/components/tool"
 	"go.uber.org/zap"
 
-	"github.com/zfd81/groot/internal/llm"
+	"github.com/zfd81/groot/internal/config"
 	"github.com/zfd81/groot/internal/logger"
-	"github.com/zfd81/groot/internal/mcp"
 	"github.com/zfd81/groot/internal/memory"
 	"github.com/zfd81/groot/internal/setting"
 )
@@ -53,9 +50,10 @@ type Task struct {
 	Round              int
 	HistoryMessages    []memory.Message
 	CallerHistory      []memory.Message // 调用方在 messages 中提供的历史，接在服务端上下文之后
-	ModelName          string
-	AgentName          string // Solo 模式时为子 Agent 名；编排模式空字符串
-	DisableTools       bool   // 请求级工具开关：true 时不挂 MCP 工具、call_agent 与 skill 中间件
+	ModelName          string           // 请求显式指定的模型，未指定为空
+	ResolvedModel      string           // 本次执行实际使用的模型，由 Execute 回写
+	AgentName          string           // 执行者的 Agent 名；空或 "groot" 即 groot
+	DisableTools       bool             // 请求级工具开关：true 时不挂 MCP 工具、call_agent 与 skill 中间件
 }
 
 // TaskError represents task error
@@ -83,63 +81,57 @@ type ProgressInfo struct {
 	Percentage     int
 }
 
-// Executor executes tasks with ReAct mode
+// Executor 执行一次顶层请求：解析执行者、装配、运行并落库整棵委派树。
 type Executor struct {
-	homeDir           string // GROOT_HOME 目录
-	memoryManager     *memory.Manager
-	middlewares       []adk.ChatModelAgentMiddleware
-	mcpManager        *mcp.Manager
-	subAgentRegistry  *SubAgentRegistry
-	tokenAccumulators *TokenAccumulators
-	runtimeState      *RuntimeState
-	models            *llm.ModelService
-	settings          *setting.Settings
-	logger            *logger.Logger
+	memoryManager *memory.Manager
+	registry      *AgentRegistry
+	runtimeState  *RuntimeState
+	settings      *setting.Settings
+	logger        *logger.Logger
 }
 
 // NewExecutor creates a new task executor
-func NewExecutor(
-	homeDir string,
-	memMgr *memory.Manager,
-	middlewares []adk.ChatModelAgentMiddleware,
-	mcpMgr *mcp.Manager,
-	subAgentReg *SubAgentRegistry,
-	runtime *RuntimeState,
-	models *llm.ModelService,
-	settings *setting.Settings,
-	log *logger.Logger,
-) *Executor {
+func NewExecutor(memMgr *memory.Manager, registry *AgentRegistry, runtime *RuntimeState, settings *setting.Settings, log *logger.Logger) *Executor {
 	return &Executor{
-		homeDir:           homeDir,
-		memoryManager:     memMgr,
-		middlewares:       middlewares,
-		mcpManager:        mcpMgr,
-		subAgentRegistry:  subAgentReg,
-		tokenAccumulators: NewTokenAccumulators(),
-		runtimeState:      runtime,
-		models:            models,
-		settings:          settings,
-		logger:            log,
+		memoryManager: memMgr,
+		registry:      registry,
+		runtimeState:  runtime,
+		settings:      settings,
+		logger:        log,
 	}
 }
 
-// shouldMountCallAgent 报告主 Agent 是否挂载 call_agent。
-// 只有注册表非空时才挂载：没有任何可调度目标时，该工具只会诱导模型
-// 编造子 Agent 名，而 eino 的工具错误会直接终止本轮 ReAct 图。
-func shouldMountCallAgent(reg *SubAgentRegistry) bool {
-	return reg != nil && reg.HasEntries()
+// 顶层记录的错误码。
+const (
+	codeAgentUnavailable = "agent_unavailable"
+	codeExecutionError   = "execution_error"
+)
+
+// emptyResultText 是顶层执行者没有输出任何正文时的结果。
+const emptyResultText = "任务执行完成，但未获得明确结果"
+
+// delegationLimits 返回本次请求的最大委派深度与单次委派超时。
+// 深度非正取 3；超时无法解析或非正取 5 分钟。
+func delegationLimits(cfg config.SubAgentConfig) (maxDepth int, execTimeout time.Duration) {
+	maxDepth = cfg.MaxDepth
+	if maxDepth <= 0 {
+		maxDepth = 3
+	}
+	execTimeout, _ = time.ParseDuration(cfg.ExecTimeout)
+	if execTimeout <= 0 {
+		execTimeout = 5 * time.Minute
+	}
+	return maxDepth, execTimeout
 }
 
-// Execute starts task execution
+// Execute 执行一次顶层请求，结束后把状态、结果、错误与实际模型回写到 task。
 // events 为事件写出目标（SSE / 聚合 / 丢弃）；传 nil 时按 NopEventWriter 处理。
 func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Task, events EventWriter) {
 	if events == nil {
 		events = NopEventWriter()
 	}
 
-	// 派生携带 session_id 的会话级 logger，本次执行链路统一使用。
-	// 同时放入 ctx，作为后续下游代码的取用入口（当前尚无 FromContext 消费方，
-	// 实际带上 session_id 的路径是下方 CallAgentToolConfig.Log 与 EngineConfig.Log）。
+	// 派生携带 session_id 的会话级 logger，本次执行链路统一使用
 	sessionLog := e.logger.With(zap.String("session_id", sessionID))
 
 	// 请求级禁用工具时显式记录一次，便于排障时区分「模型没调工具」与「请求禁用了工具」。
@@ -155,335 +147,116 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 		sessionLog.Error("读取运行时配置失败，本次执行使用 YAML 默认值", zap.Error(err))
 		rt = e.settings.RuntimeStatic()
 	}
-	parentCtx = logger.NewContext(parentCtx, sessionLog)
+	ctx, cancel := context.WithCancel(logger.NewContext(parentCtx, sessionLog))
+	defer cancel()
 
-	// Read SESSION.md content
-	sessionMdContent := ""
-	if e.memoryManager != nil {
-		content, err := e.memoryManager.GetSessionMdContent(sessionID)
-		if err == nil {
-			sessionMdContent = content
-		}
+	// 解析执行者：空名或 groot 取 groot，其余取注册表中的同名条目
+	entry, _, found := e.registry.Get(task.AgentName)
+	rootAgentName := task.AgentName
+	if found {
+		rootAgentName = entry.Name
 	}
+	// 根节点先于装配登记：装配会把实际模型记到它上面
+	tree := NewExecutionTree(task.ID, rootAgentName, task.Instruction, task.StartTime)
 
-	// 区分 Solo / 编排模式：
-	// - Solo：task.AgentName 指向已注册子 Agent，使用其 Instruction/MCP/Skill 直接执行
-	// - 编排（默认/主 Agent）：注册表非空时挂载 call_agent 工具并打开 EmitInternalEvents
-	var (
-		agentName           = MainAgentName
-		agentMdContent      = ""
-		mcpMgr              = e.mcpManager
-		middlewares         = e.middlewares
-		extraTools          []tool.BaseTool
-		emitInternal        = false
-		subAgentInstruction = ""
-		soloErr             error
-	)
-
-	if task.AgentName != "" && task.AgentName != MainAgentName {
-		// Solo 模式
-		agentName = task.AgentName
-		if e.subAgentRegistry == nil {
-			soloErr = fmt.Errorf("子 Agent 注册表未初始化")
-		} else if entry, ok := e.subAgentRegistry.Get(task.AgentName); !ok {
-			soloErr = fmt.Errorf("子 Agent 不存在: %s", task.AgentName)
-		} else {
-			agentMdContent = entry.Instruction
-			mcpMgr = entry.MCPManager
-			// agent.md 显式声明的 model 在 Solo 模式下覆盖 task.ModelName，
-			// 与 BuildAgentTool 中的 AgentMdModel 优先级语义一致。
-			if entry.AgentMdModel != "" {
-				task.ModelName = entry.AgentMdModel
-				// 同步到 SSEWriter，使 Solo 模式下 chunk.model 为 agent.md 钉死的模型名
-				events.SetModel(entry.AgentMdModel)
-			}
-			if entry.SkillMW != nil {
-				middlewares = []adk.ChatModelAgentMiddleware{entry.SkillMW}
-			} else if entry.SkillBK != nil {
-				mw, err := BuildSkillMiddleware(parentCtx, entry.SkillBK)
-				if err == nil && mw != nil {
-					middlewares = []adk.ChatModelAgentMiddleware{mw}
-				} else if err != nil {
-					// skill 中间件构建失败时降级为「无 skill」继续执行子 Agent，
-					// 用户能感知到 skill 未生效，所以必须明确 log。
-					sessionLog.Error("子 Agent skill 中间件创建失败",
-						zap.String("agent", task.AgentName),
-						zap.Error(err))
-					middlewares = nil
-				} else {
-					// mw == nil 且无错误：backend 不可用，降级为「无 skill」，
-					// 不能沿用外部传入的 middlewares。
-					middlewares = nil
-				}
-			} else {
-				middlewares = nil
-			}
-			// Solo 模式不挂 call_agent；emitInternal 保持 false
-		}
+	// streamClosed 记录 Engine 是否已经写出流的结尾（usage 与 [DONE]）。
+	// Engine 只在返回 nil error 时写出；其余出口（执行者不存在、装配失败、运行出错）由下方补上，
+	// 保证每条路径上 [DONE] 恰好一次、有用量时 usage 恰好一次且在它之前。
+	var runErr error
+	streamClosed := false
+	failureCode := codeExecutionError
+	if !found {
+		runErr = fmt.Errorf("Agent 不可用: %s", task.AgentName)
+		failureCode = codeAgentUnavailable
 	} else {
-		// 编排模式 - 主 Agent；空注册表不挂 call_agent，请求级禁用工具时同样不挂
-		if !task.DisableTools && shouldMountCallAgent(e.subAgentRegistry) {
-			execTimeout, _ := time.ParseDuration(rt.SubAgent.ExecTimeout)
-			if execTimeout <= 0 {
-				execTimeout = 5 * time.Minute
-			}
-			callAgent := NewCallAgentTool(CallAgentToolConfig{
-				Registry:          e.subAgentRegistry,
-				ParentChatID:      task.ID,
-				SessionID:         sessionID,
-				MaxTaskLen:        rt.SubAgent.MaxTaskLength,
-				MaxResultLen:      rt.SubAgent.MaxResultLength,
-				ExecTimeout:       execTimeout,
-				React:             rt.React,
-				Memory:            e.memoryManager,
-				RuntimeState:      e.runtimeState,
-				TokenAccumulators: e.tokenAccumulators,
-				Log:               sessionLog,
-				ParentRound:       task.Round,
-				SSE:               events,
-			})
-			extraTools = append(extraTools, callAgent)
-			emitInternal = true
-			// 挂载 call_agent 时把子 Agent 调度说明追加到系统提示词末尾
-			subAgentInstruction = e.subAgentRegistry.BuildInstruction()
-		}
+		streamClosed, runErr = e.run(ctx, sessionID, task, entry, tree, rt, events, sessionLog)
 	}
 
-	// Solo 校验失败时直接走错误持久化路径，不创建 engine
-	if soloErr != nil {
-		events.WriteError(sseAgentName(agentName), soloErr.Error())
-		events.WriteDone()
-		if e.memoryManager != nil {
-			endTime := time.Now()
-			record := &memory.ChatRecord{
-				ChatID:      task.ID,
-				SessionID:   sessionID,
-				Round:       task.Round,
-				Timestamp:   endTime,
-				StartedAt:   task.StartTime,
-				EndedAt:     endTime,
-				Instruction: task.Instruction,
-				Duration:    int(endTime.Sub(task.StartTime).Seconds()),
-				Status:      "failed",
-				Error:       &memory.Error{Code: "subagent_unavailable", Message: soloErr.Error()},
-				AgentName:   task.AgentName,
-			}
-			if saveErr := e.memoryManager.SaveChatRecord(sessionID, record); saveErr != nil {
-				sessionLog.Error("保存对话记录失败: " + saveErr.Error())
-			}
-			msg := &memory.Message{
-				ChatID:      task.ID,
-				Round:       task.Round,
-				Timestamp:   endTime,
-				Instruction: task.Instruction,
-				Duration:    int(endTime.Sub(task.StartTime).Seconds()),
-				Status:      "failed",
-				AgentName:   task.AgentName,
-				Error:       &memory.Error{Code: "subagent_unavailable", Message: soloErr.Error()},
-			}
-			if appendErr := e.memoryManager.AppendMessage(sessionID, msg); appendErr != nil {
-				sessionLog.Error("追加历史消息失败: " + appendErr.Error())
-			}
+	root := tree.RootChatID()
+	switch {
+	case ctx.Err() != nil:
+		// 请求断开、用户停止与上层超时都记为取消；此时出现的错误是取消的结果，不写 error 事件
+		task.Status = StatusCancelled
+		tree.Finish(root, "", string(StatusCancelled), nil, time.Now())
+	case runErr != nil:
+		sessionLog.Error("Agent execution failed: " + runErr.Error())
+		// 错误必须到达事件流：否则用户界面表现为静默空回复
+		if writeErr := events.WriteError(EventSource{}, runErr.Error()); writeErr != nil {
+			sessionLog.Error("Failed to write SSE error: " + writeErr.Error())
 		}
 		task.Status = StatusFailed
-		task.Error = &TaskError{Code: "subagent_unavailable", Message: soloErr.Error()}
-		return
+		task.Error = &TaskError{Code: failureCode, Message: runErr.Error()}
+		tree.Finish(root, "", string(StatusFailed), task.Error, time.Now())
+	default:
+		// 只取顶层执行者自己的正文，被委派执行的输出不进入结果
+		result := tree.Content(root)
+		if result == "" {
+			result = emptyResultText
+		}
+		task.Status = StatusCompleted
+		task.Result = result
+		tree.Finish(root, result, string(StatusCompleted), nil, time.Now())
 	}
 
-	// Create engine using eino
-	engine := NewEngine(EngineConfig{
-		Models:              e.models,
-		HomeDir:             e.homeDir,
-		Middlewares:         middlewares,
-		MCP:                 mcpMgr,
-		ExtraTools:          extraTools,
-		React:               rt.React,
-		Log:                 sessionLog,
-		AgentName:           agentName,
-		EmitInternalEvents:  emitInternal,
-		TokenAccumulators:   e.tokenAccumulators,
-		DisableTools:        task.DisableTools,
-		SubAgentInstruction: subAgentInstruction,
-	})
-
-	// Create context derived from parent (SSE disconnect will cancel parentCtx).
-	// 把主 Agent 的 chatID 注入 ctx，引擎事件循环用它把主 Agent 自身的
-	// token / step 累积到 tokenAccumulators，Run 收尾时回写 RunResult.Tokens。
-	ctx, cancel := context.WithCancel(parentCtx)
-	defer cancel()
-	ctx = WithMainChatID(ctx, task.ID)
-
-	// Run engine with simplified progress callback
-	result, err := engine.Run(
-		ctx,
-		task.Instruction,
-		task.Prompt,
-		sessionMdContent,
-		historyFor(task),
-		task.ModelName,
-		task.MultiModalContents,
-		&ProgressCallback{
-			WriteThinking: func(agentName, content string) error {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				default:
-					return events.WriteThinking(agentName, content)
-				}
-			},
-			WriteMessage: func(agentName, content string) error {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				default:
-					return events.WriteMessage(agentName, content)
-				}
-			},
-			WriteToolCalls: func(agentName string, toolCalls []ToolCall) error {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				default:
-					return events.WriteToolCalls(agentName, toolCalls)
-				}
-			},
-			WriteFinish: func(agentName, reason string) error {
-				return events.WriteFinish(agentName, reason)
-			},
-			WriteToolResult: func(agentName, toolCallID, toolName, content string, isError bool) error {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				default:
-					return events.WriteToolResult(agentName, toolCallID, toolName, content, isError)
-				}
-			},
-			WriteError: func(agentName, message string) error {
-				return events.WriteError(agentName, message)
-			},
-			WriteUsage: func(u TokenUsage) error {
-				return events.WriteUsage(u)
-			},
-			WriteDone: func() error {
-				return events.WriteDone()
-			},
-		},
-		agentMdContent,
-	)
-
-	// Calculate duration
-	startTime := task.StartTime
-	endTime := time.Now()
-	duration := endTime.Sub(startTime)
-
-	// Determine final status
-	ctxCancelled := ctx.Err() == context.Canceled
-
-	// If execution failed (not cancelled), close SSE stream
-	if err != nil && !ctxCancelled {
-		sessionLog.Error("Agent execution failed: " + err.Error())
-		// 错误必须到达 SSE 流：否则用户界面表现为静默空回复
-		// （典型场景：模型配置不可用——尚未创建模型 / 模型被禁用）。
-		if writeErr := events.WriteError(sseAgentName(agentName), err.Error()); writeErr != nil {
-			sessionLog.Error("Failed to write SSE error: " + writeErr.Error())
+	if !streamClosed {
+		// 已消耗的 token 是真实开销，出错与取消时同样下发
+		if total := tree.TotalUsage(); total.Total > 0 {
+			if writeErr := events.WriteUsage(total); writeErr != nil {
+				sessionLog.Error("Failed to write SSE usage: " + writeErr.Error())
+			}
 		}
 		if writeErr := events.WriteDone(); writeErr != nil {
 			sessionLog.Error("Failed to write SSE done: " + writeErr.Error())
 		}
 	}
 
-	// Save chat record to memory
 	if e.memoryManager != nil {
-		// 统一的状态判断（只判断一次）
-		var chatStatus string
-		var chatResult string
-		var chatSteps []memory.Step
-		var chatError *memory.Error
-
-		if ctxCancelled {
-			chatStatus = "cancelled"
-		} else if err != nil {
-			chatStatus = "failed"
-			chatError = &memory.Error{Code: "execution_error", Message: err.Error()}
-		} else if result != nil && result.Cancelled {
-			chatStatus = "cancelled"
-		} else if result != nil {
-			chatStatus = "completed"
-			chatResult = result.Content
-			chatSteps = convertSteps(result.Steps)
-		} else {
-			chatStatus = "failed"
-			chatError = &memory.Error{Code: "unknown_error", Message: "执行完成但无结果"}
-		}
-
-		// 构建 ChatRecord
-		var (
-			recModel      string
-			recPrompt     int
-			recCompletion int
-			recTotal      int
-		)
-		if result != nil {
-			recModel = result.Model
-			recPrompt = result.Tokens.Prompt
-			recCompletion = result.Tokens.Completion
-			recTotal = result.Tokens.Total
-		}
-		record := &memory.ChatRecord{
-			ChatID:           task.ID,
-			SessionID:        sessionID,
-			Round:            task.Round,
-			Timestamp:        endTime,
-			StartedAt:        startTime,
-			EndedAt:          endTime,
-			Instruction:      task.Instruction,
-			Duration:         int(duration.Seconds()),
-			DurationMs:       duration.Milliseconds(),
-			Status:           chatStatus,
-			Result:           chatResult,
-			Steps:            chatSteps,
-			Error:            chatError,
-			AgentName:        task.AgentName,
-			Model:            recModel,
-			PromptTokens:     recPrompt,
-			CompletionTokens: recCompletion,
-			TotalTokens:      recTotal,
-		}
-
-		if saveErr := e.memoryManager.SaveChatRecord(sessionID, record); saveErr != nil {
+		rootRec, children := tree.Records(sessionID, task.Round, task.Caller, task.Prompt, time.Now())
+		if saveErr := e.memoryManager.SaveChatTree(sessionID, rootRec, children); saveErr != nil {
 			sessionLog.Error("保存对话记录失败: " + saveErr.Error())
 		}
-
-		// 构建 Message（status 等字段直接从 record 拷贝）
-		var stepsCount int
-		if result != nil {
-			stepsCount = len(result.Steps)
-		}
-
-		msg := &memory.Message{
-			ChatID:      task.ID,
-			Round:       task.Round,
-			Timestamp:   endTime,
-			Instruction: task.Instruction,
-			Duration:    int(duration.Seconds()),
-			StepsCount:  stepsCount,
-			Status:      chatStatus,
-			Result:      chatResult,
-			AgentName:   task.AgentName,
-			Error:       chatError,
-		}
-
-		if appendErr := e.memoryManager.AppendMessage(sessionID, msg); appendErr != nil {
-			sessionLog.Error("追加历史消息失败: " + appendErr.Error())
-		}
-
-		// 回写最终状态、结果与错误到 task，供调用方（chat handler、定时任务）查询
-		task.Status = TaskStatus(chatStatus)
-		task.Result = chatResult
-		if chatError != nil {
-			task.Error = &TaskError{Code: chatError.Code, Message: chatError.Message}
-		}
 	}
+}
+
+// run 装配执行者并运行到结束。装配成功后把实际模型同步给事件输出与 task。
+// streamClosed 报告 Engine 是否已写出流的结尾（usage 与 [DONE]）：它只在返回 nil error 时写出。
+func (e *Executor) run(ctx context.Context, sessionID string, task *Task, entry *AgentEntry, tree *ExecutionTree,
+	rt setting.RuntimeSettings, events EventWriter, log *logger.Logger) (streamClosed bool, err error) {
+	maxDepth, execTimeout := delegationLimits(rt.SubAgent)
+	var extraPrompt []string
+	if task.Prompt != "" {
+		extraPrompt = []string{task.Prompt}
+	}
+	ag, resolvedModel, err := entry.Build(ctx, BuildRequest{
+		ExecutionID:  task.ID,
+		RequestModel: task.ModelName,
+		React:        rt.React,
+		Chain:        []string{entry.Name},
+		DisableTools: task.DisableTools,
+		ExtraPrompt:  extraPrompt,
+		Scope: &RunScope{
+			Registry:     e.registry,
+			Tree:         tree,
+			SessionID:    sessionID,
+			MaxTaskLen:   rt.SubAgent.MaxTaskLength,
+			MaxResultLen: rt.SubAgent.MaxResultLength,
+			MaxDepth:     maxDepth,
+			ExecTimeout:  execTimeout,
+			RuntimeState: e.runtimeState,
+			Log:          log,
+		},
+	})
+	if err != nil {
+		return false, err
+	}
+	events.SetModel(resolvedModel)
+	task.ResolvedModel = resolvedModel
+
+	msgs := buildMessageList(task.Instruction, historyFor(task), task.MultiModalContents)
+	if _, err := NewEngine(EngineConfig{Log: log, Tree: tree}).Run(ctx, ag, msgs, newProgressCallback(ctx, events)); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // historyFor 组装传给引擎的历史消息：服务端会话历史在前，调用方在 messages 中
@@ -518,26 +291,4 @@ func convertSteps(steps []StepRecord) []memory.Step {
 		}
 	}
 	return result
-}
-
-// formatDuration formats duration for display
-func formatDuration(d time.Duration) string {
-	if d < time.Minute {
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	}
-	minutes := int(d.Minutes())
-	seconds := int(d.Seconds()) - minutes*60
-	if seconds == 0 {
-		return fmt.Sprintf("%dm", minutes)
-	}
-	return fmt.Sprintf("%dm%ds", minutes, seconds)
-}
-
-// sseAgentName 把 Executor 内部使用的 agentName 映射为 SSE 事件的 agent_name：
-// 主 Agent（编排模式）的事件不带 agent_name，故返回空串；Solo 模式的真实子 Agent 名原样返回。
-func sseAgentName(name string) string {
-	if name == MainAgentName {
-		return ""
-	}
-	return name
 }

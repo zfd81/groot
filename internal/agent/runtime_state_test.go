@@ -396,3 +396,32 @@ func TestRuntimeState_DeleteCancelsContext(t *testing.T) {
 		t.Fatal("Delete must cancel ctx")
 	}
 }
+
+// TestRuntimeState_RemoveSubAgentRemovesOne 验证同名并行时每次只移除一个条目，
+// 另一条仍显示为运行中。
+func TestRuntimeState_RemoveSubAgentRemovesOne(t *testing.T) {
+	rt := NewRuntimeState()
+	if _, err := rt.Register(context.Background(), "sess", "chat"); err != nil {
+		t.Fatal(err)
+	}
+	rt.AddSubAgent("sess", "a")
+	rt.AddSubAgent("sess", "b")
+	rt.AddSubAgent("sess", "a")
+
+	rt.RemoveSubAgent("sess", "a")
+	snap := rt.SnapshotProgress("sess")
+	if len(snap.SubAgents) != 2 || snap.SubAgents[0].Name != "b" || snap.SubAgents[1].Name != "a" {
+		t.Fatalf("after first remove: got %+v, want [b a]", snap.SubAgents)
+	}
+
+	rt.RemoveSubAgent("sess", "a")
+	snap = rt.SnapshotProgress("sess")
+	if len(snap.SubAgents) != 1 || snap.SubAgents[0].Name != "b" {
+		t.Fatalf("after second remove: got %+v, want [b]", snap.SubAgents)
+	}
+
+	rt.RemoveSubAgent("sess", "a") // 没有匹配项时是空操作
+	if snap = rt.SnapshotProgress("sess"); len(snap.SubAgents) != 1 {
+		t.Fatalf("after third remove: got %+v, want [b]", snap.SubAgents)
+	}
+}

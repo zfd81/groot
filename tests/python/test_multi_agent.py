@@ -1,23 +1,22 @@
 """
-多 Agent 系统测试（v3.8 后）
+多 Agent 系统测试（统一 Agent 机制）
 
-设计：docs/superpowers/specs/2026-05-24-multi-agent-design.md
-计划：docs/superpowers/plans/2026-05-28-multi-agent-implementation.md
+设计：docs/superpowers/specs/2026-12-03-unified-agent-design.md
 用例点清单：tests/TEST_CASES.md 2.21 节
 
 本文件覆盖**无需真实 LLM**的部分：
-- 子 Agent 启动期注册行为
-- /web/agents 列表接口（Web 登录 Cookie）
+- Agent 启动期加载行为（agents/ 目录扫描、groot 自动补建）
+- /web/agents 列表接口（含 agents 可委派名单，Web 登录 Cookie）
 - /web/skills /web/tools + X-Agent-Name 路由（Web 登录 Cookie）
 - /chat/completions 的 agent_name 请求体字段校验（unknown_agent → 400）
-- /chat/status 含 sub_agents 字段
-- groot init 子目录与 GROOT.md 调度引导段
+- /chat/status 响应结构
+- groot init 生成的 agents/groot/ 布局
 
-涉及真实 LLM 的端到端用例（Solo 模式实际执行子 Agent / 编排模式调用 call_agent）
+涉及真实 LLM 的端到端用例（指定执行者实际执行 / call_agent 委派）
 单独放在 test_multi_agent_real_llm.py，避免 mock LLM 也无法验证 prompt 拼接细节。
 
 每个测试自带独立 GROOT_HOME 与端口，不复用 conftest 的 session 级 server fixture，
-原因：BuildSubAgentRegistry 只在启动期扫描一次，必须先写好 subagents/ 再启动。
+原因：Agent 的集合只在启动期扫描一次，必须先写好 agents/ 再启动。
 """
 
 # 兼容 Python 3.9 venv：让 `X | None` 注解惰性求值
@@ -88,11 +87,24 @@ def _write_minimal_config(home: str, port: int) -> None:
         yaml.dump(cfg, f)
 
 
-def _write_subagent(home: str, name: str, description: str, body: str = "测试 Agent 正文") -> str:
-    """在 home/subagents/<name>/ 下写入合法 agent.md，返回该目录路径。"""
-    d = os.path.join(home, "subagents", name)
+def _write_agent(
+    home: str,
+    name: str,
+    description: str,
+    body: str = "测试 Agent 正文",
+    agents: list[str] | None = None,
+) -> str:
+    """在 home/agents/<name>/ 下写入合法 agent.md，返回该目录路径。
+
+    agents 为 None 时不写 agents 字段（可委派给所有其他 Agent）；
+    传列表时写入该名单，空列表即 `agents: []`（不委派）。
+    """
+    d = os.path.join(home, "agents", name)
     os.makedirs(d, exist_ok=True)
-    md = f"---\ndescription: {description}\n---\n\n# {name}\n\n{body}\n"
+    front = f"description: {description}\n"
+    if agents is not None:
+        front += f"agents: [{', '.join(agents)}]\n"
+    md = f"---\n{front}---\n\n# {name}\n\n{body}\n"
     with open(os.path.join(d, "agent.md"), "w") as f:
         f.write(md)
     return d
@@ -100,10 +112,10 @@ def _write_subagent(home: str, name: str, description: str, body: str = "测试 
 
 def _bootstrap_home(extra_dirs: list[str] | None = None) -> str:
     """创建 TempDir 作为独立 GROOT_HOME，预创建必备子目录。
-    extra_dirs 用来插入额外目录（例如某些 fixture 测试要预置 broken subagent）。
+    extra_dirs 用来插入额外目录（例如某些 fixture 测试要预置不合法的 Agent 目录）。
     """
     home = tempfile.mkdtemp(prefix="groot_multi_agent_")
-    for sub in ("skills", "mcp", "subagents", "logs"):
+    for sub in ("agents/groot/skills", "agents/groot/mcp", "logs"):
         os.makedirs(os.path.join(home, sub), exist_ok=True)
     for sub in extra_dirs or []:
         os.makedirs(os.path.join(home, sub), exist_ok=True)
@@ -178,22 +190,18 @@ class _Server:
 
 
 # ---------------------------------------------------------------------------
-# 12.2.1 子 Agent 启动期注册（4 用例）
+# 12.2.1 Agent 启动期加载（4 用例）
 # ---------------------------------------------------------------------------
 
 
-class TestSubAgentRegistration:
-    """启动期扫描 subagents/ 的容错与正确性。对应 TEST_CASES 2.21.1。"""
+class TestAgentRegistration:
+    """启动期扫描 agents/ 的容错与正确性。对应 TEST_CASES 2.21.1。"""
 
-    def test_no_subagents_dir_only_groot(self):
-        """TC-MA-001: subagents/ 目录不存在 → 启动正常，/web/agents 仅返回 groot。
-
-        覆盖 plan Task 7：scanSubAgentDirs 对缺失根目录静默返回空切片。
-        """
-        home = tempfile.mkdtemp(prefix="groot_no_subagents_")
-        # 故意只建 skills / mcp 等基础目录，不建 subagents
-        for sub in ("skills", "mcp", "logs"):
-            os.makedirs(os.path.join(home, sub), exist_ok=True)
+    def test_no_agents_dir_creates_groot(self):
+        """TC-MA-001: agents/ 目录不存在 → 启动时补建 agents/groot/，/web/agents 仅返回 groot。"""
+        home = tempfile.mkdtemp(prefix="groot_no_agents_")
+        # 故意只建 logs，不建 agents
+        os.makedirs(os.path.join(home, "logs"), exist_ok=True)
         port = _free_port()
         _write_minimal_config(home, port)
 
@@ -203,14 +211,19 @@ class TestSubAgentRegistration:
             data = r.json()
             names = [a["name"] for a in data["agents"]]
             assert names == ["groot"], f"应只返回 groot，实际 {names}"
+            # groot 的目录、空 agent.md、mcp/、skills/ 由启动补建
+            groot_dir = os.path.join(home, "agents", "groot")
+            assert os.path.isfile(os.path.join(groot_dir, "agent.md"))
+            assert os.path.isdir(os.path.join(groot_dir, "mcp"))
+            assert os.path.isdir(os.path.join(groot_dir, "skills"))
 
     def test_missing_description_skipped(self):
         """TC-MA-002: agent.md 缺 description → 启动跳过该目录，其它正常加载。"""
         home = _bootstrap_home()
         # 合法 Agent
-        _write_subagent(home, "good-agent", "合法 Agent")
+        _write_agent(home, "good-agent", "合法 Agent")
         # 非法：缺 description
-        bad_dir = os.path.join(home, "subagents", "no-desc")
+        bad_dir = os.path.join(home, "agents", "no-desc")
         os.makedirs(bad_dir, exist_ok=True)
         with open(os.path.join(bad_dir, "agent.md"), "w") as f:
             f.write("---\nmodel: gpt-4\n---\n\n正文\n")
@@ -228,9 +241,9 @@ class TestSubAgentRegistration:
     def test_missing_agent_md_skipped(self):
         """TC-MA-003: agent.md 缺失 → 启动跳过该目录。"""
         home = _bootstrap_home()
-        _write_subagent(home, "good-agent", "合法 Agent")
+        _write_agent(home, "good-agent", "合法 Agent")
         # 非法：建目录但不放 agent.md
-        os.makedirs(os.path.join(home, "subagents", "empty-dir"), exist_ok=True)
+        os.makedirs(os.path.join(home, "agents", "empty-dir"), exist_ok=True)
 
         port = _free_port()
         _write_minimal_config(home, port)
@@ -241,15 +254,14 @@ class TestSubAgentRegistration:
             assert "good-agent" in names
             assert "empty-dir" not in names
 
-    def test_directory_named_groot_skipped(self):
-        """TC-MA-004: 子目录名为 "groot"（与主 Agent 同名）→ 跳过，日志 ERROR。
-
-        覆盖 plan Task 7：MainAgentName 保留检查。
-        """
+    def test_groot_definition_without_frontmatter(self):
+        """TC-MA-004: agents/groot/agent.md 没有 frontmatter → groot 正常加载，
+        只出现一次，description 为固定文案「默认 Agent」。"""
         home = _bootstrap_home()
-        _write_subagent(home, "real-agent", "正常的 Agent")
-        # 故意造一个名字冲突的
-        _write_subagent(home, "groot", "冒名顶替")
+        _write_agent(home, "real-agent", "正常的 Agent")
+        # groot 的定义只有正文，没有 frontmatter
+        with open(os.path.join(home, "agents", "groot", "agent.md"), "w") as f:
+            f.write("# 项目规范\n\n- 使用中文回答\n")
 
         port = _free_port()
         _write_minimal_config(home, port)
@@ -257,10 +269,24 @@ class TestSubAgentRegistration:
         with _Server(home, port) as srv:
             r = srv.web.get(f"{srv.base_url}/web/agents", timeout=5)
             data = r.json()
-            # groot 仅出现一次（主 Agent），且主 Agent 的 description 不是 "冒名顶替"
             groot_entries = [a for a in data["agents"] if a["name"] == "groot"]
             assert len(groot_entries) == 1, f"groot 应只出现一次，实际 {groot_entries}"
-            assert groot_entries[0]["description"] != "冒名顶替"
+            assert groot_entries[0]["description"] == "默认 Agent"
+
+    def test_groot_definition_with_description(self):
+        """TC-MA-005: agents/groot/agent.md 的 frontmatter 写了 description →
+        /web/agents 返回该 description。"""
+        home = _bootstrap_home()
+        _write_agent(home, "groot", "总调度")
+
+        port = _free_port()
+        _write_minimal_config(home, port)
+
+        with _Server(home, port) as srv:
+            r = srv.web.get(f"{srv.base_url}/web/agents", timeout=5)
+            groot_entries = [a for a in r.json()["agents"] if a["name"] == "groot"]
+            assert len(groot_entries) == 1
+            assert groot_entries[0]["description"] == "总调度"
 
 
 # ---------------------------------------------------------------------------
@@ -271,13 +297,13 @@ class TestSubAgentRegistration:
 class TestAgentsAPI:
     """GET /agents 接口。对应 TEST_CASES 2.21.4。"""
 
-    def test_groot_first_then_subagents_alphabetical(self):
-        """TC-MA-010: groot 首位 + 子 Agent 按字典序。"""
+    def test_groot_first_then_others_alphabetical(self):
+        """TC-MA-010: groot 首位 + 其余 Agent 按字典序。"""
         home = _bootstrap_home()
         # 故意按非字典序写入；返回应自动排序
-        _write_subagent(home, "zeta-agent", "Z 开头")
-        _write_subagent(home, "alpha-agent", "A 开头")
-        _write_subagent(home, "mid-agent", "M 开头")
+        _write_agent(home, "zeta-agent", "Z 开头")
+        _write_agent(home, "alpha-agent", "A 开头")
+        _write_agent(home, "mid-agent", "M 开头")
 
         port = _free_port()
         _write_minimal_config(home, port)
@@ -287,14 +313,14 @@ class TestAgentsAPI:
             assert r.status_code == 200
             names = [a["name"] for a in r.json()["agents"]]
             assert names[0] == "groot"
-            # 字典序验证（plan Task 14 规定）
-            sub = names[1:]
-            assert sub == sorted(sub), f"子 Agent 应按字典序，实际 {sub}"
+            # 字典序验证
+            others = names[1:]
+            assert others == sorted(others), f"其余 Agent 应按字典序，实际 {others}"
 
     def test_each_entry_has_required_fields(self):
-        """TC-MA-011: 每条 Agent 含 name / description / skills 字段。"""
+        """TC-MA-011: 每条 Agent 含 name / description / skills / agents 字段。"""
         home = _bootstrap_home()
-        _write_subagent(home, "db-agent", "数据库专家")
+        _write_agent(home, "db-agent", "数据库专家")
         port = _free_port()
         _write_minimal_config(home, port)
 
@@ -306,6 +332,73 @@ class TestAgentsAPI:
                 assert "description" in a
                 assert "skills" in a
                 assert isinstance(a["skills"], list)
+                assert "agents" in a
+                assert isinstance(a["agents"], list)
+
+    def test_agents_field_three_states(self):
+        """TC-MA-012: agents 字段是解析后的可委派名单。
+
+        - 省略 agents：所有其他 Agent（不含自身、不含 groot）
+        - agents: [a, b]：仅列表内的 Agent
+        - agents: []：空数组
+        - groot 未写 agents：全部其他 Agent
+        """
+        home = _bootstrap_home()
+        _write_agent(home, "open-agent", "未写 agents 字段")
+        _write_agent(home, "narrow-agent", "只委派给 leaf-agent", agents=["leaf-agent"])
+        _write_agent(home, "leaf-agent", "纯执行者", agents=[])
+        port = _free_port()
+        _write_minimal_config(home, port)
+
+        with _Server(home, port) as srv:
+            r = srv.web.get(f"{srv.base_url}/web/agents", timeout=5)
+            assert r.status_code == 200
+            by_name = {a["name"]: a["agents"] for a in r.json()["agents"]}
+            assert by_name["groot"] == ["leaf-agent", "narrow-agent", "open-agent"]
+            assert by_name["open-agent"] == ["leaf-agent", "narrow-agent"]
+            assert by_name["narrow-agent"] == ["leaf-agent"]
+            assert by_name["leaf-agent"] == []
+
+    def test_agents_field_ignores_invalid_items(self):
+        """TC-MA-013: agents 列表中的自身、groot 与未加载的名字被忽略，其余项生效。"""
+        home = _bootstrap_home()
+        _write_agent(
+            home, "picky-agent", "列表含无效项",
+            agents=["picky-agent", "groot", "ghost-agent", "leaf-agent"],
+        )
+        _write_agent(home, "leaf-agent", "纯执行者", agents=[])
+        port = _free_port()
+        _write_minimal_config(home, port)
+
+        with _Server(home, port) as srv:
+            r = srv.web.get(f"{srv.base_url}/web/agents", timeout=5)
+            by_name = {a["name"]: a["agents"] for a in r.json()["agents"]}
+            assert by_name["picky-agent"] == ["leaf-agent"]
+
+    def test_definition_endpoint_reads_agent_md(self):
+        """TC-MA-014: GET /web/agents/<name>/definition 返回 agent.md 原文，file 恒为 agent.md；
+        groot 同样读 agents/groot/agent.md；未加载的名字 404。"""
+        home = _bootstrap_home()
+        _write_agent(home, "db-agent", "数据库专家")
+        with open(os.path.join(home, "agents", "groot", "agent.md"), "w") as f:
+            f.write("默认 Agent 的提示词\n")
+        port = _free_port()
+        _write_minimal_config(home, port)
+
+        with _Server(home, port) as srv:
+            r = srv.web.get(f"{srv.base_url}/web/agents/db-agent/definition", timeout=5)
+            assert r.status_code == 200
+            body = r.json()
+            assert body["file"] == "agent.md"
+            assert "数据库专家" in body["content"]
+
+            r = srv.web.get(f"{srv.base_url}/web/agents/groot/definition", timeout=5)
+            assert r.status_code == 200
+            assert r.json()["file"] == "agent.md"
+            assert r.json()["content"] == "默认 Agent 的提示词\n"
+
+            r = srv.web.get(f"{srv.base_url}/web/agents/ghost-agent/definition", timeout=5)
+            assert r.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -318,15 +411,14 @@ class TestXAgentNameValidation:
 
     /chat/completions 是 OpenAI 兼容端点，agent 名改由请求体顶层 agent_name 承载；
     /web/skills /web/tools 不是 OpenAI 兼容端点，仍用 X-Agent-Name 请求头。
-    本组用例**只验证错误路径**（unknown_agent → 400 / 主 Agent 等价空），
+    本组用例**只验证错误路径**（unknown_agent → 400 / groot 等价于省略），
     不真实触发 LLM 推理。对应 TEST_CASES 2.21.2 / 2.21.4。
     """
 
     def test_chat_unknown_agent_returns_400(self):
         """TC-MA-020: POST /chat/completions + agent_name=ghost → 400 unknown_agent。
 
-        注意：chat.go 先解析模型再校验 agent，_Server 已经保证模型库中有
-        默认模型，因此此处应得到 unknown_agent 而非 model_not_found。
+        执行者校验先于模型解析，未加载的 agent_name 直接得到 unknown_agent。
         """
         home = _bootstrap_home()
         port = _free_port()
@@ -377,17 +469,17 @@ class TestXAgentNameValidation:
 
 
 # ---------------------------------------------------------------------------
-# 12.2.4 主 Agent 等价（2 用例）
+# 12.2.4 groot 等价于省略（2 用例）
 # ---------------------------------------------------------------------------
 
 
 class TestMainAgentEquivalence:
-    """X-Agent-Name=groot 等价于不传 header（plan Task 13）。"""
+    """X-Agent-Name=groot 等价于不传 header。"""
 
     def test_skills_groot_header_equals_omit(self):
         """TC-MA-030: /web/skills + X-Agent-Name=groot vs 不传 → 响应相同。"""
         home = _bootstrap_home()
-        _write_subagent(home, "db-agent", "数据库专家")
+        _write_agent(home, "db-agent", "数据库专家")
         port = _free_port()
         _write_minimal_config(home, port)
 
@@ -420,22 +512,23 @@ class TestMainAgentEquivalence:
 
 
 # ---------------------------------------------------------------------------
-# 12.2.5 子 Agent 路由（2 用例）
+# 12.2.5 按 Agent 路由（4 用例）
 # ---------------------------------------------------------------------------
 
 
-class TestSubAgentRouting:
-    """X-Agent-Name=<已注册子 Agent> 时 /web/skills /web/tools 走子 Agent 后端。"""
+class TestAgentRouting:
+    """X-Agent-Name=<已加载 Agent> 时 /web/skills /web/tools 返回该 Agent 自己的资源。"""
 
-    def test_skills_subagent_returns_subagent_skills(self):
-        """TC-MA-040: 写一个 SKILL.md 进 subagents/db-agent/skills/，
-        然后 GET /web/skills + X-Agent-Name=db-agent 应能返回它。
+    def test_skills_agent_returns_own_skills(self):
+        """TC-MA-040: 写一个 SKILL.md 进 agents/db-agent/skills/，
+        然后 GET /web/skills + X-Agent-Name=db-agent 应能返回它；
+        不带 header（groot）看不到它。
         """
         home = _bootstrap_home()
-        _write_subagent(home, "db-agent", "数据库专家")
-        sub_skills_dir = os.path.join(home, "subagents", "db-agent", "skills", "sql-review")
-        os.makedirs(sub_skills_dir, exist_ok=True)
-        with open(os.path.join(sub_skills_dir, "SKILL.md"), "w") as f:
+        _write_agent(home, "db-agent", "数据库专家")
+        agent_skills_dir = os.path.join(home, "agents", "db-agent", "skills", "sql-review")
+        os.makedirs(agent_skills_dir, exist_ok=True)
+        with open(os.path.join(agent_skills_dir, "SKILL.md"), "w") as f:
             f.write(
                 "---\n"
                 "name: sql-review\n"
@@ -456,11 +549,68 @@ class TestSubAgentRouting:
             names = [s.get("name") for s in skills]
             assert "sql-review" in names, f"未找到 sql-review，实际 {names}"
 
-    def test_tools_subagent_no_mcp_returns_empty(self):
-        """TC-MA-041: 子 Agent 没有 mcp/ 目录时 /web/tools 返回空 group map（不是 500，
-        也不挂 call_agent —— Solo 模式不挂载内置工具）。"""
+            # groot 的 skills 位于 agents/groot/skills/，与 db-agent 互不可见
+            r = srv.web.get(f"{srv.base_url}/web/skills", timeout=5)
+            assert r.status_code == 200
+            groot_names = [s.get("name") for s in r.json().get("skills", [])]
+            assert "sql-review" not in groot_names
+
+    def test_skills_default_reads_groot_skills(self):
+        """TC-MA-043: 不带 header 时 /web/skills 返回 agents/groot/skills/ 下的 skill。"""
         home = _bootstrap_home()
-        _write_subagent(home, "minimal-agent", "最小化 Agent，无 mcp")
+        skill_dir = os.path.join(home, "agents", "groot", "skills", "groot-only")
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w") as f:
+            f.write(
+                "---\n"
+                "name: groot-only\n"
+                'description: "默认 Agent 的 skill"\n'
+                "---\n\n# groot-only\n"
+            )
+        port = _free_port()
+        _write_minimal_config(home, port)
+
+        with _Server(home, port) as srv:
+            r = srv.web.get(f"{srv.base_url}/web/skills", timeout=5)
+            assert r.status_code == 200
+            names = [s.get("name") for s in r.json().get("skills", [])]
+            assert "groot-only" in names, f"未找到 groot-only，实际 {names}"
+
+    def test_tools_builtin_group_follows_delegates(self):
+        """TC-MA-042: 有可委派对象的 Agent，/web/tools 含 _builtin 分组（call_agent）；
+        工具描述只列出它的可委派名单。"""
+        home = _bootstrap_home()
+        _write_agent(home, "planner", "出行规划", agents=["weather"])
+        _write_agent(home, "weather", "查询天气", agents=[])
+        _write_agent(home, "booking", "预订", agents=[])
+        port = _free_port()
+        _write_minimal_config(home, port)
+
+        with _Server(home, port) as srv:
+            r = srv.web.get(
+                f"{srv.base_url}/web/tools",
+                headers={"X-Agent-Name": "planner"},
+                timeout=5,
+            )
+            assert r.status_code == 200
+            grouped = r.json()
+            assert "_builtin" in grouped, f"planner 应有 _builtin 分组，实际 {grouped}"
+            tools = grouped["_builtin"]["tools"]
+            assert [t["name"] for t in tools] == ["call_agent"]
+            assert "weather" in tools[0]["description"]
+            assert "booking" not in tools[0]["description"]
+
+            # groot 未写 agents：可委派给全部其他 Agent，同样有 _builtin 分组
+            r = srv.web.get(f"{srv.base_url}/web/tools", timeout=5)
+            assert r.status_code == 200
+            assert "_builtin" in r.json()
+
+    def test_tools_agent_without_delegates_has_no_call_agent(self):
+        """TC-MA-041: Agent 写了 `agents: []` 且 mcp/ 为空时，/web/tools 返回的分组里
+        不含 call_agent（不是 500）。"""
+        home = _bootstrap_home()
+        _write_agent(home, "other-agent", "另一个 Agent")
+        _write_agent(home, "minimal-agent", "最小化 Agent，无 mcp，不委派", agents=[])
         port = _free_port()
         _write_minimal_config(home, port)
 
@@ -472,26 +622,26 @@ class TestSubAgentRouting:
             )
             assert r.status_code == 200
             grouped = r.json()
-            # 形态：{group: {tools: [...]}}；子 Agent 无 MCP → 空 map；
-            # 不应包含 call_agent（Solo 模式不挂载）
+            # 形态：{group: {tools: [...]}}；无 MCP 且不委派 → 不含 _builtin 与 call_agent
             assert isinstance(grouped, dict)
+            assert "_builtin" not in grouped
             for _, g in grouped.items():
                 names = [t.get("name", "") for t in g.get("tools", [])]
                 assert "call_agent" not in names, (
-                    f"Solo 模式 /tools 不应含 call_agent，实际 {grouped}"
+                    f"不委派的 Agent 的 /tools 不应含 call_agent，实际 {grouped}"
                 )
 
 
 # ---------------------------------------------------------------------------
-# 12.2.6 /chat/status 含 sub_agents（1 用例 - 不需 LLM）
+# 12.2.6 /chat/status 响应结构（1 用例 - 不需 LLM）
 # ---------------------------------------------------------------------------
 
 
 class TestStatusSubAgents:
-    """/chat/status 响应字段验证。LLM 真实跑动并发场景在 real_llm 文件。"""
+    """/chat/status 响应字段验证。真实 LLM 下的 progress.sub_agents 在 real_llm 文件。"""
 
     def test_status_idle_session_has_chat_null(self):
-        """TC-MA-050: 不存在的 session → status=idle, chat=null（plan Task 19）。"""
+        """TC-MA-050: 不存在的 session → status=idle, chat=null。"""
         home = _bootstrap_home()
         port = _free_port()
         _write_minimal_config(home, port)
@@ -514,10 +664,11 @@ class TestStatusSubAgents:
 
 
 class TestInit:
-    """groot init 子命令行为，对应 TEST_CASES 2.21.7。直接跑 CLI，不启 server。"""
+    """groot init 子命令行为，对应 TEST_CASES 2.21.6。直接跑 CLI，不启 server。"""
 
-    def test_init_creates_subagents_dir(self):
-        """TC-MA-060: 全新目录 init 后包含 subagents/。"""
+    def test_init_creates_unified_layout(self):
+        """TC-MA-060: 全新目录 init 后包含 agents/groot/（agent.md、mcp/、skills/）、logs/、
+        bootstrap.yaml，不生成 GROOT.md 与根目录的 skills/、mcp/、subagents/。"""
         home = tempfile.mkdtemp(prefix="groot_init_")
         try:
             r = subprocess.run(
@@ -527,35 +678,42 @@ class TestInit:
                 timeout=10,
             )
             assert r.returncode == 0, f"init 失败: {r.stderr.decode()}"
-            assert os.path.isdir(os.path.join(home, "subagents"))
+            groot_dir = os.path.join(home, "agents", "groot")
+            assert os.path.isfile(os.path.join(groot_dir, "agent.md"))
+            assert os.path.isdir(os.path.join(groot_dir, "mcp"))
+            assert os.path.isdir(os.path.join(groot_dir, "skills"))
+            assert os.path.isdir(os.path.join(home, "logs"))
+            assert os.path.isfile(os.path.join(home, "bootstrap.yaml"))
+            for legacy in ("GROOT.md", "skills", "mcp", "subagents"):
+                assert not os.path.exists(os.path.join(home, legacy)), f"不应生成 {legacy}"
         finally:
             shutil.rmtree(home, ignore_errors=True)
 
-    def test_init_writes_grootmd_with_scheduling_hint(self):
-        """TC-MA-061: 全新目录 init 后 GROOT.md 含子 Agent 调度引导关键词。"""
+    def test_init_writes_empty_groot_agent_md(self):
+        """TC-MA-061: 全新目录 init 后 agents/groot/agent.md 为空文件；
+        「下一步」提示指向 agents/groot/agent.md。"""
         home = tempfile.mkdtemp(prefix="groot_init_")
         try:
-            subprocess.run(
+            r = subprocess.run(
                 [GROOT_BIN, "init"],
                 env={**os.environ, "GROOT_HOME": home, "HOME": home},
                 capture_output=True,
                 timeout=10,
             )
-            md_path = os.path.join(home, "GROOT.md")
+            md_path = os.path.join(home, "agents", "groot", "agent.md")
             assert os.path.exists(md_path)
-            content = open(md_path).read()
-            for keyword in ("子 Agent 调度", "call_agent", "按需调用", "逐个调用", "明确传参", "附件引用"):
-                assert keyword in content, f"缺关键词 {keyword!r}"
+            assert open(md_path).read() == ""
+            assert "agents/groot/agent.md" in r.stdout.decode()
         finally:
             shutil.rmtree(home, ignore_errors=True)
 
-    def test_init_preserves_existing_grootmd(self):
-        """TC-MA-062: 已有 GROOT.md → init 跳过不覆盖。"""
+    def test_init_preserves_existing_groot_agent_md(self):
+        """TC-MA-062: 已有 agents/groot/agent.md → init 跳过不覆盖。"""
         home = tempfile.mkdtemp(prefix="groot_init_")
         try:
-            os.makedirs(home, exist_ok=True)
-            custom = "# 我自己的 GROOT.md\n请别覆盖我。\n"
-            md_path = os.path.join(home, "GROOT.md")
+            os.makedirs(os.path.join(home, "agents", "groot"), exist_ok=True)
+            custom = "# 我自己的系统提示词\n请别覆盖我。\n"
+            md_path = os.path.join(home, "agents", "groot", "agent.md")
             with open(md_path, "w") as f:
                 f.write(custom)
 

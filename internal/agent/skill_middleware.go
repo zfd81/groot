@@ -10,7 +10,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-// BuildSkillMiddleware 构建主 Agent 与子 Agent 共用的 skill 中间件。
+// BuildSkillMiddleware 构建所有 Agent 共用的 skill 中间件。
 // 工具描述只列真实 Skill；参数带枚举；未知名称返回可纠正的工具结果而不是 error。
 // 即使当前没有 Skill 也返回中间件：Skill 目录是动态扫描的，后续新增的 Skill
 // 在下一次模型调用时即可见。

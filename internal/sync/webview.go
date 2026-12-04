@@ -3,23 +3,29 @@ package sync
 import (
 	"sort"
 	"strings"
+
+	"github.com/zfd81/groot/internal/agentdir"
 )
 
-// needsRestartPaths 列出拉取后需要重启服务才生效的路径前缀。
-// 参考 spec §1.10.1。
-var needsRestartPaths = []string{
-	"mcp/",
-	"subagents/",
-}
-
-// needsRestart 判断单个路径是否属于需重启的资源。
-func needsRestart(p string) bool {
-	for _, prefix := range needsRestartPaths {
-		if p == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(p, prefix) {
-			return true
-		}
+// needsRestart 判断一条差异记录在拉取后是否需要重启服务才生效。
+// p 以 "/" 分段,status 为 "A" / "M" / "D"。
+//
+//   - agents/<name>/mcp 及其下任何路径:需要重启
+//   - agents/<name>/agent.md:任何状态都需要重启(定义在启动时加载)
+//   - agents/<name>(整个目录作为一条记录):需要重启
+//   - 其余(含 agents/<name>/skills/...):不需要
+func needsRestart(p, status string) bool {
+	parts := strings.Split(p, "/")
+	if len(parts) < 2 || parts[0] != agentdir.AgentsDir {
+		return false
 	}
-	return false
+	if len(parts) == 2 {
+		return true
+	}
+	if parts[2] == agentdir.MCPDir {
+		return true
+	}
+	return len(parts) == 3 && parts[2] == agentdir.DefinitionFile
 }
 
 // WebDiffEntry 是一条差异记录,面向 Web 面板展示。
@@ -54,7 +60,7 @@ func BuildWebDiff(d DiffResult) WebDiffView {
 	}
 	add := func(paths []string, status string) {
 		for _, p := range paths {
-			restart := needsRestart(p)
+			restart := needsRestart(p, status)
 			e := WebDiffEntry{
 				Path:         p,
 				Status:       status,

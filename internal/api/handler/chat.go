@@ -17,7 +17,6 @@ import (
 	"github.com/zfd81/groot/internal/attachment"
 	"github.com/zfd81/groot/internal/llm"
 	"github.com/zfd81/groot/internal/logger"
-	"github.com/zfd81/groot/internal/mcp"
 	"github.com/zfd81/groot/internal/memory"
 	"github.com/zfd81/groot/internal/repo"
 	"github.com/zfd81/groot/internal/setting"
@@ -31,14 +30,13 @@ type taskExecutor interface {
 
 // ChatHandler 对话处理器
 type ChatHandler struct {
-	memory           *memory.Manager
-	runtimeState     *agent.RuntimeState
-	agentExecutor    taskExecutor
-	mcpManager       *mcp.Manager
-	subAgentRegistry *agent.SubAgentRegistry
-	models           *llm.ModelService
-	settings         *setting.Settings
-	log              *logger.Logger
+	memory        *memory.Manager
+	runtimeState  *agent.RuntimeState
+	agentExecutor taskExecutor
+	registry      *agent.AgentRegistry
+	models        *llm.ModelService
+	settings      *setting.Settings
+	log           *logger.Logger
 }
 
 // NewChatHandler 创建对话处理器
@@ -46,26 +44,24 @@ func NewChatHandler(
 	mem *memory.Manager,
 	runtime *agent.RuntimeState,
 	executor *agent.Executor,
-	mcpMgr *mcp.Manager,
-	subAgentReg *agent.SubAgentRegistry,
+	registry *agent.AgentRegistry,
 	models *llm.ModelService,
 	settings *setting.Settings,
 	log *logger.Logger,
 ) *ChatHandler {
 	return &ChatHandler{
-		memory:           mem,
-		runtimeState:     runtime,
-		agentExecutor:    executor,
-		mcpManager:       mcpMgr,
-		subAgentRegistry: subAgentReg,
-		models:           models,
-		settings:         settings,
-		log:              log,
+		memory:        mem,
+		runtimeState:  runtime,
+		agentExecutor: executor,
+		registry:      registry,
+		models:        models,
+		settings:      settings,
+		log:           log,
 	}
 }
 
-// Handle 处理 POST /chat/completions 请求。步骤顺序固定：请求校验先于模型解析，
-// 模型解析先于 Agent 校验，身份与归属检查先于会话状态读写。
+// Handle 处理 POST /chat/completions 请求。步骤顺序固定：请求校验先于执行者校验，
+// 执行者校验先于模型解析，身份与归属检查先于会话状态读写。
 func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 	// 1. 解析请求体：JSON 结构、消息角色、内容片段等静态校验都在 parseChatRequest 内完成
 	body, err := rc.Body()
@@ -79,41 +75,34 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 		return
 	}
 
-	// 2. 解析模型：显式模型名优先，缺省取默认对话模型。
-	// 只有「请求要用的模型不可用」（不存在、已禁用、未配置默认模型）才是调用方的 400；
+	// 2. 执行者校验：agent_name 省略时由 groot 执行，其他值必须命中注册表。
+	entry, def, ok := lookupAgent(h.registry, p.AgentName)
+	if !ok {
+		if h.registry == nil {
+			// 配置缺失：main 总会注入注册表，走到这里说明服务端配置异常。
+			// 对调用方仍是 400 unknown_agent，运维通过日志区分故障源。
+			h.log.Error("agent_name 校验失败：Agent 注册表未初始化", zap.String("agent_name", p.AgentName))
+		}
+		writeUnknownAgent(rc, p.AgentName, "agent_name")
+		return
+	}
+
+	// 3. 解析模型：请求显式指定的模型 > 执行者 agent.md 的 model > 系统默认模型。
+	// 请求给出模型名时，这一步就是对它的可用性校验。解析结果只用于上下文 token 预算、
+	// 流式响应的初始 model 与非流式响应的回落值；执行实际使用的模型由装配按同一优先级现场解析。
+	// 只有「要用的模型不可用」（不存在、已禁用、未配置默认模型）才是调用方的 400；
 	// 其它错误（如配置库故障）是服务端故障，返回 500 且不回传原始错误串。
-	mdl, err := h.models.Resolve(ctx, p.Model, repo.DefaultChat)
+	modelName := agent.TopLevelModelName(p.Model, def.Model)
+	mdl, err := h.models.Resolve(ctx, modelName, repo.DefaultChat)
 	if err != nil {
 		if errors.Is(err, llm.ErrModelNotFound) ||
 			errors.Is(err, llm.ErrModelDisabled) || errors.Is(err, llm.ErrNoDefaultModel) {
 			errbody.Write(rc, 400, err.Error(), errbody.TypeInvalidRequest, "model", errbody.CodeModelNotFound)
 			return
 		}
-		h.log.Error("解析对话模型失败", zap.String("model", p.Model), zap.Error(err))
+		h.log.Error("解析对话模型失败", zap.String("model", modelName), zap.Error(err))
 		errbody.Write(rc, 500, "解析模型配置失败", errbody.TypeAPI, "", errbody.CodeInternalError)
 		return
-	}
-
-	// 3. 子 Agent 校验：agent_name 等于主 Agent 名时归一为空（等价于不指定，走编排模式）；
-	// 非空时必须在注册表中存在。
-	agentName := p.AgentName
-	if agentName == agent.MainAgentName {
-		agentName = ""
-	}
-	if agentName != "" {
-		if h.subAgentRegistry == nil {
-			// 配置缺失：main 总会注入至少空 registry，走到这里说明服务端配置异常。
-			// 对调用方仍是 400 unknown_agent，运维通过日志区分故障源。
-			h.log.Error("agent_name 校验失败：SubAgentRegistry 未初始化", zap.String("agent_name", agentName))
-			errbody.Write(rc, 400, "Unknown agent: "+agentName,
-				errbody.TypeInvalidRequest, "agent_name", errbody.CodeUnknownAgent)
-			return
-		}
-		if _, ok := h.subAgentRegistry.Get(agentName); !ok {
-			errbody.Write(rc, 400, "Unknown agent: "+agentName,
-				errbody.TypeInvalidRequest, "agent_name", errbody.CodeUnknownAgent)
-			return
-		}
 	}
 
 	// 4. 归属解析：Web 调用者为管理员（owner 为 nil），API Key 调用者必须带租户与用户。
@@ -232,8 +221,8 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 		Round:              round,
 		HistoryMessages:    historyMessages,
 		CallerHistory:      p.CallerHistory,
-		ModelName:          mdl.Name,
-		AgentName:          agentName,
+		ModelName:          p.Model, // 请求显式指定的模型，未指定为空
+		AgentName:          entry.Name,
 		DisableTools:       p.DisableTools,
 	}
 
@@ -266,7 +255,7 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 					sessionLog.Error(fmt.Sprintf("Agent 执行异常(panic): %v", r))
 					task.Status = agent.StatusFailed
 					// panic 也必须以 error 事件到达客户端，再紧跟 [DONE]，否则表现为静默空回复
-					events.WriteError("", fmt.Sprintf("Agent 执行异常: %v", r))
+					events.WriteError(agent.EventSource{}, fmt.Sprintf("Agent 执行异常: %v", r))
 					events.WriteDone()
 				}
 			}()
@@ -289,7 +278,7 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 			if r := recover(); r != nil {
 				task.Status = agent.StatusFailed
 				// panic 同样要落到响应的 message.error，否则调用方只能看到空回复
-				agg.WriteError("", fmt.Sprintf("Agent 执行异常: %v", r))
+				agg.WriteError(agent.EventSource{}, fmt.Sprintf("Agent 执行异常: %v", r))
 			}
 		}()
 		h.agentExecutor.Execute(active.Context(), sessionID, task, agg)
@@ -314,11 +303,17 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 		}
 	}
 
+	// 响应的 model 是本次执行实际使用的模型；执行在装配出模型之前就已结束时取入口解析的模型名
+	respModel := task.ResolvedModel
+	if respModel == "" {
+		respModel = mdl.Name
+	}
+
 	resp := chatCompletion{
 		ID:        chatID,
 		Object:    "chat.completion",
 		Created:   task.StartTime.Unix(),
-		Model:     mdl.Name,
+		Model:     respModel,
 		SessionID: sessionID,
 		Choices: []completionChoice{{
 			Index: 0,

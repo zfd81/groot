@@ -8,7 +8,7 @@ const { t } = useI18n()
 const props = defineProps<{ step: ChatStep }>()
 const expanded = ref(false)
 
-// 从 call_agent / skill 工具的 JSON 入参里取出子 Agent 名或技能名，
+// 从 call_agent / skill 工具的 JSON 入参里取出被委派的 Agent 名或技能名，
 // 与 TUI 的 extractSubAgentName / extractSkillName 行为一致；流式增量
 // 未解析完成时 JSON.parse 会失败，此时退回原始参数片段作为反馈。
 function extractArgName(raw: string, key: string): string {
@@ -22,7 +22,7 @@ function extractArgName(raw: string, key: string): string {
   return ''
 }
 
-// 是否为子 Agent 调用步（call_agent 工具）。
+// 是否为委派步（call_agent 工具）。
 const isSubAgent = computed(
   () => props.step.kind === 'tool' && props.step.tool.name === 'call_agent'
 )
@@ -31,7 +31,7 @@ const isSkill = computed(
   () => props.step.kind === 'tool' && props.step.tool.name === 'skill'
 )
 
-// 行首标签：思考步固定为「思考」；子 Agent / 技能步给出更友好的标签；
+// 行首标签：思考步固定为「思考」；委派 / 技能步给出更友好的标签；
 // 其余工具步取工具名。
 const label = computed(() => {
   if (props.step.kind === 'reasoning') return t('transcript.thinking')
@@ -40,7 +40,7 @@ const label = computed(() => {
   return props.step.tool.name || t('transcript.tool')
 })
 
-// 子 Agent / 技能步在标签后追加解析出的名称，便于在流式过程中第一时间识别。
+// 委派 / 技能步在标签后追加解析出的名称，便于在流式过程中第一时间识别。
 const subject = computed(() => {
   if (props.step.kind !== 'tool') return ''
   if (isSubAgent.value) return extractArgName(props.step.tool.arguments, 'agent_name')
@@ -67,8 +67,8 @@ const state = computed<'thinking' | 'running' | 'done' | 'error'>(() => {
   return 'running'
 })
 
-// 行首图标类别：思考 / 子 Agent / 技能 / 普通工具。
-// 思考与子 Agent 用 emoji（💭 / 🤖）；技能与工具用实心 SVG（BoltIcon / WrenchIcon），
+// 行首图标类别：思考 / 委派 / 技能 / 普通工具。
+// 思考与委派用 emoji（💭 / 🤖）；技能与工具用实心 SVG（BoltIcon / WrenchIcon），
 // 与工作空间头部的新建技能 / MCP 按钮共用同一套图标——⚡ / 🔧 emoji 在系统字体下
 // 笔画偏细，和 🤖 放在一起显得单薄。
 const iconKind = computed<'thinking' | 'agent' | 'skill' | 'tool'>(() => {
@@ -149,7 +149,7 @@ function toggle() {
       <span class="label">{{ label }}</span>
       <span v-if="state === 'running'" class="dot-loading">·</span>
       <span v-else class="sep">·</span>
-      <!-- 子 Agent / 技能步优先展示解析出的名称，其余展示单行摘要 -->
+      <!-- 委派 / 技能步优先展示解析出的名称，其余展示单行摘要 -->
       <span v-if="subject" class="subject">{{ subject }}</span>
       <span v-else class="summary" :class="{ error: state === 'error' }">{{ summary }}</span>
       <!-- 该步结束后显示耗时 -->
@@ -244,7 +244,7 @@ function toggle() {
   color: #d03050;
   opacity: 1;
 }
-/* 子 Agent / 技能名：略强调，占据主区域 */
+/* 委派 / 技能名：略强调，占据主区域 */
 .subject {
   flex: 1;
   min-width: 0;

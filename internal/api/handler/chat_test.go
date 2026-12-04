@@ -90,6 +90,8 @@ type fakeChatExecutor struct {
 	usage     *agent.TokenUsage
 	errMsg    string
 	status    agent.TaskStatus
+	// resolvedModel 非空时写回 task.ResolvedModel，模拟执行器回写实际使用的模型
+	resolvedModel string
 }
 
 func (f *fakeChatExecutor) Execute(_ context.Context, sessionID string, task *agent.Task, events agent.EventWriter) {
@@ -98,19 +100,24 @@ func (f *fakeChatExecutor) Execute(_ context.Context, sessionID string, task *ag
 	f.sessionID = sessionID
 	f.task = task
 	messages, finish, usage, errMsg, status := f.messages, f.finish, f.usage, f.errMsg, f.status
+	resolvedModel := f.resolvedModel
 	f.mu.Unlock()
 
+	if resolvedModel != "" {
+		task.ResolvedModel = resolvedModel
+	}
+
 	for _, s := range messages {
-		_ = events.WriteMessage("", s)
+		_ = events.WriteMessage(agent.EventSource{}, s)
 	}
 	if finish != "" {
-		_ = events.WriteFinish("", finish)
+		_ = events.WriteFinish(agent.EventSource{}, finish)
 	}
 	if usage != nil {
 		_ = events.WriteUsage(*usage)
 	}
 	if errMsg != "" {
-		_ = events.WriteError("", errMsg)
+		_ = events.WriteError(agent.EventSource{}, errMsg)
 	}
 	if status != "" {
 		task.Status = status
@@ -134,7 +141,7 @@ type testChatEnv struct {
 
 // newChatEnv 构造完整 ChatHandler 环境。closeMemDB 为 true 时关闭 memory 底层库，
 // 使 CreateSession 必然失败，用于覆盖注册成功后的失败清理分支。
-func newChatEnv(t *testing.T, reg *agent.SubAgentRegistry, closeMemDB bool) *testChatEnv {
+func newChatEnv(t *testing.T, reg *agent.AgentRegistry, closeMemDB bool) *testChatEnv {
 	t.Helper()
 
 	memDB, memDialect, err := db.Open(nil, t.TempDir())
@@ -159,13 +166,13 @@ func newChatEnv(t *testing.T, reg *agent.SubAgentRegistry, closeMemDB bool) *tes
 	rt := agent.NewRuntimeState()
 	exec := &fakeChatExecutor{status: agent.StatusCompleted}
 	h := &ChatHandler{
-		memory:           mem,
-		runtimeState:     rt,
-		agentExecutor:    exec,
-		subAgentRegistry: reg,
-		models:           newModelServiceForTest(t),
-		settings:         setting.New(runtimeBoot(), settingdb.New(setDB, setDialect)),
-		log:              logger.NewNop(),
+		memory:        mem,
+		runtimeState:  rt,
+		agentExecutor: exec,
+		registry:      reg,
+		models:        newModelServiceForTest(t),
+		settings:      setting.New(runtimeBoot(), settingdb.New(setDB, setDialect)),
+		log:           logger.NewNop(),
 	}
 	return &testChatEnv{h: h, mem: mem, rt: rt, exec: exec}
 }
@@ -203,7 +210,7 @@ func drainSSE(t *testing.T, rc *app.RequestContext) string {
 // chat.completion 结构：object、id、choices[0].message.content、usage 齐备，
 // 且响应体不是 chunk 形式的 SSE。
 func TestChatHandler_NonStreamCompletionShape(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.exec.messages = []string{"你好呀"}
 	env.exec.finish = "stop"
 	env.exec.usage = &agent.TokenUsage{Prompt: 11, Completion: 7, Total: 18}
@@ -280,7 +287,7 @@ func TestChatHandler_NonStreamCompletionShape(t *testing.T) {
 		t.Errorf("usage = %+v, 期望 11/7/18", resp.Usage)
 	}
 
-	// 执行器的入参也要正确：task 应携带模型名、轮次与会话标识
+	// 执行器的入参也要正确：task 应携带轮次与会话标识；请求未指定模型时模型名为空
 	calls, sid, task := env.exec.snapshot()
 	if calls != 1 {
 		t.Fatalf("执行器调用次数 = %d, 期望 1", calls)
@@ -288,7 +295,7 @@ func TestChatHandler_NonStreamCompletionShape(t *testing.T) {
 	if sid != resp.Session {
 		t.Errorf("执行器 sessionID = %q, 响应 session_id = %q", sid, resp.Session)
 	}
-	if task == nil || task.ModelName != "test-model" || task.Round != 1 {
+	if task == nil || task.ModelName != "" || task.Round != 1 {
 		t.Errorf("task 组装不符合预期: %+v", task)
 	}
 }
@@ -296,7 +303,7 @@ func TestChatHandler_NonStreamCompletionShape(t *testing.T) {
 // TestChatHandler_StreamChunksHaveSessionID 验证流式响应的每个 chunk 都带 session_id，
 // 且以 [DONE] 结尾；同时确认不再通过响应头下发会话标识。
 func TestChatHandler_StreamChunksHaveSessionID(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.exec.messages = []string{"流式", "回复"}
 	env.exec.finish = "stop"
 
@@ -343,7 +350,7 @@ func TestChatHandler_StreamChunksHaveSessionID(t *testing.T) {
 // TestChatHandler_StreamErrorAfterHeader 验证执行中报错时，响应状态仍为 200，
 // 但流内出现 OpenAI 信封的 error 事件与 [DONE]，客户端据此识别失败。
 func TestChatHandler_StreamErrorAfterHeader(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.exec.errMsg = "模型调用失败"
 	env.exec.status = agent.StatusFailed
 
@@ -368,7 +375,7 @@ func TestChatHandler_StreamErrorAfterHeader(t *testing.T) {
 // TestChatHandler_SessionNotOwnedCreatesNew 验证 session_id 指向他人会话时静默新建，
 // 返回的 session_id 与传入值不同，且不会污染他人会话。
 func TestChatHandler_SessionNotOwnedCreatesNew(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.exec.messages = []string{"ok"}
 
 	const foreignSID = "sess_foreign_001"
@@ -400,7 +407,7 @@ func TestChatHandler_SessionNotOwnedCreatesNew(t *testing.T) {
 
 // TestChatHandler_ImageOnlyMessage 验证末条 user 只有图片、文本为空时仍能建会话并执行。
 func TestChatHandler_ImageOnlyMessage(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.exec.messages = []string{"这是一只猫"}
 
 	body := `{"messages":[{"role":"user","content":[` +
@@ -455,7 +462,7 @@ func TestChatHandler_ImageOnlyMessage(t *testing.T) {
 // TestChatHandler_IncludeUsageOff 验证未开启 stream_options.include_usage 时，
 // 即使执行器产出了 token 用量，流里也不出现 usage chunk。
 func TestChatHandler_IncludeUsageOff(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.exec.messages = []string{"hi"}
 	env.exec.finish = "stop"
 	env.exec.usage = &agent.TokenUsage{Prompt: 3, Completion: 2, Total: 5}
@@ -474,7 +481,7 @@ func TestChatHandler_IncludeUsageOff(t *testing.T) {
 // TestChatHandler_NonStreamCancelledFinishesWithError 验证非流式执行被取消时，
 // 响应仍为 200，但 finish_reason 为 error（取消不产生 error 事件，只能靠结束原因表达）。
 func TestChatHandler_NonStreamCancelledFinishesWithError(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.exec.status = agent.StatusCancelled
 
 	rc := newChatPostContext(simpleChatBody(""))
@@ -507,7 +514,7 @@ func TestChatHandler_NonStreamCancelledFinishesWithError(t *testing.T) {
 // TestChatHandler_BusySession 验证会话已有对话在跑时返回 409 chat_limit_exceeded，
 // 且响应体不含 session_id。
 func TestChatHandler_BusySession(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 
 	const sid = "sess_busy_001"
 	if err := env.mem.CreateSession(sid, "", "", "忙碌会话"); err != nil {
@@ -538,25 +545,7 @@ func TestChatHandler_BusySession(t *testing.T) {
 	}
 }
 
-// TestChatHandler_UnknownAgent 验证 agent_name 指向未注册子 Agent 时 400 unknown_agent。
-func TestChatHandler_UnknownAgent(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
-
-	rc := newChatPostContext(simpleChatBody(`"agent_name":"nope"`))
-	setIdentity(rc, "web", "", "")
-
-	env.h.Handle(context.Background(), rc)
-
-	if got := rc.Response.StatusCode(); got != 400 {
-		t.Fatalf("期望 400，实际 %d body=%s", got, rc.Response.Body())
-	}
-	body := string(rc.Response.Body())
-	if !strings.Contains(body, "unknown_agent") || !strings.Contains(body, "Unknown agent") {
-		t.Fatalf("期望 unknown_agent 信封，实际 %s", body)
-	}
-}
-
-// TestChatHandler_NilRegistryReturns400 验证 subAgentRegistry == nil 时同样 400 unknown_agent。
+// TestChatHandler_NilRegistryReturns400 验证注册表为 nil 时同样 400 unknown_agent。
 func TestChatHandler_NilRegistryReturns400(t *testing.T) {
 	env := newChatEnv(t, nil, false)
 
@@ -570,33 +559,10 @@ func TestChatHandler_NilRegistryReturns400(t *testing.T) {
 	}
 }
 
-// TestChatHandler_MainAgentNameTreatedAsEmpty 验证 agent_name=groot 与不传等价：
-// 校验通过并正常执行，不被判为 unknown_agent。
-func TestChatHandler_MainAgentNameTreatedAsEmpty(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
-	env.exec.messages = []string{"ok"}
-
-	rc := newChatPostContext(simpleChatBody(`"agent_name":"` + agent.MainAgentName + `"`))
-	setIdentity(rc, "web", "", "")
-
-	env.h.Handle(context.Background(), rc)
-
-	if got := rc.Response.StatusCode(); got != 200 {
-		t.Fatalf("期望 200，实际 %d body=%s", got, rc.Response.Body())
-	}
-	if strings.Contains(string(rc.Response.Body()), "unknown_agent") {
-		t.Fatalf("agent_name=groot 不应触发 unknown_agent: %s", rc.Response.Body())
-	}
-	_, _, task := env.exec.snapshot()
-	if task == nil || task.AgentName != "" {
-		t.Fatalf("agent_name=groot 应归一为空串，实际 %+v", task)
-	}
-}
-
 // TestChatHandler_MissingUserIDReturns400 验证 API Key 调用者有租户但请求体与请求头都缺 user 时
 // 返回 OpenAI 错误信封：400 invalid_request_error，param 为 user。
 func TestChatHandler_MissingUserIDReturns400(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 
 	rc := newChatPostContext(simpleChatBody(""))
 	rc.Set("caller", "svc")
@@ -619,7 +585,7 @@ func TestChatHandler_MissingUserIDReturns400(t *testing.T) {
 // TestChatHandler_MissingUserWithoutHeaderReturns400 验证 API Key 调用方请求体与请求头都没有 user 时，
 // 错误文案明确指向缺失的 user 字段。
 func TestChatHandler_MissingUserWithoutHeaderReturns400(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 
 	rc := newChatPostContext(simpleChatBody(""))
 	setIdentity(rc, "svc", "crm", "")
@@ -638,7 +604,7 @@ func TestChatHandler_MissingUserWithoutHeaderReturns400(t *testing.T) {
 // TestChatHandler_EmptyTenantReturns403 验证 API Key 未绑定租户时返回 OpenAI 权限错误信封：
 // 403 permission_error，code 为 tenant_not_bound。
 func TestChatHandler_EmptyTenantReturns403(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 
 	rc := newChatPostContext(simpleChatBody(""))
 	rc.Set("caller", "svc")
@@ -662,7 +628,7 @@ func TestChatHandler_EmptyTenantReturns403(t *testing.T) {
 // TestChatHandler_APIKeyBodyUserSetsSessionOwner 验证 API Key 调用方不带 user 请求头、
 // 只在请求体里传 user 时仍可正常对话，且新建会话的归属 user 取自请求体。
 func TestChatHandler_APIKeyBodyUserSetsSessionOwner(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.exec.messages = []string{"ok"}
 
 	rc := newChatPostContext(simpleChatBody(`"user":"body_user"`))
@@ -692,7 +658,7 @@ func TestChatHandler_APIKeyBodyUserSetsSessionOwner(t *testing.T) {
 // TestChatHandler_InvalidBodyUserReturns400 验证请求体 user 非法（含空格）时 400，
 // 信封 param 为 user。
 func TestChatHandler_InvalidBodyUserReturns400(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 
 	rc := newChatPostContext(simpleChatBody(`"user":"bad user"`))
 	setIdentity(rc, "svc", "crm", "u1")
@@ -717,7 +683,7 @@ func TestChatHandler_InvalidBodyUserReturns400(t *testing.T) {
 // TestChatHandler_ModelResolveFailureReturns500 验证未指定 model 且模型解析因数据库故障失败时
 // 返回 500 internal_error，而不是把它误判为 400 model_not_found，且不向调用方泄露原始错误串。
 func TestChatHandler_ModelResolveFailureReturns500(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.h.models = newBrokenModelServiceForTest(t)
 
 	rc := newChatPostContext(simpleChatBody(""))
@@ -748,7 +714,7 @@ func TestChatHandler_ModelResolveFailureReturns500(t *testing.T) {
 // TestChatHandler_RegisterStateCleanedOnCreateSessionFailure 验证 Register 成功后
 // CreateSession 失败时返回 500 且活跃状态被清理，否则该 session_id 会一直表现为「正在运行」。
 func TestChatHandler_RegisterStateCleanedOnCreateSessionFailure(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), true)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), true)
 
 	rc := newChatPostContext(simpleChatBody(""))
 	setIdentity(rc, "web", "", "")
@@ -772,7 +738,7 @@ func TestChatHandler_RegisterStateCleanedOnCreateSessionFailure(t *testing.T) {
 // TestChatHandler_AttachmentCountExceeded 验证附件数量超限时返回 400，
 // 且对外 code 是映射后的 invalid_request，不再泄漏附件模块的私有码。
 func TestChatHandler_AttachmentCountExceeded(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 
 	// 默认上限为 10 个，这里给 11 个文本类 file 片段
 	parts := make([]string, 0, 11)
@@ -821,7 +787,7 @@ func waitUntil(timeout time.Duration, cond func() bool) bool {
 // TestChatHandler_NewSessionGetsTruncatedTitle 验证新建会话的标题取自末条 user 文本，
 // 按 rune 截断到 MaxTitleRunes（多字节字符不被截坏），且响应体回传的 session_id 与落库一致。
 func TestChatHandler_NewSessionGetsTruncatedTitle(t *testing.T) {
-	env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 	env.exec.messages = []string{"ok"}
 
 	head := strings.Repeat("标", 50) + strings.Repeat("题", 50) // 恰好 100 rune
@@ -879,7 +845,7 @@ func TestChatHandler_NoHistorySkipsOnlyServerHistory(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			env := newChatEnv(t, agent.NewRegistryForTest(1), false)
+			env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
 			env.exec.messages = []string{"本轮回答"}
 
 			const sid = "sess_seed_001"
@@ -947,4 +913,203 @@ func TestChatHandler_NoHistorySkipsOnlyServerHistory(t *testing.T) {
 			}
 		})
 	}
+}
+
+// addChatModel 在测试的模型库里再建一个启用的对话模型（非默认）。
+func addChatModel(t *testing.T, models *llm.ModelService, name string) {
+	t.Helper()
+	if err := models.Create(context.Background(), &repo.Model{
+		Name:    name,
+		BaseURL: "https://example.com/v1",
+		APIKey:  "sk-test",
+		Model:   "gpt-4o",
+		TopP:    1.0,
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("models.Create(%s) failed: %v", name, err)
+	}
+}
+
+// completionModel 取非流式响应的 model 字段。
+func completionModel(t *testing.T, rc *app.RequestContext) string {
+	t.Helper()
+	if got := rc.Response.StatusCode(); got != 200 {
+		t.Fatalf("期望 200，实际 %d body=%s", got, rc.Response.Body())
+	}
+	var resp struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
+		t.Fatalf("响应体不是合法 JSON: %v, body=%s", err, rc.Response.Body())
+	}
+	return resp.Model
+}
+
+// TestChat_UnknownAgentReturns400 验证 agent_name 未命中注册表时返回 400 unknown_agent，
+// 且该校验先于模型解析：同时带一个不存在的模型时仍报 unknown_agent。
+func TestChat_UnknownAgentReturns400(t *testing.T) {
+	for _, extra := range []string{`"agent_name":"nope"`, `"agent_name":"nope","model":"ghost"`} {
+		env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+
+		rc := newChatPostContext(simpleChatBody(extra))
+		setIdentity(rc, "web", "", "")
+		env.h.Handle(context.Background(), rc)
+
+		assertErrorEnvelope(t, rc, 400, "Unknown agent: nope",
+			errbody.TypeInvalidRequest, "agent_name", errbody.CodeUnknownAgent)
+		if calls, _, _ := env.exec.snapshot(); calls != 0 {
+			t.Errorf("未知 Agent 不应执行任务，实际调用 %d 次", calls)
+		}
+	}
+}
+
+// TestChat_AgentNameGrootEqualsOmitted 验证 agent_name=groot 与不传等价：
+// 都正常执行，交给执行器的执行者相同。
+func TestChat_AgentNameGrootEqualsOmitted(t *testing.T) {
+	var executors []string
+	for _, extra := range []string{"", `"agent_name":"` + agent.MainAgentName + `"`} {
+		env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+		env.exec.messages = []string{"ok"}
+
+		rc := newChatPostContext(simpleChatBody(extra))
+		setIdentity(rc, "web", "", "")
+		env.h.Handle(context.Background(), rc)
+
+		if got := rc.Response.StatusCode(); got != 200 {
+			t.Fatalf("%q: 期望 200，实际 %d body=%s", extra, got, rc.Response.Body())
+		}
+		calls, _, task := env.exec.snapshot()
+		if calls != 1 || task == nil {
+			t.Fatalf("%q: 执行器调用次数 = %d", extra, calls)
+		}
+		executors = append(executors, task.AgentName)
+	}
+	if executors[0] != executors[1] {
+		t.Errorf("省略与 groot 交给执行器的执行者不同: %q vs %q", executors[0], executors[1])
+	}
+}
+
+// TestChat_ModelOmittedPassesEmptyModelName 验证请求未指定模型时，交给执行器的
+// Task.ModelName 为空：请求入口不把空值替换成默认模型。
+func TestChat_ModelOmittedPassesEmptyModelName(t *testing.T) {
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+
+	rc := newChatPostContext(simpleChatBody(""))
+	setIdentity(rc, "web", "", "")
+	env.h.Handle(context.Background(), rc)
+
+	if got := rc.Response.StatusCode(); got != 200 {
+		t.Fatalf("期望 200，实际 %d body=%s", got, rc.Response.Body())
+	}
+	_, _, task := env.exec.snapshot()
+	if task == nil {
+		t.Fatal("执行器未被调用")
+	}
+	if task.ModelName != "" {
+		t.Errorf("Task.ModelName = %q, 期望为空", task.ModelName)
+	}
+}
+
+// TestChat_ModelSpecifiedIsValidatedAndPassed 验证请求指定的模型通过校验后原样交给执行器，
+// 且优先于 Agent 定义中的模型：定义的模型不可用也不影响本次请求。
+func TestChat_ModelSpecifiedIsValidatedAndPassed(t *testing.T) {
+	reg := newTestRegistryFromFiles(t, 1, map[string]string{
+		"coder": "---\ndescription: 写代码\nmodel: ghost\n---\n",
+	})
+	env := newChatEnv(t, reg, false)
+	addChatModel(t, env.h.models, "second-model")
+
+	rc := newChatPostContext(simpleChatBody(`"model":"second-model","agent_name":"coder"`))
+	setIdentity(rc, "web", "", "")
+	env.h.Handle(context.Background(), rc)
+
+	if got := completionModel(t, rc); got != "second-model" {
+		t.Errorf("响应 model = %q, 期望 second-model", got)
+	}
+	_, _, task := env.exec.snapshot()
+	if task == nil || task.ModelName != "second-model" {
+		t.Errorf("Task.ModelName 应为请求指定的模型，实际 %+v", task)
+	}
+}
+
+// TestChat_ModelSpecifiedUnknownReturns400 验证请求指定的模型不存在时返回 400 model_not_found。
+func TestChat_ModelSpecifiedUnknownReturns400(t *testing.T) {
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+
+	rc := newChatPostContext(simpleChatBody(`"model":"ghost"`))
+	setIdentity(rc, "web", "", "")
+	env.h.Handle(context.Background(), rc)
+
+	assertErrorEnvelope(t, rc, 400, llm.ErrModelNotFound.Error()+": ghost",
+		errbody.TypeInvalidRequest, "model", errbody.CodeModelNotFound)
+	if calls, _, _ := env.exec.snapshot(); calls != 0 {
+		t.Errorf("模型不存在不应执行任务，实际调用 %d 次", calls)
+	}
+}
+
+// TestChat_DefinitionModelUnavailableReturns400 验证请求未指定模型、而执行者 agent.md
+// 中的模型不可用时返回 400 model_not_found，消息为模型服务的原始错误。
+func TestChat_DefinitionModelUnavailableReturns400(t *testing.T) {
+	reg := newTestRegistryFromFiles(t, 1, map[string]string{
+		"coder": "---\ndescription: 写代码\nmodel: ghost\n---\n",
+	})
+	env := newChatEnv(t, reg, false)
+
+	rc := newChatPostContext(simpleChatBody(`"agent_name":"coder"`))
+	setIdentity(rc, "web", "", "")
+	env.h.Handle(context.Background(), rc)
+
+	assertErrorEnvelope(t, rc, 400, llm.ErrModelNotFound.Error()+": ghost",
+		errbody.TypeInvalidRequest, "model", errbody.CodeModelNotFound)
+	if calls, _, _ := env.exec.snapshot(); calls != 0 {
+		t.Errorf("模型不可用不应执行任务，实际调用 %d 次", calls)
+	}
+}
+
+// TestChat_NonStreamModelIsResolvedModel 验证非流式响应的 model 取执行器回写的
+// Task.ResolvedModel；执行器没有回写时取按「请求 > 定义 > 默认」解析出的模型名。
+func TestChat_NonStreamModelIsResolvedModel(t *testing.T) {
+	t.Run("执行器回写", func(t *testing.T) {
+		env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+		env.exec.resolvedModel = "actual-model"
+
+		rc := newChatPostContext(simpleChatBody(""))
+		setIdentity(rc, "web", "", "")
+		env.h.Handle(context.Background(), rc)
+
+		if got := completionModel(t, rc); got != "actual-model" {
+			t.Errorf("响应 model = %q, 期望 actual-model", got)
+		}
+	})
+
+	t.Run("未回写时取定义的模型", func(t *testing.T) {
+		reg := newTestRegistryFromFiles(t, 1, map[string]string{
+			"coder": "---\ndescription: 写代码\nmodel: second-model\n---\n",
+		})
+		env := newChatEnv(t, reg, false)
+		addChatModel(t, env.h.models, "second-model")
+
+		rc := newChatPostContext(simpleChatBody(`"agent_name":"coder"`))
+		setIdentity(rc, "web", "", "")
+		env.h.Handle(context.Background(), rc)
+
+		if got := completionModel(t, rc); got != "second-model" {
+			t.Errorf("响应 model = %q, 期望 second-model", got)
+		}
+		if _, _, task := env.exec.snapshot(); task == nil || task.ModelName != "" {
+			t.Errorf("定义中的模型不应写进 Task.ModelName，实际 %+v", task)
+		}
+	})
+
+	t.Run("未回写时取默认模型", func(t *testing.T) {
+		env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+
+		rc := newChatPostContext(simpleChatBody(""))
+		setIdentity(rc, "web", "", "")
+		env.h.Handle(context.Background(), rc)
+
+		if got := completionModel(t, rc); got != "test-model" {
+			t.Errorf("响应 model = %q, 期望 test-model", got)
+		}
+	})
 }

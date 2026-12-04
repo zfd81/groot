@@ -380,9 +380,10 @@ def server():
     # 创建测试目录（无论服务器是否已运行）
     # 模型/记忆/调度等数据均已入库（{GROOT_HOME}/groot.db），无需创建 memory、schedules 目录
     os.makedirs(TEST_HOME, exist_ok=True)
-    # 固定目录：skills, mcp（{home}/api 目录已无代码引用，不再创建）
-    os.makedirs(f"{TEST_HOME}/skills", exist_ok=True)
-    os.makedirs(f"{TEST_HOME}/mcp", exist_ok=True)
+    # 固定目录：默认 Agent 的资源目录 agents/groot/skills、agents/groot/mcp
+    # （agents/groot/agent.md 缺失时由服务启动自动补建为空文件）
+    os.makedirs(f"{TEST_HOME}/agents/groot/skills", exist_ok=True)
+    os.makedirs(f"{TEST_HOME}/agents/groot/mcp", exist_ok=True)
     os.makedirs(f"{TEST_HOME}/logs", exist_ok=True)
 
     # 写入测试配置（无论服务器是否已运行，确保配置正确）
@@ -390,7 +391,7 @@ def server():
     config = {
         "agent": {"name": "groot", "version": "1.0.0"},
         "server": {"host": "0.0.0.0", "port": int(TEST_PORT)},
-        # skills/mcp/api directory 已移除配置，使用固定位置
+        # skills/mcp 目录没有配置项，固定位于 agents/<name>/ 下
         # 认证始终开启：只需配置 JWT 签名密钥
         "security": {
             "auth": {
@@ -537,7 +538,7 @@ def cleanup_memory():
 @pytest.fixture
 def mock_skill():
     """创建测试 Skill"""
-    skill_dir = f"{TEST_HOME}/skills/test_skill"
+    skill_dir = f"{TEST_HOME}/agents/groot/skills/test_skill"
     os.makedirs(skill_dir, exist_ok=True)
 
     skill_content = """---
@@ -565,7 +566,7 @@ description: "测试用的Skill"
 @pytest.fixture
 def mock_mcp_config():
     """创建测试 MCP 配置"""
-    mcp_file = f"{TEST_HOME}/mcp/test_mcp.json"
+    mcp_file = f"{TEST_HOME}/agents/groot/mcp/test_mcp.json"
 
     mcp_config = {
         "name": "test_mcp",

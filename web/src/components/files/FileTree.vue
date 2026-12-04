@@ -6,6 +6,7 @@ import { Lock, MoreFilled } from '@element-plus/icons-vue'
 import { ApiError } from '../../api/client'
 import { filesApi } from '../../api/files'
 import { iconForName } from './fileIcon'
+import { isAgentDefinitionPath, isAgentDirPath, lowerSegs } from './agentPath'
 import { useFilesStore } from '../../stores/files'
 
 const { t } = useI18n()
@@ -76,21 +77,34 @@ function onCollapse(data: TreeItem) {
   dropExpandedUnder(data.path)
 }
 
-// 结构性目录是运行时按固定名称查找的目录，不允许改名或删除（与后端
-// webfiles.isStructuralDir 一致）：home 下的一级目录，以及 subagent 内的
-// mcp 与 skills 目录（subagents/{name}/mcp、subagents/{name}/skills）。
-function isStructuralDir(data: TreeItem): boolean {
-  if (data.leaf) return false
-  const segs = data.path.split('/')
-  if (segs.length === 1) return true
-  return segs.length === 3 && segs[0] === 'subagents' && (segs[2] === 'mcp' || segs[2] === 'skills')
+// 默认 Agent 的名字，与后端 agent.MainAgentName 一致
+const MAIN_AGENT = 'groot'
+
+// 既不能删除也不能改名的条目，与后端 webfiles 的规则逐条对应：
+//   - home 下的一级目录
+//   - agents/groot、agents/groot/agent.md（默认 Agent 的目录与定义文件）
+//   - agents/<name>/mcp、agents/<name>/skills（任一 Agent 的资源目录）
+// 这些条目由运行时按固定名称查找，改名或删除会让 Agent 或其资源失效。
+function isProtected(data: TreeItem): boolean {
+  const segs = lowerSegs(data.path)
+  if (segs.length === 1) return !data.leaf
+  if (segs[0] !== 'agents') return false
+  if (segs.length === 2) return segs[1] === MAIN_AGENT
+  if (segs.length === 3) {
+    if (segs[2] === 'mcp' || segs[2] === 'skills') return true
+    return segs[1] === MAIN_AGENT && segs[2] === 'agent.md'
+  }
+  return false
 }
 
-// 结构性条目：一级目录与 GROOT.md，禁止重命名与删除（与后端规则一致）
-function isProtected(data: TreeItem): boolean {
-  return (
-    isStructuralDir(data) || (!data.path.includes('/') && data.path.toLowerCase() === 'groot.md')
-  )
+// Agent 定义文件 agents/<name>/agent.md 一律不可改名；非默认 Agent 的定义文件可以删除。
+function isAgentDefinitionFile(data: TreeItem): boolean {
+  return isAgentDefinitionPath(data.path)
+}
+
+// 路径恰为 agents/<name>（非默认 Agent）的目录：删除它会连同其全部 skill 与 MCP 配置一起删除。
+function isDeletableAgentDir(data: TreeItem): boolean {
+  return !data.leaf && isAgentDirPath(data.path) && data.name.toLowerCase() !== MAIN_AGENT
 }
 
 function parentDir(p: string): string {
@@ -101,17 +115,14 @@ function parentDir(p: string): string {
 // —— 配置同步入口 ——
 
 // 与后端 sync.SyncableResourceRoots 对应；不在白名单内的路径不显示同步入口。
-const SYNCABLE_ROOTS = ['skills', 'subagents', 'mcp', 'GROOT.md']
+const SYNCABLE_ROOTS = ['agents']
 
 // 与后端 sync.isDirectSkillFile（internal/sync/resource.go）一致：
 // skill 目录内的单个文件不允许单独同步，必须操作整个 skill 目录。
-//   skills/{skill}/{file}                  → 深度 >= 3 且首段为 skills
-//   subagents/{sa}/skills/{skill}/{file}   → 深度 >= 5 且第 3 段为 skills
+//   agents/{agent}/skills/{skill}/{file}   → 段数 >= 5、首段为 agents 且第 3 段为 skills
 function isDirectSkillFile(path: string): boolean {
   const parts = path.split('/')
-  if (parts.length >= 3 && parts[0] === 'skills') return true
-  if (parts.length >= 5 && parts[0] === 'subagents' && parts[2] === 'skills') return true
-  return false
+  return parts.length >= 5 && parts[0] === 'agents' && parts[2] === 'skills'
 }
 
 // 与后端 sync.ValidateSyncPath 保持一致，避免用户点了同步却收到 400
@@ -166,14 +177,20 @@ async function onCommand(cmd: string, data: TreeItem) {
       const name = await promptName(t('files.rename'), t('files.renamePrompt'), data.name)
       if (!name) return
       const to = parentDir(data.path) ? `${parentDir(data.path)}/${name}` : name
-      if (await run(() => filesApi.rename(data.path, to))) dropExpandedUnder(data.path)
+      if (await run(() => filesApi.rename(data.path, to))) {
+        dropExpandedUnder(data.path)
+        // Agent 的集合在启动时确定：改名后的 Agent 重启服务后以新名字加载
+        if (!data.leaf && isAgentDirPath(data.path)) ElMessage.success(t('files.needsRestart'))
+      }
       break
     }
     case 'delete': {
       try {
-        await ElMessageBox.confirm(t('files.deleteConfirm', { name: data.name }), t('files.del'), {
-          type: 'warning',
-        })
+        // 删除整个 Agent 是递归删除，用单独的文案说明后果
+        const message = isDeletableAgentDir(data)
+          ? t('files.deleteAgentConfirm', { name: data.name })
+          : t('files.deleteConfirm', { name: data.name })
+        await ElMessageBox.confirm(message, t('files.del'), { type: 'warning' })
       } catch {
         return
       }
@@ -334,7 +351,10 @@ async function onDirChange(e: Event) {
             <el-icon :size="14" @click.stop><MoreFilled /></el-icon>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="rename" :disabled="data.readonly || isProtected(data)">
+                <el-dropdown-item
+                  command="rename"
+                  :disabled="data.readonly || isProtected(data) || isAgentDefinitionFile(data)"
+                >
                   {{ t('files.rename') }}
                 </el-dropdown-item>
                 <el-dropdown-item v-if="data.leaf" command="download">

@@ -167,28 +167,6 @@ func TestManager_CreateSession(t *testing.T) {
 	})
 }
 
-// TestManager_GetSessionMdContent_ReturnsConstant 验证 GetSessionMdContent
-// 返回值与传入的 sessionID 无关(包括不存在的 sessionID)。
-func TestManager_GetSessionMdContent_ReturnsConstant(t *testing.T) {
-	mgr := newTestManager(t)
-
-	cases := []string{"existing_session", "non_existent_session", ""}
-	var first string
-	for i, sid := range cases {
-		content, err := mgr.GetSessionMdContent(sid)
-		if err != nil {
-			t.Fatalf("GetSessionMdContent(%q) 返回 err: %v", sid, err)
-		}
-		if i == 0 {
-			first = content
-		} else if content != first {
-			t.Errorf("GetSessionMdContent 应返回与 sessionID 无关的常量,但 %q 与 %q 内容不同", cases[0], sid)
-		}
-	}
-	// 内容可以为空（session_rules.md 目前为空文件），
-	// 此处只验证多次调用返回同一常量即可。
-}
-
 func TestManager_ExistsSession(t *testing.T) {
 	mgr := newTestManager(t)
 

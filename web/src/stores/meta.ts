@@ -4,7 +4,7 @@ import { api } from '../api/client'
 import type { ModelsResp, ModelInfo, DefaultModels } from '../api/types'
 import { useSpeechStore } from './speech'
 
-// 元数据：模型列表、各类型默认模型、子 Agent 列表，供聊天输入区的切换控件与设置面板使用。
+// 元数据：模型列表、各类型默认模型、Agent 列表，供聊天输入区的切换控件与设置面板使用。
 export const useMetaStore = defineStore('meta', () => {
   const models = ref<ModelInfo[]>([])
   const defaults = ref<DefaultModels>({ chat: '', asr: '', vision: '', tts: '' })
@@ -35,7 +35,7 @@ export const useMetaStore = defineStore('meta', () => {
       const resp = await api.get<{ agents?: Array<{ name: string }> }>('/web/agents')
       agents.value = (resp.agents || []).map((a) => a.name).filter(Boolean)
     } catch {
-      // 子 Agent 列表可选
+      // Agent 列表可选
     }
     loaded.value = true
     // 默认 TTS 模型被取消：朗读入口随之隐藏，已有的播放队列也要清空并停止。

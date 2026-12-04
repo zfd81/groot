@@ -71,6 +71,7 @@ func (s *Settings) ImportLegacy(ctx context.Context, lb *config.LegacyBusiness) 
 	addStr(KeySubAgentExecTimeout, lb.SubAgent.ExecTimeout)
 	addInt(KeySubAgentMaxTaskLength, lb.SubAgent.MaxTaskLength)
 	addInt(KeySubAgentMaxResultLength, lb.SubAgent.MaxResultLength)
+	addInt(KeySubAgentMaxDepth, lb.SubAgent.MaxDepth)
 
 	addInt(KeyAttachmentMaxSize, lb.Attachment.MaxSize)
 	addInt(KeyAttachmentMaxTotalSize, lb.Attachment.MaxTotalSize)

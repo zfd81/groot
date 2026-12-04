@@ -164,7 +164,7 @@ func RunPluginsInit(homeDir string, opts PluginsInitOptions) error {
 	}
 
 	if homeCreated {
-		fmt.Fprintln(out, "工作目录其余内容由 groot init 准备（skills/mcp/subagents/logs、bootstrap.yaml、GROOT.md）")
+		fmt.Fprintln(out, "工作目录其余内容由 groot init 准备（agents/、logs/、bootstrap.yaml）")
 	}
 
 	fmt.Fprintln(out)

@@ -10,7 +10,6 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
-	"github.com/zfd81/groot/internal/agent"
 	"github.com/zfd81/groot/internal/api/errbody"
 	"github.com/zfd81/groot/internal/api/types"
 	"github.com/zfd81/groot/internal/config"
@@ -60,7 +59,7 @@ func newSettingHandlerForTest(t *testing.T, withModel string, enabled bool) *Set
 	return NewSettingHandler(SettingHandlerDeps{
 		Settings: settings,
 		Models:   models,
-		Registry: agent.NewRegistryForTest(4),
+		Registry: newTestRegistry(t, 4, nil),
 		Log:      logger.NewNop(),
 	})
 }
@@ -437,7 +436,7 @@ func newRuntimeHandlerForTest(t *testing.T) *SettingHandler {
 	return NewSettingHandler(SettingHandlerDeps{
 		Settings: settings,
 		Models:   models,
-		Registry: agent.NewRegistryForTest(4),
+		Registry: newTestRegistry(t, 4, nil),
 		Limiter:  rl,
 		Log:      logger.NewNop(),
 	})
@@ -543,7 +542,7 @@ func TestSettingHandler_PutRuntimeAppliesMaxConcurrency(t *testing.T) {
 	}
 }
 
-// 注册表为 nil 时（未装配子 Agent 能力）保存仍应成功，只是不换信号量。
+// 注册表为 nil 时保存仍应成功，只是不换信号量。
 func TestSettingHandler_PutRuntimeWithoutRegistry(t *testing.T) {
 	h := newRuntimeHandlerForTest(t)
 	h.registry = nil
@@ -836,5 +835,83 @@ func TestSettingHandler_PutRuntimeRejectsMissingSchedule(t *testing.T) {
 	assertEnvelopeError(t, rc, 400, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
 	if !strings.Contains(string(rc.Response.Body()), "schedule") {
 		t.Errorf("响应应指明缺少 schedule 分区，得到 %s", rc.Response.Body())
+	}
+}
+
+// subagentSectionWithMaxDepth 返回带 max_depth 的合法 subagent 分区片段。
+func subagentSectionWithMaxDepth(n int) string {
+	return `"subagent":{"max_concurrency":4,"exec_timeout":"5m","max_task_length":3000,"max_result_length":8000,"max_depth":` +
+		strconv.Itoa(n) + `}`
+}
+
+// getRuntimeMaxDepth 经 GET 接口读回当前的 max_depth。
+func getRuntimeMaxDepth(t *testing.T, h *SettingHandler) int {
+	t.Helper()
+	rc := callJSON(h.GetRuntime, consts.MethodGet, "", nil)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("GET status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	var out types.RuntimeSettingsPayload
+	if err := json.Unmarshal(rc.Response.Body(), &out); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	return out.SubAgent.MaxDepth
+}
+
+// 委派层数随请求体保存，并能经 GET 读回。
+func TestSettingHandler_MaxDepthRoundTrip(t *testing.T) {
+	h := newRuntimeHandlerForTest(t)
+
+	rc := callJSON(h.PutRuntime, consts.MethodPut, runtimeBodyWith(subagentSectionWithMaxDepth(4)), nil)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("PUT status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	// 响应体回显新值
+	var out types.RuntimeSettingsPayload
+	if err := json.Unmarshal(rc.Response.Body(), &out); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if out.SubAgent.MaxDepth != 4 {
+		t.Errorf("PUT 响应 max_depth = %d, want 4", out.SubAgent.MaxDepth)
+	}
+
+	if got := getRuntimeMaxDepth(t, h); got != 4 {
+		t.Errorf("GET max_depth = %d, want 4", got)
+	}
+}
+
+// 请求体不带 max_depth 时沿用当前值，而不是回落默认值或被校验拒绝。
+func TestSettingHandler_MaxDepthOmittedKeepsCurrent(t *testing.T) {
+	h := newRuntimeHandlerForTest(t)
+
+	rc := callJSON(h.PutRuntime, consts.MethodPut, runtimeBodyWith(subagentSectionWithMaxDepth(4)), nil)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("预置 PUT status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+
+	// runtimeSections 的 subagent 分区不含 max_depth
+	rc = callJSON(h.PutRuntime, consts.MethodPut, joinSections(runtimeSections()), nil)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("不带 max_depth 的 PUT status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+
+	if got := getRuntimeMaxDepth(t, h); got != 4 {
+		t.Errorf("GET max_depth = %d, want 仍为 4", got)
+	}
+}
+
+// 非 0 且越界的 max_depth 整次拒绝，已存的值不变。
+func TestSettingHandler_MaxDepthOutOfRangeRejected(t *testing.T) {
+	h := newRuntimeHandlerForTest(t)
+
+	for _, n := range []int{-1, 11} {
+		rc := callJSON(h.PutRuntime, consts.MethodPut, runtimeBodyWith(subagentSectionWithMaxDepth(n)), nil)
+		if rc.Response.StatusCode() != 400 {
+			t.Fatalf("max_depth=%d: status=%d, want 400，body=%s", n, rc.Response.StatusCode(), rc.Response.Body())
+		}
+		assertEnvelopeError(t, rc, 400, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
+	}
+	if got := getRuntimeMaxDepth(t, h); got != 3 {
+		t.Errorf("GET max_depth = %d, want 默认值 3（越界请求不应落库）", got)
 	}
 }

@@ -45,3 +45,10 @@ func TestDefaults(t *testing.T) {
 		t.Error("定时任务默认应关闭")
 	}
 }
+
+// 委派层数默认允许 3 层。
+func TestDefaultSubAgent_MaxDepth(t *testing.T) {
+	if got := defaultSubAgent().MaxDepth; got != 3 {
+		t.Errorf("subagent.max_depth = %d, want 3", got)
+	}
+}

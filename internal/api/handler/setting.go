@@ -27,18 +27,17 @@ import (
 type SettingHandler struct {
 	settings *setting.Settings
 	models   *llm.ModelService
-	registry *agent.SubAgentRegistry
+	registry *agent.AgentRegistry
 	limiter  *ratelimit.RateLimiter
 	log      *logger.Logger
 }
 
 // SettingHandlerDeps 是 NewSettingHandler 的命名参数集合。
-// 生效载体会随配置项迁移逐个增加，位置参数到第五个已难以辨认谁是谁，
-// 与本仓库 CallAgentToolConfig 的做法一致。
+// 生效载体会随配置项迁移逐个增加，位置参数到第五个已难以辨认谁是谁。
 type SettingHandlerDeps struct {
 	Settings *setting.Settings
 	Models   *llm.ModelService
-	Registry *agent.SubAgentRegistry
+	Registry *agent.AgentRegistry
 	Limiter  *ratelimit.RateLimiter
 	Log      *logger.Logger
 }
@@ -215,6 +214,18 @@ func (h *SettingHandler) PutRuntime(ctx context.Context, rc *app.RequestContext)
 		return
 	}
 
+	// max_depth 缺省或为 0 时沿用当前值：请求体可以不携带该字段。
+	// 替换发生在校验之前，校验本身仍拒绝 0。
+	if req.SubAgent.MaxDepth == 0 {
+		cur, err := h.settings.SubAgent(ctx)
+		if err != nil {
+			h.log.Error("读取子 Agent 配置失败", zap.Error(err))
+			errbody.Write(rc, 500, "内部错误", errbody.TypeAPI, "", errbody.CodeInternalError)
+			return
+		}
+		req.SubAgent.MaxDepth = cur.MaxDepth
+	}
+
 	next := payloadToRuntime(req, h.settings.RuntimeStatic())
 	if err := h.settings.SetRuntime(ctx, next); err != nil {
 		if errors.Is(err, setting.ErrInvalidSetting) {
@@ -256,6 +267,7 @@ func runtimeToPayload(r setting.RuntimeSettings) types.RuntimeSettingsPayload {
 			ExecTimeout:     r.SubAgent.ExecTimeout,
 			MaxTaskLength:   r.SubAgent.MaxTaskLength,
 			MaxResultLength: r.SubAgent.MaxResultLength,
+			MaxDepth:        r.SubAgent.MaxDepth,
 		},
 		Attachment: types.AttachmentSettings{
 			MaxSize:      r.Attachment.MaxSize,
@@ -288,6 +300,7 @@ func payloadToRuntime(p types.RuntimeSettingsPayload, base setting.RuntimeSettin
 	out.SubAgent.ExecTimeout = strings.TrimSpace(p.SubAgent.ExecTimeout)
 	out.SubAgent.MaxTaskLength = p.SubAgent.MaxTaskLength
 	out.SubAgent.MaxResultLength = p.SubAgent.MaxResultLength
+	out.SubAgent.MaxDepth = p.SubAgent.MaxDepth
 	out.Attachment.MaxSize = p.Attachment.MaxSize
 	out.Attachment.MaxTotalSize = p.Attachment.MaxTotalSize
 	out.Attachment.MaxCount = p.Attachment.MaxCount

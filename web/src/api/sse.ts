@@ -2,7 +2,8 @@
 // 后端输出 OpenAI `chat.completion.chunk` 格式（见
 // docs/superpowers/specs/2026-11-02-openai-compatible-rest-api-design.md），
 // 本层通过 flattenChunk 将其摊平为 SseEvent（= choices[0].delta + finish_reason）后交给调用方。
-// 会话标识不再来自响应头：`session_id` 在每个 chunk 顶层，`chat_id` 即 chunk 顶层 `id`。
+// 会话标识不再来自响应头：`session_id` 在每个 chunk 顶层，顶层对话的 chat_id 即 chunk 顶层 `id`
+// （摊平后为 `root_chat_id`）；事件自带的 `chat_id` / `parent_chat_id` 只标识被委派的执行。
 
 import { notifyUnauthorized } from './client'
 import i18n from '../i18n'
@@ -25,16 +26,17 @@ export interface ChatAttachment {
 export interface ChatStreamOptions {
   instruction: string
   sessionId?: string
-  // 模型逻辑名，对应请求体 model（空时服务端取默认对话模型）
+  // 模型逻辑名，对应请求体 model。为空时请求体不带 model 字段，
+  // 服务端依次取执行 Agent 的 agent.md 中的 model、系统默认对话模型。
   modelName?: string
-  // 子 Agent 名，对应请求体扩展字段 agent_name（'groot' 等价于不指定）
+  // Agent 名，对应请求体扩展字段 agent_name（'groot' 等价于不指定）
   agentName?: string
   attachments?: ChatAttachment[]
   signal?: AbortSignal
   onEvent: (ev: SseEvent) => void
   // 首个 chunk 到达时回调一次会话标识（参数名沿用历史命名）。
-  // sessionId 取自 chunk 顶层 session_id，chatId 取自 chunk 顶层 id；两者都缺失时回调空串。
-  onHeaders?: (sessionId: string, chatId: string) => void
+  // sessionId 取自 chunk 顶层 session_id，rootChatId 取自 chunk 顶层 id；两者都缺失时回调空串。
+  onHeaders?: (sessionId: string, rootChatId: string) => void
 }
 
 export class ChatStreamError extends Error {
@@ -82,11 +84,12 @@ function buildRequestBody(opts: ChatStreamOptions): Record<string, unknown> {
   }
 
   const body: Record<string, unknown> = {
-    model: opts.modelName || '',
     messages: [{ role: 'user', content: parts }],
     stream: true,
     stream_options: { include_usage: true },
   }
+  // 未选择具体模型（跟随 Agent）时不带 model 字段
+  if (opts.modelName) body.model = opts.modelName
   if (opts.sessionId) body.session_id = opts.sessionId
   if (opts.agentName) body.agent_name = opts.agentName
   return body
@@ -139,9 +142,9 @@ export async function streamChat(opts: ChatStreamOptions): Promise<void> {
   let notified = false
   const notifySession = (ev: SseEvent | null) => {
     if (notified || !opts.onHeaders) return
-    if (!ev || (!ev.session_id && !ev.chat_id)) return
+    if (!ev || (!ev.session_id && !ev.root_chat_id)) return
     notified = true
-    opts.onHeaders(ev.session_id || '', ev.chat_id || '')
+    opts.onHeaders(ev.session_id || '', ev.root_chat_id || '')
   }
 
   // eslint-disable-next-line no-constant-condition

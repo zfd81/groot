@@ -2,6 +2,8 @@ package types
 
 import (
 	"time"
+
+	"github.com/zfd81/groot/internal/memory"
 )
 
 // ExecuteRequest represents task execute request
@@ -245,21 +247,37 @@ type AgentInfo struct {
 	Name        string      `json:"name"`
 	Description string      `json:"description"`
 	Skills      []SkillInfo `json:"skills"`
+	Agents      []string    `json:"agents"` // 当前可委派名单，空时为 []
 }
 
 // AgentsResponse 是 GET /agents 的完整响应体。
-// 主 Agent（"groot"）始终位于 Agents[0]，其余按字典序排列。
+// 默认 Agent（"groot"）位于 Agents[0]，其余按名称升序排列。
 type AgentsResponse struct {
 	Agents []AgentInfo `json:"agents"`
 }
 
 // AgentDefinitionResponse 是 GET /web/agents/:name/definition 的响应体。
-// Content 为定义文件原文（含 frontmatter）；File 为文件名：
-// 主 Agent 是 GROOT.md，子 Agent 是 agent.md。
+// Content 为定义文件原文（含 frontmatter）；File 为文件名，恒为 agent.md。
 type AgentDefinitionResponse struct {
 	Name    string `json:"name"`
 	File    string `json:"file"`
 	Content string `json:"content"`
+}
+
+// ExecutionsResponse 是 GET /chat/:sid/:cid/executions 的响应体：
+// 一次顶层请求的整棵委派树。Executions 按开始时间升序，字段与单条记录详情相同。
+type ExecutionsResponse struct {
+	Status     string              `json:"status"`
+	SessionID  string              `json:"session_id"`
+	Executions []memory.ChatRecord `json:"executions"`
+	Usage      ExecutionsUsage     `json:"usage"`
+}
+
+// ExecutionsUsage 是整棵委派树的 token 合计。
+type ExecutionsUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
 }
 
 // ClusterMemberInfo 列出集群成员接口的单条信息（GET /web/cluster 响应元素）。
@@ -364,6 +382,7 @@ type SubAgentSettings struct {
 	ExecTimeout     string `json:"exec_timeout"`    // Go duration 字面量，如 "5m"
 	MaxTaskLength   int    `json:"max_task_length"`
 	MaxResultLength int    `json:"max_result_length"`
+	MaxDepth        int    `json:"max_depth"` // 顶层执行之下允许的委派层数
 }
 
 // AttachmentSettings 附件上传限额。

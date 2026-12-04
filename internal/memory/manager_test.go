@@ -12,22 +12,20 @@ func TestManager_TopLevelHistoryAndContext(t *testing.T) {
 	if err := mgr.CreateSession(sid, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, rec := range []*ChatRecord{
-		{ChatID: "parent", SessionID: sid, Round: 1, Instruction: "main q", Result: "main a", Status: "completed", StartedAt: base},
-		{ChatID: "solo", SessionID: sid, AgentName: "weather", Instruction: "solo q", Result: "solo a", Status: "completed", StartedAt: base.Add(time.Second)},
-		{ChatID: "failed", SessionID: sid, Instruction: "failed q", Result: "bad", Status: "failed", StartedAt: base.Add(2 * time.Second)},
+	// 每条顶层记录连同它的委派记录作为一棵树保存
+	child := &ChatRecord{ChatID: "parent_154701123_abcd_weather", SessionID: sid, ParentChatID: "parent", AgentName: "weather", Instruction: "internal q", Result: "internal a", Status: "completed", StartedAt: base.Add(3 * time.Second)}
+	failedChild := &ChatRecord{ChatID: "failed_154701123_abcd_weather", SessionID: sid, ParentChatID: "failed", AgentName: "weather", Instruction: "failed internal q", Result: "failed internal a", Status: "completed", StartedAt: base.Add(4 * time.Second)}
+	for _, tree := range []struct {
+		root     *ChatRecord
+		children []*ChatRecord
+	}{
+		{&ChatRecord{ChatID: "parent", SessionID: sid, Instruction: "main q", Result: "main a", Status: "completed", StartedAt: base}, []*ChatRecord{child}},
+		{&ChatRecord{ChatID: "solo", SessionID: sid, AgentName: "weather", Instruction: "solo q", Result: "solo a", Status: "completed", StartedAt: base.Add(time.Second)}, nil},
+		{&ChatRecord{ChatID: "failed", SessionID: sid, Instruction: "failed q", Result: "bad", Status: "failed", StartedAt: base.Add(2 * time.Second)}, []*ChatRecord{failedChild}},
 	} {
-		if err := mgr.SaveChatRecord(sid, rec); err != nil {
+		if err := mgr.SaveChatTree(sid, tree.root, tree.children); err != nil {
 			t.Fatal(err)
 		}
-	}
-	child := &ChatRecord{ChatID: "parent_154701123_abcd_weather", SessionID: sid, ParentChatID: "parent", AgentName: "weather", Round: 1, Instruction: "internal q", Result: "internal a", Status: "completed", StartedAt: base.Add(3 * time.Second)}
-	if err := mgr.SaveChildChatRecord(sid, child); err != nil {
-		t.Fatal(err)
-	}
-	failedChild := &ChatRecord{ChatID: "failed_154701123_abcd_weather", SessionID: sid, ParentChatID: "failed", AgentName: "weather", Round: 2, Instruction: "failed internal q", Result: "failed internal a", Status: "completed", StartedAt: base.Add(4 * time.Second)}
-	if err := mgr.SaveChildChatRecord(sid, failedChild); err != nil {
-		t.Fatal(err)
 	}
 	history, err := mgr.GetHistory(sid)
 	if err != nil {
@@ -50,5 +48,66 @@ func TestManager_TopLevelHistoryAndContext(t *testing.T) {
 	got, err := mgr.GetChatRecord(sid, child.ChatID)
 	if err != nil || got.ParentChatID != "parent" {
 		t.Fatalf("explicit internal detail must remain available: %+v, err=%v", got, err)
+	}
+}
+
+func saveTestTree(t *testing.T, mgr *Manager, sid string) {
+	t.Helper()
+	base := time.UnixMilli(1700000000000)
+	if err := mgr.CreateSession(sid, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	// SessionID 留空：由 Manager 填入。
+	root := &ChatRecord{ChatID: sid + "-root", Instruction: "q", Status: "completed", StartedAt: base, PromptTokens: 10, CompletionTokens: 1, TotalTokens: 11}
+	children := []*ChatRecord{
+		{ChatID: sid + "-child", ParentChatID: sid + "-root", AgentName: "weather", Status: "completed", StartedAt: base.Add(time.Second), PromptTokens: 20, CompletionTokens: 2, TotalTokens: 22},
+	}
+	if err := mgr.SaveChatTree(sid, root, children); err != nil {
+		t.Fatalf("SaveChatTree: %v", err)
+	}
+}
+
+func TestManager_SaveChatTreeAndListExecutions(t *testing.T) {
+	mgr := newTestManager(t)
+	saveTestTree(t, mgr, "tree-session")
+
+	recs, sum, err := mgr.ListExecutions("tree-session", "tree-session-root")
+	if err != nil {
+		t.Fatalf("ListExecutions: %v", err)
+	}
+	if len(recs) != 2 || recs[0].ChatID != "tree-session-root" || recs[1].ChatID != "tree-session-child" {
+		t.Fatalf("executions = %+v, want root then child", recs)
+	}
+	for _, rec := range recs {
+		if rec.SessionID != "tree-session" {
+			t.Errorf("%s session_id = %q, want tree-session", rec.ChatID, rec.SessionID)
+		}
+	}
+	if sum.Prompt != 30 || sum.Completion != 3 || sum.Total != 33 {
+		t.Errorf("sum = %+v, want 30/3/33", sum)
+	}
+	if got := mgr.GetRoundCount("tree-session"); got != 1 {
+		t.Errorf("round count = %d, want 1", got)
+	}
+}
+
+func TestManager_ListExecutionsWrongSession(t *testing.T) {
+	mgr := newTestManager(t)
+	saveTestTree(t, mgr, "owner-session")
+	if err := mgr.CreateSession("other-session", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, rootChatID := range []string{"owner-session-root", "no-such-root", ""} {
+		recs, sum, err := mgr.ListExecutions("other-session", rootChatID)
+		if err != nil {
+			t.Fatalf("ListExecutions(%q): %v", rootChatID, err)
+		}
+		if recs == nil || len(recs) != 0 {
+			t.Errorf("ListExecutions(%q) = %+v, want empty non-nil slice", rootChatID, recs)
+		}
+		if sum.Prompt != 0 || sum.Completion != 0 || sum.Total != 0 {
+			t.Errorf("ListExecutions(%q) sum = %+v, want zero", rootChatID, sum)
+		}
 	}
 }

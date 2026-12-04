@@ -21,12 +21,13 @@ const meta = useMetaStore()
 const { models, chatModels, defaultModel, agents, loaded: metaLoaded } = storeToRefs(meta)
 const { t } = useI18n()
 
-// 主 Agent 的哨兵值：与后端 agent.MainAgentName 一致。用非空值而非空串，
-// 使 el-select 能正确显示选中态（空串会被当作“未选中”而回落到 placeholder）。
-// 请求体 agent_name 取值为 groot 时后端视为等价于不传（即默认编排模式）。
+// 默认 Agent 的名字：与后端 agent.MainAgentName 一致。
+// 请求体 agent_name 取值为 groot 时后端视为等价于不传。
 const MAIN_AGENT = 'groot'
 
 const text = ref('')
+// 选中的模型逻辑名；'' 表示「跟随 Agent」：请求不带 model 字段，
+// 由服务端依次取执行 Agent 的 agent.md 中的 model、系统默认对话模型。
 const selectedModel = ref('')
 
 // 语音输入状态。语音配置来自 store，与设置面板共享：
@@ -165,26 +166,23 @@ function removeAttachment(index: number) {
   attachments.value.splice(index, 1)
 }
 
-// 模型选择必须在对话模型列表内：未选择、或已选模型不再属于对话模型
-// （例如被标记为 ASR/TTS）时，回落到默认对话模型，默认模型不在列表中则取首项。
-watch(
-  [defaultModel, chatModels],
-  ([def, list]) => {
-    if (selectedModel.value && list.some((m) => m.name === selectedModel.value)) return
-    const fallback = list.some((m) => m.name === def) ? def : list[0]?.name || ''
-    selectedModel.value = fallback
-  },
-  { immediate: true }
-)
+// 已选的具体模型不再属于对话模型（例如被禁用、删除或标记为 ASR/TTS）时回到「跟随 Agent」。
+watch(chatModels, (list) => {
+  if (selectedModel.value && !list.some((m) => m.name === selectedModel.value)) {
+    selectedModel.value = ''
+  }
+})
 
-const modelOptions = computed(() =>
-  chatModels.value.map((m) => ({
+// 模型选项：首项「跟随 Agent」（value 为 ''，默认选中），其后是对话模型列表。
+const modelOptions = computed(() => [
+  { label: t('chat.followAgent'), value: '', isDefault: false },
+  ...chatModels.value.map((m) => ({
     label: m.name,
     value: m.name,
     isDefault: m.name === defaultModel.value,
-  }))
-)
-// Agent 选项：主 Agent groot 即默认编排模式（value = MAIN_AGENT，后端等价于不传）。
+  })),
+])
+// Agent 选项：groot 为默认项（value = MAIN_AGENT，后端等价于不传）。
 // 后端 /agents 会把 groot 放在列表首位，这里过滤掉以免与默认项重复。
 // isDefault 仅用于下拉展开时标注「默认」；选中后只显示 groot 本身。
 const agentOptions = computed(() => [
@@ -205,7 +203,11 @@ const agentLabel = computed(
   () => agentOptions.value.find((o) => o.value === selectedAgent.value)?.label ?? ''
 )
 const agentWidth = computed(() => selectWidth(agentLabel.value))
-const modelWidth = computed(() => selectWidth(selectedModel.value || defaultModel.value))
+// 宽度按当前显示的标签计算：选中「跟随 Agent」时即该文案
+const modelLabel = computed(
+  () => modelOptions.value.find((o) => o.value === selectedModel.value)?.label ?? ''
+)
+const modelWidth = computed(() => selectWidth(modelLabel.value))
 
 function handleSend() {
   const val = text.value.trim()
@@ -213,7 +215,7 @@ function handleSend() {
   emit(
     'send',
     val,
-    selectedModel.value || defaultModel.value,
+    selectedModel.value,
     selectedAgent.value,
     attachments.value.map((a) => a.att)
   )
@@ -326,7 +328,8 @@ function onUpload(options: UploadRequestOptions): Promise<void> {
         <div class="toolbar-right">
           <el-select
             v-model="selectedModel"
-            :placeholder="defaultModel || t('common.model')"
+            :placeholder="t('chat.followAgent')"
+            :empty-values="[null, undefined]"
             class="borderless-select"
             :style="{ width: modelWidth + 'px' }"
           >

@@ -30,6 +30,7 @@ type chatRow struct {
 	SessionID        string `db:"session_id"`
 	Round            int    `db:"round"`
 	ParentChatID     string `db:"parent_chat_id"`
+	RootChatID       string `db:"root_chat_id"`
 	AgentName        string `db:"agent_name"`
 	Caller           string `db:"caller"`
 	Prompt           string `db:"prompt"`
@@ -53,6 +54,7 @@ func rowToChatRecord(row chatRow) *repo.ChatRecord {
 		SessionID:        row.SessionID,
 		Round:            row.Round,
 		ParentChatID:     row.ParentChatID,
+		RootChatID:       row.RootChatID,
 		AgentName:        row.AgentName,
 		Caller:           row.Caller,
 		Prompt:           row.Prompt,
@@ -83,7 +85,7 @@ func rowToChatRecord(row chatRow) *repo.ChatRecord {
 	return rec
 }
 
-const chatSelectCols = `chat_id, session_id, round, parent_chat_id, agent_name, caller, prompt, instruction, result, steps,
+const chatSelectCols = `chat_id, session_id, round, parent_chat_id, root_chat_id, agent_name, caller, prompt, instruction, result, steps,
 	status, error, model, prompt_tokens, completion_tokens, total_tokens,
 	duration_ms, started_at, finished_at`
 
@@ -210,17 +212,58 @@ func ownerCond(owner *repo.SessionOwner) (string, []interface{}) {
 // --- Chat methods ---
 
 func (r *memoryRepo) SaveChat(ctx context.Context, rec *repo.ChatRecord) error {
-	return r.saveChat(ctx, rec, false)
+	return r.SaveChatTree(ctx, rec, nil)
 }
 
-func (r *memoryRepo) SaveChildChatRecord(ctx context.Context, rec *repo.ChatRecord) error {
-	if rec.ParentChatID == "" {
-		return fmt.Errorf("memorydb: parent_chat_id is required for internal chat record")
+func (r *memoryRepo) SaveChatTree(ctx context.Context, root *repo.ChatRecord, children []*repo.ChatRecord) error {
+	for _, child := range children {
+		if child.ParentChatID == "" {
+			return fmt.Errorf("memorydb: parent_chat_id is required for child chat record %q", child.ChatID)
+		}
 	}
-	return r.saveChat(ctx, rec, true)
+
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var curRound int
+	q1 := r.db.Rebind(`SELECT round FROM memory_sessions WHERE session_id=?`)
+	err = tx.QueryRowContext(ctx, q1, root.SessionID).Scan(&curRound)
+	if errors.Is(err, sql.ErrNoRows) {
+		return repo.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	round := curRound + 1
+
+	// Ownership is explicit: agent_name identifies the executor, not whether
+	// the chat is an internal delegation.
+	if err := r.insertChat(ctx, tx, root, round, "", root.ChatID); err != nil {
+		return err
+	}
+	for _, child := range children {
+		if err := r.insertChat(ctx, tx, child, round, child.ParentChatID, root.ChatID); err != nil {
+			return err
+		}
+	}
+
+	q3 := r.db.Rebind(`UPDATE memory_sessions SET round=?, updated_at=? WHERE session_id=? AND round=?`)
+	res, err := tx.ExecContext(ctx, q3, round, time.Now().UnixMilli(), root.SessionID, curRound)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return repo.ErrConflict
+	}
+	return tx.Commit()
 }
 
-func (r *memoryRepo) saveChat(ctx context.Context, rec *repo.ChatRecord, internal bool) error {
+// insertChat 在事务内写入一条记录。round、parent_chat_id、root_chat_id 由调用方
+// 决定，不取 rec 上的同名字段。插入失败一律返回 repo.ErrConflict。
+func (r *memoryRepo) insertChat(ctx context.Context, tx *sqlx.Tx, rec *repo.ChatRecord, round int, parentChatID, rootChatID string) error {
 	stepsJSON, _ := json.Marshal(rec.Steps)
 	stepsStr := string(stepsJSON)
 	if stepsStr == "null" {
@@ -236,78 +279,45 @@ func (r *memoryRepo) saveChat(ctx context.Context, rec *repo.ChatRecord, interna
 		finishedAtMs = rec.EndedAt.UnixMilli()
 	}
 
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	// Ownership is explicit: agent_name identifies the executor, not whether
-	// the chat is an internal delegation.
-	var roundToInsert int
-	var curRound int
-	if internal {
-		// 校验 session 存在但不读 round
-		var exists int
-		q0 := r.db.Rebind(`SELECT COUNT(*) FROM memory_sessions WHERE session_id=?`)
-		if err = tx.QueryRowContext(ctx, q0, rec.SessionID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			return repo.ErrNotFound
-		}
-		roundToInsert = rec.Round
-	} else {
-		q1 := r.db.Rebind(`SELECT round FROM memory_sessions WHERE session_id=?`)
-		err = tx.QueryRowContext(ctx, q1, rec.SessionID).Scan(&curRound)
-		if errors.Is(err, sql.ErrNoRows) {
-			return repo.ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		roundToInsert = curRound + 1
-	}
-
-	parentChatID := ""
-	if internal {
-		parentChatID = rec.ParentChatID
-	}
-	q2 := r.db.Rebind(`INSERT INTO memory_chats
-		   (chat_id, session_id, round, parent_chat_id, agent_name, caller, prompt, instruction, result, steps,
+	q := r.db.Rebind(`INSERT INTO memory_chats
+		   (chat_id, session_id, round, parent_chat_id, root_chat_id, agent_name, caller, prompt, instruction, result, steps,
 		    status, error, model, prompt_tokens, completion_tokens, total_tokens,
 		    duration_ms, started_at, finished_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	_, err = tx.ExecContext(ctx, q2,
-		rec.ChatID, rec.SessionID, roundToInsert, parentChatID, rec.AgentName, rec.Caller, rec.Prompt,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if _, err := tx.ExecContext(ctx, q,
+		rec.ChatID, rec.SessionID, round, parentChatID, rootChatID, rec.AgentName, rec.Caller, rec.Prompt,
 		rec.Instruction, rec.Result, stepsStr,
 		rec.Status, errJSON, rec.Model,
 		rec.PromptTokens, rec.CompletionTokens, rec.TotalTokens,
 		rec.DurationMs, rec.StartedAt.UnixMilli(), finishedAtMs,
-	)
-	if err != nil {
+	); err != nil {
 		return repo.ErrConflict
 	}
+	return nil
+}
 
-	if !internal {
-		q3 := r.db.Rebind(`UPDATE memory_sessions SET round=?, updated_at=? WHERE session_id=? AND round=?`)
-		res, err := tx.ExecContext(ctx, q3,
-			roundToInsert, time.Now().UnixMilli(), rec.SessionID, curRound,
-		)
-		if err != nil {
-			return err
-		}
-		n, _ := res.RowsAffected()
-		if n == 0 {
-			return repo.ErrConflict
-		}
-	} else {
-		q3 := r.db.Rebind(`UPDATE memory_sessions SET updated_at=? WHERE session_id=?`)
-		if _, err = tx.ExecContext(ctx, q3, time.Now().UnixMilli(), rec.SessionID); err != nil {
-			return err
-		}
+func (r *memoryRepo) ListExecutions(ctx context.Context, rootChatID string) ([]*repo.ChatRecord, error) {
+	var rows []chatRow
+	q := r.db.Rebind(`SELECT ` + chatSelectCols + ` FROM memory_chats
+		 WHERE root_chat_id = ? ORDER BY started_at ASC, chat_id ASC`)
+	if err := r.db.SelectContext(ctx, &rows, q, rootChatID); err != nil {
+		return nil, err
 	}
-	return tx.Commit()
+	chats := make([]*repo.ChatRecord, len(rows))
+	for i, row := range rows {
+		chats[i] = rowToChatRecord(row)
+	}
+	return chats, nil
+}
+
+func (r *memoryRepo) SumExecutionTokens(ctx context.Context, rootChatID string) (repo.TokenSum, error) {
+	var sum repo.TokenSum
+	q := r.db.Rebind(`SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0)
+		 FROM memory_chats WHERE root_chat_id = ?`)
+	if err := r.db.QueryRowContext(ctx, q, rootChatID).Scan(&sum.Prompt, &sum.Completion, &sum.Total); err != nil {
+		return repo.TokenSum{}, err
+	}
+	return sum, nil
 }
 
 func (r *memoryRepo) GetChat(ctx context.Context, chatID string) (*repo.ChatRecord, error) {

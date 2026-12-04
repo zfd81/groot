@@ -2,7 +2,13 @@
 """
 文件面板 API（/web/files/*）系统测试
 
-覆盖：认证要求、路径安全、隐藏/只读规则、白名单 CRUD、scaffold。
+覆盖：认证要求、路径安全、隐藏/只读规则、scaffold 与文件的增改名删、上传规则。
+
+已注册的路由（internal/api/router.go）：GET list、GET/PUT content、POST rename、
+POST upload、POST upload/prepare、GET download、POST scaffold、DELETE /web/files。
+面板没有「新建空文件」的接口：新文件经 scaffold（skill / mcp / agent 模板）或 upload 产生。
+上传规则（internal/webfiles/resolver.go CanUpload）：home 内除根以外的已存在目录都可上传，
+home 根拒绝。
 运行方式（用户执行）：cd tests/python && pytest test_files_api.py -v
 
 注意：scaffoldNameRe 要求名称以 ASCII 字母开头（validName 允许字母/数字开头）
@@ -47,7 +53,7 @@ class TestFilesAuth:
 
     def test_save_without_cookie(self, server):
         r = requests.put(f"{FILES}/content",
-                         json={"path": "GROOT.md", "content": "x"}, timeout=10)
+                         json={"path": "agents/groot/agent.md", "content": "x"}, timeout=10)
         assert r.status_code == 401
 
 
@@ -89,73 +95,103 @@ class TestFilesSecurity:
 
 
 class TestFilesCrud:
-    """白名单内的创建/编辑/改名/删除全流程（skills/pytest-sandbox-skill 沙箱）"""
+    """创建/编辑/改名/删除全流程（agents/groot/skills/pytest-sandbox-skill 沙箱）"""
 
     SKILL = "pytest-sandbox-skill"
 
     def test_full_lifecycle(self, web):
         # 0. 清理可能的上次残留（忽略结果）
-        for p in [f"skills/{self.SKILL}/note2.md", f"skills/{self.SKILL}/note.md",
-                  f"skills/{self.SKILL}/SKILL.md", f"skills/{self.SKILL}"]:
+        for p in [f"agents/groot/skills/{self.SKILL}/note2.md", f"agents/groot/skills/{self.SKILL}/note.md",
+                  f"agents/groot/skills/{self.SKILL}/SKILL.md", f"agents/groot/skills/{self.SKILL}"]:
             web.delete(f"{FILES}", params={"path": p}, timeout=10)
 
-        # 1. scaffold 创建 skill
+        # 1. scaffold 创建 skill（agent 省略时创建到默认 Agent groot 下）
         r = web.post(f"{FILES}/scaffold",
                      json={"kind": "skill", "name": self.SKILL}, timeout=10)
         assert r.status_code == 200, r.text
         skill_md = r.json()["path"]
-        assert skill_md == f"skills/{self.SKILL}/SKILL.md"
+        assert skill_md == f"agents/groot/skills/{self.SKILL}/SKILL.md"
 
         # 2. 重名 scaffold → 409
         r = web.post(f"{FILES}/scaffold",
                      json={"kind": "skill", "name": self.SKILL}, timeout=10)
         assert r.status_code == 409
 
-        # 3. skill 目录内新建文件 + 保存内容
-        note = f"skills/{self.SKILL}/note.md"
-        r = web.post(f"{FILES}/create", json={"path": note}, timeout=10)
+        # 3. skill 目录内新建文件（经 upload）+ 读取 + 保存内容
+        skill_dir = f"agents/groot/skills/{self.SKILL}"
+        note = f"{skill_dir}/note.md"
+        r = web.post(f"{FILES}/upload",
+                     data={"path": skill_dir},
+                     files={"file": ("note.md", b"draft\n")},
+                     timeout=10)
         assert r.status_code == 200, r.text
+        r = web.get(f"{FILES}/content", params={"path": note}, timeout=10)
+        assert r.status_code == 200, r.text
+        assert r.json()["content"] == "draft\n"
         r = web.put(f"{FILES}/content",
                     json={"path": note, "content": "# note\n"}, timeout=10)
         assert r.status_code == 200, r.text
         r = web.get(f"{FILES}/content", params={"path": note}, timeout=10)
         assert r.json()["content"] == "# note\n"
 
-        # 4. 白名单外新建 → 403
-        r = web.post(f"{FILES}/create", json={"path": "logs/hack.txt"}, timeout=10)
-        assert r.status_code == 403
+        # 4. 同名文件再次上传 → 409；保存不存在的文件 → 404（保存只接受已存在的文件）
+        r = web.post(f"{FILES}/upload",
+                     data={"path": skill_dir},
+                     files={"file": ("note.md", b"again\n")},
+                     timeout=10)
+        assert r.status_code == 409
+        r = web.put(f"{FILES}/content",
+                    json={"path": f"{skill_dir}/missing.md", "content": "x"}, timeout=10)
+        assert r.status_code == 404
 
         # 5. 改名
-        note2 = f"skills/{self.SKILL}/note2.md"
+        note2 = f"agents/groot/skills/{self.SKILL}/note2.md"
         r = web.post(f"{FILES}/rename", json={"from": note, "to": note2}, timeout=10)
         assert r.status_code == 200, r.text
 
         # 6. 删除非空目录 → 409
-        r = web.delete(f"{FILES}", params={"path": f"skills/{self.SKILL}"}, timeout=10)
+        r = web.delete(f"{FILES}", params={"path": f"agents/groot/skills/{self.SKILL}"}, timeout=10)
         assert r.status_code == 409
 
         # 7. 清理：先删文件再删目录
         for p in [note2, skill_md]:
             r = web.delete(f"{FILES}", params={"path": p}, timeout=10)
             assert r.status_code == 200, f"删除 {p} 失败: {r.text}"
-        r = web.delete(f"{FILES}", params={"path": f"skills/{self.SKILL}"}, timeout=10)
+        r = web.delete(f"{FILES}", params={"path": f"agents/groot/skills/{self.SKILL}"}, timeout=10)
         assert r.status_code == 200, r.text
 
     def test_upload_to_mcp(self, web):
         # 清理残留
-        web.delete(f"{FILES}", params={"path": "mcp/pytest-upload.json"}, timeout=10)
+        web.delete(f"{FILES}", params={"path": "agents/groot/mcp/pytest-upload.json"}, timeout=10)
         r = web.post(f"{FILES}/upload",
-                     data={"path": "mcp"},
+                     data={"path": "agents/groot/mcp"},
                      files={"file": ("pytest-upload.json", b'{"name":"t"}')},
                      timeout=10)
         assert r.status_code == 200, r.text
         # 清理
-        r = web.delete(f"{FILES}", params={"path": "mcp/pytest-upload.json"}, timeout=10)
+        r = web.delete(f"{FILES}", params={"path": "agents/groot/mcp/pytest-upload.json"}, timeout=10)
         assert r.status_code == 200
 
-    def test_upload_to_logs_forbidden(self, web):
+    def test_upload_to_logs_allowed(self, web):
+        """home 内除根以外的已存在目录都可上传，logs/ 也不例外"""
+        # 清理残留
+        web.delete(f"{FILES}", params={"path": "logs/pytest-upload.txt"}, timeout=10)
         r = web.post(f"{FILES}/upload",
                      data={"path": "logs"},
-                     files={"file": ("x.txt", b"data")},
+                     files={"file": ("pytest-upload.txt", b"data")},
+                     timeout=10)
+        assert r.status_code == 200, r.text
+        # 清理
+        r = web.delete(f"{FILES}", params={"path": "logs/pytest-upload.txt"}, timeout=10)
+        assert r.status_code == 200
+
+    def test_upload_to_home_root_forbidden(self, web):
+        """home 根不接受上传：根下的一级条目面板删不掉也改不了名"""
+        r = web.post(f"{FILES}/upload",
+                     data={"path": ""},
+                     files={"file": ("pytest-root-upload.txt", b"data")},
                      timeout=10)
         assert r.status_code == 403
+        r = web.get(f"{FILES}/list", params={"path": ""}, timeout=10)
+        names = [e["name"] for e in r.json()["entries"]]
+        assert "pytest-root-upload.txt" not in names

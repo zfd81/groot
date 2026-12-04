@@ -55,8 +55,8 @@ func randomString(n int) string {
 //
 // 当拼装结果超过 64 字符（memory_chats.chat_id 为 VARCHAR(64)）时，父前缀替换为
 // 紧凑形式：`p` + sha256(parentChatID)[:8] 的十六进制，共 17 个字符，子 ID 因此仍不超过 64。
-// 前置条件：agentName 不超过 MaxChildAgentNameLen（31 个字符），该上限在子 Agent
-// 注册期（扫描 subagents/ 目录时）强制校验。
+// 前置条件：agentName 不超过 MaxChildAgentNameLen（31 个字符），该上限在 Agent
+// 注册期（扫描 agents/ 目录时）强制校验。
 //
 // 实现说明：纯随机 4 字符在同毫秒高频生成下存在生日悖论碰撞风险（36^4≈1.68M），
 // 因此采用「每毫秒随机起点 + 同毫秒内严格自增」策略：random4 = base36((offset+counter) mod 36^4, 4)。

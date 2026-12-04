@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zfd81/groot/internal/agentdir"
 	"github.com/zfd81/groot/internal/repo"
 )
 
@@ -188,8 +189,64 @@ func (m *localSyncManager) Pull(paths []string) error {
 			return fmt.Errorf("sync pull delete %s: %w", rel, err)
 		}
 		pruneEmptyDirs(m.homeDir, filepath.Dir(localPath))
+		// Agent 的定义文件被删除即该 Agent 整体被移除：它的 mcp/、skills/ 不再受保留规则
+		// 约束，此前因 agent.md 尚在而留下的空目录在这里补清理。
+		if agentDir, ok := removedAgentDir(rel); ok {
+			for _, sub := range []string{agentdir.MCPDir, agentdir.SkillsDir} {
+				pruneEmptyDirs(m.homeDir, filepath.Join(m.homeDir, filepath.FromSlash(agentDir), sub))
+			}
+		}
 	}
 	return nil
+}
+
+// agentFixedDir 判断 rel 是否是某个 Agent 由运行时按固定名称读取的目录：
+// agents/<name>、agents/<name>/mcp 或 agents/<name>/skills。是则返回 <name>。
+func agentFixedDir(rel string) (name string, ok bool) {
+	parts := strings.Split(rel, "/")
+	if len(parts) < 2 || parts[0] != agentdir.AgentsDir || parts[1] == "" {
+		return "", false
+	}
+	switch len(parts) {
+	case 2:
+		return parts[1], true
+	case 3:
+		if parts[2] == agentdir.MCPDir || parts[2] == agentdir.SkillsDir {
+			return parts[1], true
+		}
+	}
+	return "", false
+}
+
+// keepAgentDir 判断空目录 rel 是否必须保留：
+//   - 默认 Agent 的 agents/groot、agents/groot/mcp、agents/groot/skills 始终保留；
+//   - 其它 Agent 的这三个目录在其 agent.md 存在期间保留。
+//
+// 默认 Agent 的名字按大小写不敏感比较：大小写不敏感的文件系统上不同写法是同一个目录，
+// 放宽匹配只会多保留。agent.md 的存在性无法确认（Stat 返回 ErrNotExist 以外的错误）时同样保留。
+func keepAgentDir(homeDir, rel string) bool {
+	name, ok := agentFixedDir(rel)
+	if !ok {
+		return false
+	}
+	if strings.EqualFold(name, agentdir.MainAgentName) {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(homeDir, agentdir.AgentsDir, name, agentdir.DefinitionFile))
+	return err == nil || !errors.Is(err, fs.ErrNotExist)
+}
+
+// removedAgentDir 判断被删除的 rel 是否是非默认 Agent 的定义文件
+// agents/<name>/agent.md，是则返回该 Agent 的目录 agents/<name>。
+func removedAgentDir(rel string) (string, bool) {
+	parts := strings.Split(rel, "/")
+	if len(parts) != 3 || parts[0] != agentdir.AgentsDir || parts[2] != agentdir.DefinitionFile {
+		return "", false
+	}
+	if parts[1] == "" || strings.EqualFold(parts[1], agentdir.MainAgentName) {
+		return "", false
+	}
+	return parts[0] + "/" + parts[1], true
 }
 
 // underSyncRoot 判断 rel 是否严格位于某个白名单根之下。
@@ -206,14 +263,17 @@ func underSyncRoot(rel string) bool {
 
 // pruneEmptyDirs 从 dir 起向上逐级删除变空的目录,只清理严格位于白名单根之下的
 // 空目录:白名单根自身、homeDir 自身、以及 homeDir 之外的目录永不删除。
-// 目录非空或删除失败即停止,不返回错误:清理失败不应让 pull 整体失败。
+// Agent 的固定目录按 keepAgentDir 的规则保留:默认 Agent 的目录及其 mcp/、skills/
+// 始终保留,其它 Agent 的在 agent.md 存在期间保留。
+// 目录非空、需要保留或删除失败即停止,不返回错误:清理失败不应让 pull 整体失败。
 func pruneEmptyDirs(homeDir, dir string) {
 	for {
 		rel, err := filepath.Rel(homeDir, dir)
 		if err != nil {
 			return
 		}
-		if !underSyncRoot(filepath.ToSlash(rel)) {
+		rel = filepath.ToSlash(rel)
+		if !underSyncRoot(rel) || keepAgentDir(homeDir, rel) {
 			return
 		}
 		entries, err := os.ReadDir(dir)

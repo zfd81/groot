@@ -31,7 +31,7 @@ Groot 是面向业务系统的 AI Agent 服务。通过 REST API 接入，让你
 | **多轮对话** | 支持会话（Session）概念，同一会话内可进行多轮对话，Agent 自动记住历史上下文 |
 | **自然语言交互** | 接收文字指令与图片、音频、文本类文件等内容片段，无需编写代码逻辑，AI 自动理解意图 |
 | **智能决策执行** | 自动判断意图，自主选择调用 Skills 或 MCP 工具完成任务 |
-| **多 Agent 协作** | 支持声明子 Agent，主 Agent 自动编排调度，也可直连指定子 Agent（Solo 模式） |
+| **多 Agent 协作** | 所有 Agent（含默认 Agent `groot`）使用同一种定义；任何 Agent 都可作为请求的执行者，并按定义声明的范围把任务委派给其他 Agent，支持多层委派 |
 | **多模型切换** | 支持创建多个 LLM 模型（Web UI 管理），按请求通过 `model` 字段指定，Web 界面可视化切换 |
 | **OpenAI 兼容接口** | 对话、模型列表、语音、图片接口遵循 OpenAI 的路径、请求与响应形状，可直接使用 OpenAI 官方 SDK 接入（`base_url` 指向 Groot 即可） |
 | **流式进度反馈** | 实时返回执行过程和结果，调用方全程可见 |
@@ -46,8 +46,8 @@ Groot 是面向业务系统的 AI Agent 服务。通过 REST API 接入，让你
 
 **会话（Session）：**
 - 会话是多轮对话的容器，每个会话有唯一的 `session_id`
-- 会话内用户直接发起的问答共享历史上下文，Agent 能记住之前的交流。直接或轮流指定不同子 Agent（Solo）不会切断上下文
-- 主 Agent 内部调用子 Agent 的执行记录独立于用户问答，不额外占用会话轮次、不混入普通历史，也不会直接拼给后续模型的上下文
+- 会话内用户直接发起的问答共享历史上下文，Agent 能记住之前的交流。轮流指定不同的 Agent 作为执行者，上下文保持连续
+- 后续对话的上下文只由此前各轮的用户指令与顶层执行者的最终回答组成。被委派执行的记录独立于用户问答，不占用会话轮次、不进入普通历史，也不进入后续模型的上下文
 - 会话可以按“只归组留档”的方式使用：请求带 `no_history: true` 时，对话照常归入会话并按轮次留档，但服务端不把该会话的历史作为上下文，每轮独立回答
 - 会话数据统一存储在数据库中（默认 SQLite，可切换 MySQL/PostgreSQL）
 
@@ -197,18 +197,19 @@ Groot 启动时会创建一个工作目录（Home 目录），默认位置为 `~
 ```
 {GROOT_HOME}/
 ├── bootstrap.yaml                 # 配置文件（服务、日志、数据库连接等启动配置）
-├── GROOT.md                       # 项目规范文件（自动注入系统指令）
 ├── groot.db                       # SQLite 数据库文件（默认模式；MySQL/PG 模式下无此文件）
-├── skills/                        # Skills 目录
-│   └── {skill-name}/SKILL.md      # Skill 定义文件
-├── mcp/                           # MCP 配置目录
-│   └── {mcp-name}.json            # MCP 配置文件
-├── subagents/                     # 子 Agent 目录
-│   └── {agent-name}/              # 单个子 Agent
-│       ├── agent.md               # 子 Agent 定义文件（frontmatter + 系统提示词）
-│       ├── mcp/                   # 子 Agent 专属 MCP 配置（可选）
+├── agents/                        # 全部 Agent 的定义目录
+│   ├── groot/                     # 默认 Agent
+│   │   ├── agent.md               # 定义文件，正文是系统提示词
+│   │   ├── mcp/                   # 该 Agent 的 MCP 配置
+│   │   │   └── {mcp-name}.json
+│   │   └── skills/                # 该 Agent 的 Skills
+│   │       └── {skill-name}/SKILL.md
+│   └── {agent-name}/              # 其他 Agent，目录名即 Agent 名
+│       ├── agent.md               # 定义文件（frontmatter + 系统提示词）
+│       ├── mcp/
 │       │   └── {mcp-name}.json
-│       └── skills/                # 子 Agent 专属 Skills（可选）
+│       └── skills/
 │           └── {skill-name}/SKILL.md
 ├── plugins/                       # Python 插件根目录（groot plugins init 创建布局）
 │   ├── plugin.yaml                # 全局配置（启动/请求超时、插件权限点）
@@ -230,10 +231,11 @@ Groot 启动时会创建一个工作目录（Home 目录），默认位置为 `~
 | 目录/文件 | 说明 |
 |----------|------|
 | `bootstrap.yaml` | 启动配置文件（服务监听、日志、数据库连接等），业务配置在 Web 设置面板中维护；默认全注释即 SQLite 本地模式 |
-| `GROOT.md` | 项目规范文件，自动注入系统指令最前面，支持热加载 |
-| `skills/` | Skills 定义目录（固定位置），支持热插拔 |
-| `mcp/` | MCP 工具配置目录（固定位置），修改需重启服务 |
-| `subagents/` | 子 Agent 定义目录（固定位置），存放各子 Agent 的 `agent.md` 与专属 mcp/skills |
+| `agents/` | 全部 Agent 的定义目录（固定位置），一级目录名即 Agent 名，详见 [5.3 多 Agent](#53-多-agent) |
+| `agents/groot/` | 默认 Agent 的目录，启动时缺失会自动创建 |
+| `agents/{name}/agent.md` | Agent 定义文件，正文是系统提示词；启动时加载，修改后重启服务生效 |
+| `agents/{name}/skills/` | 该 Agent 的 Skills 定义目录，支持热插拔 |
+| `agents/{name}/mcp/` | 该 Agent 的 MCP 工具配置目录，修改需重启服务 |
 | `plugins/` | Python 插件根目录（固定位置），`groot plugins init` 创建布局，详见 [7.8](#78-python-插件---插件托管与-pluginsname) |
 
 **可配置目录（支持相对/绝对路径）：**
@@ -242,7 +244,7 @@ Groot 启动时会创建一个工作目录（Home 目录），默认位置为 `~
 |----------|------|
 | `logs/` | 日志存储目录（默认位置），可通过 `logging.file.directory` 配置 |
 
-> **说明：** `logs` 目录支持通过配置文件修改位置，详见 [四、配置详解](#四配置详解)。固定目录（skills/mcp/subagents）位置不可更改。
+> **说明：** `logs` 目录支持通过配置文件修改位置，详见 [四、配置详解](#四配置详解)。固定目录（`agents/` 及各 Agent 目录下的 `mcp/`、`skills/`）位置不可更改。
 
 ### 2.5 工作目录配置方式
 
@@ -281,7 +283,7 @@ export DEEPSEEK_API_KEY="sk-xxxx"
 
 `bootstrap.yaml` 中所有配置项均已注释并标注默认值，按需取消注释即可；改动本文件需重启服务生效。
 
-> **业务配置不在配置文件中**：模型、限流、附件限制、记忆、推理循环、子 Agent、定时任务开关等业务配置存放在数据库配置表中，登录 Web 界面后在设置面板中维护，保存即生效。模型配置在 设置 → 模型，其余业务配置在 设置 → 配置。
+> **业务配置不在配置文件中**：模型、限流、附件限制、记忆、推理循环、委派、定时任务开关等业务配置存放在数据库配置表中，登录 Web 界面后在设置面板中维护，保存即生效。模型配置在 设置 → 模型，其余业务配置在 设置 → 配置。
 
 > 完整配置项说明见 [四、配置详解](#四配置详解)，数据库配置见 [4.7 数据库配置（bootstrap.yaml）](#47-数据库配置bootstrapyaml)。
 
@@ -312,7 +314,7 @@ kill -SIGTERM <pid>
 groot init
 ```
 
-初始化会在 `~/.groot` 下生成 `bootstrap.yaml`（全注释模板，权限 0600）、`GROOT.md` 及资源目录（skills/mcp/subagents/logs）。JWT 签名密钥由服务首次启动时自动生成并存入数据库，init 不生成密钥。数据默认使用 SQLite 本地存储，零配置即可运行；如需 MySQL/PostgreSQL，见 [4.7 数据库配置](#47-数据库配置bootstrapyaml)。如需 Python 插件能力，执行 `groot plugins init` 创建布局、共享虚拟环境并安装基础依赖（可选）。
+初始化会在 `~/.groot` 下生成 `bootstrap.yaml`（全注释模板，权限 0600）、默认 Agent 的目录 `agents/groot/`（含空的 `agent.md` 与 `mcp/`、`skills/`）以及 `logs/`。JWT 签名密钥由服务首次启动时自动生成并存入数据库，init 不生成密钥。数据默认使用 SQLite 本地存储，零配置即可运行；如需 MySQL/PostgreSQL，见 [4.7 数据库配置](#47-数据库配置bootstrapyaml)。如需 Python 插件能力，执行 `groot plugins init` 创建布局、共享虚拟环境并安装基础依赖（可选）。
 
 ### 3.2 启动服务
 
@@ -349,7 +351,7 @@ http://localhost:8080/ui/
 |------|------|
 | 通用 | 界面语言（中文/English）、外观主题（浅色/深色/跟随系统）、运行环境信息（工作目录、数据库类型、日志目录） |
 | 模型 | 模型管理（创建、编辑、删除、启用/禁用、测试连接、设置默认对话 / ASR / 视觉 / TTS 模型），见 [3.4 创建模型](#34-创建模型) |
-| Agents | 以卡片展示主 Agent 与所有子 Agent，每个卡片可查看定义文件（`GROOT.md` / `agent.md`）、Skills 列表和 MCP 工具 |
+| Agents | 以卡片展示全部 Agent（`groot` 在首位），每个卡片显示可委派名单，并可查看定义文件（`agent.md`）、Skills 列表和 MCP 工具 |
 | API Keys | API Key 管理（创建、查看、复制、删除），见 [3.5 第一次调用](#35-第一次调用) |
 | 集群管理 | 查看集群成员列表（地址、角色、进程 PID、心跳时间，Leader 排首位，当前实例标「本机」）并可重启指定实例；SQLite 单机多实例与 MySQL/PostgreSQL 集群均适用 |
 | 修改密码 | 修改登录密码 |
@@ -419,13 +421,15 @@ curl -X POST http://localhost:8080/chat/completions \
 老版本使用 `config.yaml` + `env.yaml` 两个配置文件。升级到当前版本无需手工迁移，新版本服务在原工作目录上**首次启动时自动完成迁移**：
 
 - `config.yaml` 中的启动项（server、logging 等）与 `env.yaml` 中的 `database` 节合并生成 `bootstrap.yaml`
-- 业务配置项（记忆、推理循环、子 Agent、附件、限流、定时任务开关等）与 JWT 签名密钥迁入数据库配置表，此后经 Web 设置面板维护
+- 业务配置项（记忆、推理循环、委派、附件、限流、定时任务开关等）与 JWT 签名密钥迁入数据库配置表，此后经 Web 设置面板维护
 - 老文件 `config.yaml`、`env.yaml` 原地保留但不再生效（文件面板中以只读展示），确认迁移无误后可自行删除
 - JWT 签名密钥原样迁入配置表，**已签发的 API Key 不受影响**，无需重新创建
 - 单进程运行参数 `--single-process` 已移除，Groot 仅以「监督进程 + 工作进程」双进程方式运行；启动脚本中仍带该参数会在参数解析阶段报错（退出码 2），删除该参数即可
 - 老配置中的 `message` 节（队列参数与 webhook / email 渠道）不再使用，迁移时忽略；定时任务改由 LLM 调用 MCP 发送通知，通知配置为 `["webhook"]` 这类渠道列表的老任务升级后视为不通知，需重新描述通知要求（见 [Q11](#q11-如何让定时任务发通知)）
 
 如迁移结果不符合预期，删除生成的 `bootstrap.yaml` 后重启服务即可重新触发文件侧迁移（配置表中已有的键不会被覆盖）。
+
+工作目录中的 `GROOT.md` 与根目录下的 `skills/`、`mcp/`、`subagents/` 不会自动迁移，需按 [附录 E.2](#e2-从旧目录布局手工搬移) 的步骤手工搬到 `agents/` 下。
 
 ---
 
@@ -439,7 +443,7 @@ curl -X POST http://localhost:8080/chat/completions \
 
 未初始化直接启动会报错并提示先运行 `groot init`。
 
-业务配置（模型、记忆、推理循环、子 Agent、附件、限流、定时任务开关等）不在配置文件中，存放于数据库配置表，登录 Web 界面后在设置面板中维护，保存即生效（见 [4.3 配置字段详解](#43-配置字段详解)）。
+业务配置（模型、记忆、推理循环、委派、附件、限流、定时任务开关等）不在配置文件中，存放于数据库配置表，登录 Web 界面后在设置面板中维护，保存即生效（见 [4.3 配置字段详解](#43-配置字段详解)）。
 
 ### 4.2 完整配置文件示例
 
@@ -534,7 +538,7 @@ security:
 
 > **从旧版本升级**：原 `config.yaml` 中的 `llm` 配置不再生效，需登录 Web UI 在 设置 → 模型 中重新创建模型。
 
-> **目录固定**：Skills 目录固定为 `{GROOT_HOME}/skills`，无需配置。Skills 热插拔天然支持，无需配置开关。
+> **目录固定**：每个 Agent 的 Skills 目录固定为 `{GROOT_HOME}/agents/{name}/skills`，无需配置。Skills 热插拔天然支持，无需配置开关。
 
 #### Schedule 配置
 
@@ -593,7 +597,7 @@ security:
 
 #### 业务配置（Web 设置面板）
 
-记忆、推理循环、子 Agent、附件、限流、认证与定时任务开关等业务配置存放在数据库配置表中，登录 Web 界面后在 **设置 → 配置** 中按分组维护，**保存即生效**，无需重启（「认证」分组例外：启动时读取一次，改动需重启生效）。集群部署时各节点共享同一数据库，业务配置天然共享同一份值。
+记忆、推理循环、委派、附件、限流、认证与定时任务开关等业务配置存放在数据库配置表中，登录 Web 界面后在 **设置 → 配置** 中按分组维护，**保存即生效**，无需重启（「认证」分组例外：启动时读取一次，改动需重启生效）。集群部署时各节点共享同一数据库，业务配置天然共享同一份值。
 
 | 面板分组 | 面板项 | 默认值 | 说明 |
 |------|------|------|------|
@@ -601,10 +605,11 @@ security:
 | 推理循环 | 最大迭代次数 | `20` | 单次任务中「思考—调用工具」的最多轮数（ReAct 循环） |
 | 推理循环 | 单步超时（秒） | `60` | 一次模型调用的最长等待时间 |
 | 推理循环 | 错误重试次数 | `2` | 单步失败后的重试次数，`0` 表示不重试 |
-| 子 Agent | 并发上限 | `5` | 同时运行的子 Agent 数上限（全局 semaphore，超出 FIFO 排队），对保存后新发起的调用生效 |
-| 子 Agent | 执行超时 | `5m` | 子 Agent 单次执行的时限（Go duration 格式，如 `5m`/`90s`，排队不计入） |
-| 子 Agent | 任务描述上限 | `16000` | `call_agent` 工具 `task` 参数最大字符数；超出时返回可纠正的工具结果，告知模型该上限与实际长度，模型可缩短后重试 |
-| 子 Agent | 返回结果上限 | `8000` | 子 Agent 返回内容的最大字符数，超出截断并附警告 |
+| 委派 | 并发上限 | `5` | 同时运行的被委派执行数上限（全实例共享，超出时排队），对保存后新发起的委派生效 |
+| 委派 | 委派层数上限 | `3` | 顶层执行之下允许的委派层数（`max_depth`），取值 1 到 10，对保存后的下一次请求生效 |
+| 委派 | 执行超时 | `5m` | 单次委派的执行时限（Go duration 格式，如 `5m`/`90s`，排队不计入） |
+| 委派 | 任务描述上限 | `16000` | `call_agent` 工具 `task` 参数最大字符数；超出时返回可纠正的工具结果，告知模型该上限与实际长度，模型可缩短后重试 |
+| 委派 | 返回结果上限 | `8000` | 委派结果的最大字符数，超出截断并附警告 |
 | 附件 | 单文件上限（MB） | `50` | 单个附件允许的最大体积 |
 | 附件 | 单次合计上限（MB） | `100` | 一次上传所有附件的体积之和上限 |
 | 附件 | 单次数量上限 | `10` | 一次最多上传的附件个数 |
@@ -619,7 +624,7 @@ security:
 
 > **说明：**
 > - 定时任务的通知不在设置面板中配置：创建任务时用自然语言描述通知要求，由 LLM 调用已配置的 MCP 工具发送，见 [Q11](#q11-如何让定时任务发通知)
-> - 子 Agent 的目录、`agent.md` 与专属 mcp/skills 配置放在 `{GROOT_HOME}/subagents/<name>/` 下，详见 [五、扩展能力](#五扩展能力) 中的「5.3 多 Agent」
+> - 「委派」分组是 Agent 之间委派的参数；每个 Agent 的 `agent.md`、MCP 与 Skills 配置放在 `{GROOT_HOME}/agents/<name>/` 下，详见 [五、扩展能力](#五扩展能力) 中的「5.3 多 Agent」
 > - 语音输入在 **设置 → 通用** 的「语音输入」分组中维护，同样存放于配置表。在设置中选定识别模型后，聊天输入框即显示话筒按钮；取消选择后按钮隐藏。该模型只作用于 Web 界面的语音输入。浏览器只允许在安全上下文中使用麦克风：通过 `http://` 访问非 `localhost` 地址时无法录音，请改用 HTTPS 或 `localhost` 访问
 > - 语音朗读（文本转语音）在 **设置 → 通用** 的「语音朗读」分组中维护，两个字段存放于配置表：`speech.voice` 音色（音色名，不同模型可选值不同，如 OpenAI 系的 `alloy`、Qwen3-TTS 的 `vivian`，合成时作为规范字段 `voice` 下发）、`speech.instructions` 风格指令（朗读风格描述，仅支持指令的模型有效）。留空的字段不下发给 TTS 上游，由模型取默认行为。这些值只作用于 Web 界面的朗读，对外接口 `/audio/speech` 由调用方自行传参。旧版本保存的风格指令（配置键 `speech.instruct`）不会自动迁移，升级后请在设置页重新填写
 
@@ -654,9 +659,9 @@ logging:
 
 | 目录 | 位置 | 说明 |
 |------|------|------|
-| `skills` | `{GROOT_HOME}/skills` | Skills 定义目录 |
-| `mcp` | `{GROOT_HOME}/mcp` | MCP 配置目录 |
-| `subagents` | `{GROOT_HOME}/subagents` | 子 Agent 定义目录 |
+| `agents` | `{GROOT_HOME}/agents` | 全部 Agent 的定义目录，一级目录名即 Agent 名 |
+| `skills` | `{GROOT_HOME}/agents/{name}/skills` | 该 Agent 的 Skills 定义目录 |
+| `mcp` | `{GROOT_HOME}/agents/{name}/mcp` | 该 Agent 的 MCP 配置目录 |
 
 ### 4.5 权限说明
 
@@ -664,7 +669,7 @@ logging:
 |------|---------|------|
 | `chat` | POST /chat/completions、GET /models、POST /chat/{sid}/{cid}/stop、POST /audio/transcriptions、POST /audio/speech、POST /image/understanding | 执行对话、列出模型、中止对话、音频转录、文本转语音、图片解析 |
 | `status` | GET /chat/status/{sid} | 查询对话状态 |
-| `detail` | GET /chat/{sid}、GET /chat/{sid}/{cid} | 查询对话详情 |
+| `detail` | GET /chat/{sid}、GET /chat/{sid}/{cid}、GET /chat/{sid}/{cid}/executions | 查询对话详情与委派树 |
 | `session` | GET /sess/{sid}、PATCH /sess/{sid}、GET /sess/search | 查询会话详情、重命名会话、搜索历史对话 |
 | `history` | GET /sess/history | 查询会话列表 |
 | `delete` | DELETE /sess/{sid} | 删除会话及其全部对话记录 |
@@ -680,7 +685,7 @@ groot 面向多个业务系统后端提供服务，会话按（租户，用户�
 
 - **租户由 API Key 决定**：每个 API Key 创建时绑定一个租户标识（1 到 64 个字符，仅限字母、数字、下划线、短横线），多把 Key 可以属于同一租户，便于轮换 Key 而不影响会话归属。租户不可通过请求头指定或覆盖。
 - **用户由调用方声明**：业务系统完成自身用户鉴权后，在每个请求中声明当前用户（格式要求同租户标识）：`POST /chat/completions` 用请求体字段 `user`，其余会话类接口用请求头 `user`。groot 信任持有有效 Key 的调用方对用户的声明。
-- **会话类接口**（`POST /chat/completions`、`POST /chat/{sid}/{cid}/stop`、`GET /chat/status/{sid}`、`GET /chat/{sid}`、`GET /chat/{sid}/{cid}`、`GET /sess/{sid}`、`PATCH /sess/{sid}`、`DELETE /sess/{sid}`、`GET /sess/history`、`GET /sess/search`）要求完整归属：Key 未绑定租户返回 `403`，错误码 `tenant_not_bound`（消息"API Key 未绑定租户"）；`user` 缺失或非法返回 `400 invalid_request`（消息"缺少或非法的 user"）。
+- **会话类接口**（`POST /chat/completions`、`POST /chat/{sid}/{cid}/stop`、`GET /chat/status/{sid}`、`GET /chat/{sid}`、`GET /chat/{sid}/{cid}`、`GET /chat/{sid}/{cid}/executions`、`GET /sess/{sid}`、`PATCH /sess/{sid}`、`DELETE /sess/{sid}`、`GET /sess/history`、`GET /sess/search`）要求完整归属：Key 未绑定租户返回 `403`，错误码 `tenant_not_bound`（消息"API Key 未绑定租户"）；`user` 缺失或非法返回 `400 invalid_request`（消息"缺少或非法的 user"）。
 - **归属不符等同于不存在**：读取或续写他人会话时，接口的可观测行为与会话不存在完全一致（`/chat/completions` 续聊生成新 session_id，`/chat/status` 返回 `idle`，详情、中止、重命名、删除接口返回 404），不泄漏会话 ID 是否真实存在。列表与搜索只返回当前归属的会话。
 - `/audio/transcriptions`、`/audio/speech`、`/image/understanding`、`/models`、`/schedule/*` 与会话无关，不要求 `user`。
 - 通过 Web 界面登录的管理员不受租户与用户隔离限制，可查看、重命名、中止、删除全部会话；定时任务产生的会话归属为空，只能由 Web 管理员查看、重命名与删除。
@@ -689,16 +694,16 @@ groot 面向多个业务系统后端提供服务，会话按（租户，用户�
 
 **支持热更新的配置：**
 - 模型配置：存储在数据库中，Web 界面（设置 → 模型）增删改立即生效
-- 业务配置（记忆、推理循环、子 Agent、附件、限流、定时任务开关）：在 Web 设置面板「配置」分区调整，保存即生效
+- 业务配置（记忆、推理循环、委派、附件、限流、定时任务开关）：在 Web 设置面板「配置」分区调整，保存即生效
 - Skills 配置：修改 SKILL.md 文件自动生效
-- GROOT.md：每次对话按需读取，修改后下次对话自动生效
 - API Key：创建后立即可用，删除后立即失效
 
 **不支持热更新的配置：**
 - `bootstrap.yaml` 的全部配置项（Agent 元信息、Server、Logging、数据库连接、Schedule 的 `max_concurrent_tasks` / `sync_interval`、Rate Limit 的 `cleanup_interval`）需重启服务
 - JWT 签名密钥（设置面板 **设置 → 配置 → 认证** 分组维护，存于数据库配置表，启动时读取一次）需重启服务
-- MCP 配置：修改 `{GROOT_HOME}/mcp/*.json` 文件需重启服务
-- 子 Agent 定义（`subagents/<name>/agent.md`）及其专属 MCP 需重启服务
+- MCP 配置：修改 `{GROOT_HOME}/agents/<name>/mcp/*.json` 文件需重启服务
+- Agent 的集合：在 `agents/` 下新增、删除、改名 Agent 目录需重启服务
+- Agent 定义（`agents/<name>/agent.md` 的正文、`description`、`model`、`agents`）：启动时加载，修改后需重启服务
 
 > 重启可在 Web 界面 **设置 → 集群管理** 中完成，无需登录服务器，见 [Q12](#q12-配置修改后需要重启吗)。
 
@@ -753,8 +758,8 @@ database:
 - `bootstrap.yaml` 中同一时间只能存在一个 `database` 节（MySQL/PostgreSQL 二选一）
 - 数据库连接只认 `bootstrap.yaml` 的 `database` 节；老部署迁移遗留的 `env.yaml` 不再生效（见 [3.6 从老版本升级](#36-从老版本升级)）
 - 多实例共享同一数据库即组成集群（SQLite 模式下为同一台机器上的多个实例，MySQL/PostgreSQL 模式下可跨主机），自动进行 Leader 选举（Leader 负责定时任务调度）；成员状态可在 Web 界面 **设置 → 集群管理** 中查看，并可在该面板重启指定实例
-- MySQL/PostgreSQL 模式下可在 Web 工作空间面板中将 skills、subagents、mcp 等配置资源在本地目录与数据库之间同步，详见 [4.7.1 配置同步](#471-配置同步web-工作空间)
-- 启动时创建尚不存在的表和索引。针对 `memory_chats.parent_chat_id`，允许一次专门的幂等补列与可确认的内部委派父子关系回填；不删除记录或整库重建。其他表结构仍遵循既有只新建规则，若需变更需按项目规范处理旧库，而不是自动搭建通用迁移机制。只新建模式下其他表结构的处理说明：
+- MySQL/PostgreSQL 模式下可在 Web 工作空间面板中将 `agents/` 下的配置资源（各 Agent 的 `agent.md`、MCP 配置与 Skills）在本地目录与数据库之间同步，详见 [4.7.1 配置同步](#471-配置同步web-工作空间)
+- 启动时创建尚不存在的表和索引。针对 `memory_chats.parent_chat_id`，允许一次专门的幂等补列与可确认的内部委派父子关系回填；针对 `memory_chats.root_chat_id`，执行幂等补列并建立索引，既有记录的值为空字符串、不回填；不删除记录或整库重建。其他表结构仍遵循既有只新建规则，若需变更需按项目规范处理旧库，而不是自动搭建通用迁移机制。只新建模式下其他表结构的处理说明：
   - SQLite：删除 `{GROOT_HOME}/groot.db`、`groot.db-shm`、`groot.db-wal`
   - MySQL / PostgreSQL：`DROP DATABASE <库名>` 后重新 `CREATE DATABASE <库名>`
 
@@ -762,7 +767,7 @@ database:
 
 #### 4.7.1 配置同步（Web 工作空间）
 
-在 MySQL/PostgreSQL 模式下（需配置 `~/.groot/bootstrap.yaml` 中的 `database` 节），集群共享的配置资源（skills、subagents、mcp、GROOT.md）以数据库中的镜像为准，通过 Web 工作空间面板在本地工作目录与数据库之间同步：面板工具栏的同步按钮比较全部白名单资源，文件树的行菜单可只比较单个资源。对话框列出差异清单后，由使用者选择推送方向：
+在 MySQL/PostgreSQL 模式下（需配置 `~/.groot/bootstrap.yaml` 中的 `database` 节），集群共享的配置资源以数据库中的镜像为准，通过 Web 工作空间面板在本地工作目录与数据库之间同步。同步白名单的根是 `agents`，即各 Agent 的 `agent.md`、`mcp/` 与 `skills/`。面板工具栏的同步按钮比较全部白名单资源，文件树的行菜单可只比较单个资源；Skill 以目录为同步单位，`agents/<agent>/skills/<skill>` 是可操作的最小单元，其下的单个文件不可单独同步。对话框列出差异清单后，由使用者选择推送方向：
 
 | 状态 | 含义 |
 |---|---|
@@ -773,24 +778,24 @@ database:
 - **推送**：将勾选的本地文件写入数据库（本地独有 → 新增记录；内容不同 → 覆盖远端；数据库独有 → 删除远端记录）
 - **拉取**：将勾选的数据库记录写入本地（数据库独有 → 新增本地文件；内容不同 → 覆盖本地；本地独有 → 删除本地文件）
 
-数据库中被删除的资源保留删除标记，因此「本地独有」会进一步标注是否为他人删除。操作将删除文件时（推送删除数据库记录、拉取删除本地文件）对话框会二次确认并告知数量。变更 `mcp/`、`subagents/` 下的内容需重启服务才生效，拉取后对话框会提示；可在 **设置 → 集群管理** 中直接重启对应实例。从数据库拉取会覆盖本地文件并关闭面板中已打开的文件。SQLite 模式（单机）下配置直接读取本地文件，面板中不提供同步入口。
+数据库中被删除的资源保留删除标记，因此「本地独有」会进一步标注是否为他人删除。操作将删除文件时（推送删除数据库记录、拉取删除本地文件）对话框会二次确认并告知数量。拉取后需要重启服务才生效的变更有三类：Agent 目录的新增或删除、`agents/<name>/mcp` 下的任何变更、`agent.md` 的任何变更（新增、修改、删除）；`skills/` 下的变更不需要重启。存在需要重启的变更时对话框会提示；可在 **设置 → 集群管理** 中直接重启对应实例。从数据库拉取会覆盖本地文件并关闭面板中已打开的文件。SQLite 模式（单机）下配置直接读取本地文件，面板中不提供同步入口。
 
 > **配置不经文件同步**：业务配置存放在数据库配置表中，各节点连同一个库即读到同一份值，天然共享；`bootstrap.yaml` 描述的是单节点自身的环境（本机端口、日志目录、数据库地址），各节点内容本就允许不同，因此不在同步范围内。
 
 ---
 
-### 4.8 项目规范文件（GROOT.md）
+### 4.8 默认 Agent 的系统提示词（agents/groot/agent.md）
 
-Groot 支持在 `{GROOT_HOME}/GROOT.md` 文件中定义项目规范，这些规范会自动注入到每次对话的系统指令最前面。
+`{GROOT_HOME}/agents/groot/agent.md` 是默认 Agent `groot` 的定义文件，正文是它的系统提示词，适合写入项目规范、回答风格与工作目标。
 
 **功能特点：**
-- 无需配置开关，默认启用
-- 修改后下次对话自动生效（按需读取，无需重启）
-- 内容始终位于系统指令最前面，优先级最高
+- `groot init` 生成空文件，按需填写；文件为空或缺失时 `groot` 以空的系统提示词执行
+- 服务启动时加载，修改后重启服务生效
+- 可以只写正文；需要指定模型或收窄可委派范围时，在文件开头加 YAML frontmatter（字段见 [5.3.1](#531-目录与定义文件)）
 
 **使用示例：**
 
-在 `~/.groot/GROOT.md` 中写入：
+在 `~/.groot/agents/groot/agent.md` 中写入：
 
 ```markdown
 # 项目规范
@@ -800,16 +805,17 @@ Groot 支持在 `{GROOT_HOME}/GROOT.md` 文件中定义项目规范，这些规�
 - 优先使用已安装的工具
 ```
 
-Groot 每次对话都会自动将这些规范注入系统指令，无需每次手动指定。
+由 `groot` 执行的每次对话都以这段正文作为系统提示词的开头，无需每次手动指定。
 
-**系统指令构建顺序：**
+**系统提示词的拼接顺序：**
 
 ```
-GROOT.md（按需读取）
+agent.md 正文
 → 调用方系统提示（messages 中 role=system 的消息）
-→ Skills 指令
-→ 执行规则
+→ 委派说明（本次执行持有 call_agent 时）
 ```
+
+空段落跳过；Skill 的使用说明由 Skill 能力另行附加。其他 Agent 的 `agent.md` 按同样的顺序拼接，见 [5.3 多 Agent](#53-多-agent)。
 
 ---
 
@@ -819,12 +825,12 @@ GROOT.md（按需读取）
 
 ### 5.1 Skills 配置
 
-Skills 目录固定位于 `{GROOT_HOME}/skills`，无需在配置文件中指定。
+每个 Agent 的 Skills 目录固定位于 `{GROOT_HOME}/agents/{name}/skills`，无需在配置文件中指定；默认 Agent 的 Skills 位于 `agents/groot/skills`。一个 Agent 只能使用自己目录下的 Skills。
 
 #### 5.1.1 Skills 目录结构
 
 ```
-{GROOT_HOME}/skills/
+{GROOT_HOME}/agents/groot/skills/
 ├── pdf_analyzer/
 │   └── SKILL.md
 ├── code_generator/
@@ -882,10 +888,10 @@ Skills 热插拔由 eino Backend 无缓存设计天然支持，无需配置或�
 
 #### 5.2.1 MCP 配置目录（固定位置）
 
-MCP 配置目录固定位于 `{GROOT_HOME}/mcp`，无需在配置文件中指定。
+每个 Agent 的 MCP 配置目录固定位于 `{GROOT_HOME}/agents/{name}/mcp`，无需在配置文件中指定；默认 Agent 的 MCP 配置位于 `agents/groot/mcp`。一个 Agent 只能使用自己目录下配置的 MCP 工具。
 
 ```
-{GROOT_HOME}/mcp/
+{GROOT_HOME}/agents/groot/mcp/
 ├── database_tool.json     # 数据库查询工具（stdio 类型）
 ├── web_parser.json        # 网页解析服务（sse 类型）
 └── web_search.json        # 网络搜索服务（streamable_http 类型）
@@ -981,143 +987,289 @@ MCP 配置目录固定位于 `{GROOT_HOME}/mcp`，无需在配置文件中指定
 
 ### 5.3 多 Agent
 
-Groot 支持在 `~/.groot/subagents/` 下声明子 Agent，每个子 Agent 拥有独立的系统提示词、MCP 工具和 Skills。主 Agent（`groot`）可以根据指令自动调度子 Agent，也可由调用方直接指定子 Agent 执行。
+Groot 中的每个 Agent 是磁盘上的一份定义，位于 `{GROOT_HOME}/agents/{name}/`。所有 Agent（含默认 Agent `groot`）使用同一种定义格式，由同一个注册表加载，按同一套规则装配和执行，通过 `call_agent` 工具互相委派，并以同一种记录落库。任何 Agent 都可以作为请求的执行者，也可以把独立任务委派给其他 Agent，被委派的 Agent 还可以继续委派。
 
-#### 5.3.1 目录结构
+`groot` 与其他 Agent 的区别只有五点：
+
+1. 请求未指定 `agent_name` 时由它执行；
+2. 它只发起委派，不接受委派；
+3. 它的 `description` 可以省略；
+4. 它的定义不可删除、不可改名，缺失时启动自动补建；
+5. 内置定时任务工具只注册给它，健康检查接口报告的是它的 Skills 与 MCP 状态。
+
+#### 5.3.1 目录与定义文件
 
 ```
-~/.groot/subagents/db-agent/
-├── agent.md          # 必填：frontmatter 含 description；正文为系统提示词
-├── mcp/              # 可选：专属 MCP 配置（与主 Agent 隔离）
-└── skills/           # 可选：专属 Skills（与主 Agent 隔离）
+{GROOT_HOME}/agents/
+├── groot/                # 默认 Agent
+│   ├── agent.md          # 定义文件，正文是系统提示词
+│   ├── mcp/              # 该 Agent 的 MCP 配置
+│   └── skills/           # 该 Agent 的 Skills
+└── db-agent/             # 目录名即 Agent 名
+    ├── agent.md
+    ├── mcp/
+    └── skills/
 ```
 
-`agent.md` 示例：
+`agents/` 下的一级目录名即 Agent 名，指向目录的符号链接视为目录。每个 Agent 的 MCP 工具与 Skills 只对自己可见；多个 Agent 需要共用同一个 Skill 或 MCP 配置时，使用符号链接。
+
+`agent.md` 由 YAML frontmatter 与 Markdown 正文组成，正文是该 Agent 的系统提示词：
 
 ```markdown
 ---
-description: 数据库查询专家，擅长 SQL 编写与解读
+description: 出行规划，负责拆解行程并汇总结果
 model: kimi-k2.5
+agents: [weather, booking]
 ---
 
-# 数据库 Agent
-
-请直接基于数据库 schema 给出 SQL 查询，避免冗余解释。
+你是出行规划助手……
 ```
 
 frontmatter 字段：
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `description` | 是 | 子 Agent 用途说明，主 Agent 编排时据此选择调用哪个子 Agent |
-| `model` | 否 | 钉死特定模型（覆盖运行期跟随逻辑），值需为 Web UI 中已创建的模型名称；省略时跟随主 Agent 当前 model |
+| `description` | `groot` 可省略，其他 Agent 必填且非空 | 该 Agent 的用途，出现在其他 Agent 的委派清单中，模型据此选择委派对象 |
+| `model` | 否 | 该 Agent 使用的模型名称（Web 界面 设置 → 模型 中配置的名称），优先级见 [5.3.3](#533-模型选择) |
+| `agents` | 否 | 可委派的 Agent 名单，写法见下表 |
 
-注：子 Agent 目录名不能为 `groot`（主 Agent 保留名），且最多 31 个字符。子 chat_id 形如 `{17 位父 chat_id}_{9 位时间}_{4 位随机}_{agent_name}`，固定部分占 33 个字符，而 `memory_chats.chat_id` 为 `VARCHAR(64)`，留给名称的余量正好 31 个字符；超过的目录会在启动期被跳过并记录 ERROR 日志。缺 `description` 或 `agent.md` 的目录同样会在启动期被跳过并记录日志。Web 文件面板的重命名/上传操作不校验该长度限制，请自行保证 `subagents/` 下一级目录名不超过 31 个字符。父 chat ID 过长时（如定时任务），子 chat_id 的父前缀会替换为 17 个字符的固定长度摘要（`p` + 16 位十六进制摘要前缀），保证不超过 64 个字符。
+`agents` 的写法：
 
-#### 5.3.2 调用方式
+| 写法 | 含义 |
+|------|------|
+| 省略该字段 | 可委派给所有其他 Agent |
+| `agents: [a, b]` | 只能委派给 a、b |
+| `agents: []` | 不委派（纯执行者） |
+| `agents:`（写了键但值留空） | 不委派，与 `agents: []` 相同 |
 
-**编排模式（默认）**：主 Agent 通过 `call_agent` 工具描述中的子 Agent 名单与描述自动调度（`groot init` 创建空 `GROOT.md`，不写引导段）：
+"所有其他 Agent"不包含自身，也不包含 `groot`。列表中出现自身、`groot` 或未加载的名字时，该项被忽略并记 ERROR 日志，其余项照常生效。frontmatter 中的其他字段（如 `temperature`、`max_tokens`）不参与装配。
+
+`groot` 的 `agent.md` 允许没有 frontmatter（含空文件）：整个文件视为系统提示词，所有字段取省略值。`groot` 的 frontmatter 未闭合或 YAML 非法时，同样把整个文件视为系统提示词并记 ERROR 日志，默认入口保持可用。其他 Agent 的 `agent.md` 必须有合法的 frontmatter。
+
+**启动时加载：**
+
+- 服务启动时扫描 `agents/`，为每个合法目录加载一个 Agent。`agents/groot/` 或其 `agent.md` 缺失时，启动会创建目录、空的 `agent.md`、`mcp/` 与 `skills/`，`groot` 始终存在。`groot` 的 `agent.md` 存在但读取失败时，`groot` 以空定义加载并记 ERROR 日志。
+- 非 `groot` 的目录出现以下任一情况时被跳过并记 ERROR 日志，不影响其他 Agent 与服务启动：目录名超过 31 个字符、目录名与 `groot` 仅大小写不同、缺少 `agent.md`、`agent.md` 解析失败、缺少 `description`、MCP 或 Skills 资源构建失败。
+- `groot` 的 MCP 或 Skills 资源构建失败时以空工具集加载并记 ERROR 日志。
+- Agent 名最多 31 个字符：Agent 名会拼入被委派执行的 `chat_id`（见[附录 C](#c-id-格式说明)）。Web 文件面板的创建向导与改名会校验该长度；以其他方式创建的目录由启动时的加载规则把关。
+
+**生效时机：**
+
+| 变更 | 生效时机 |
+|------|---------|
+| Agent 目录的新增、删除、改名 | 重启服务后 |
+| `agents/{name}/mcp/` 下的 MCP 配置 | 重启服务后 |
+| `agent.md` 的内容（正文、`description`、`model`、`agents`） | 重启服务后 |
+| `agents/{name}/skills/` 下的 Skill | 下一次调用时 |
+
+`agent.md` 在服务启动时读取并解析一次，执行、委派与 Agent 列表都使用这份已加载的定义，运行期间不读取 `agent.md`：
+
+- 运行期间修改 `agent.md`（包括改成无法解析的内容）：已加载的定义保持原样，重启服务后按新内容加载；届时解析失败的处理见上面的加载规则。
+- 运行期间 `agent.md` 或其目录被删除、改名：该 Agent 仍按启动时加载的定义可用，可以作为执行者，也可以被委派；重启服务后它才从 Agent 列表与可委派名单中消失。
+- `agents` 列表中的自身、`groot` 与未加载的名字被忽略，每项在启动时记一条 ERROR 日志，其余项照常生效。
+- `skills/` 是唯一在运行期间生效的内容：每次请求实时扫描该 Agent 的 `skills/` 目录，目录不存在时视为没有 Skill。
+
+#### 5.3.2 执行者与委派
+
+**指定执行者：** 请求体 `agent_name` 指定本次请求由哪个 Agent 执行；省略或为 `groot` 时由 `groot` 执行，其他值必须是已加载的 Agent，否则返回 HTTP 400，错误码 `unknown_agent`。
 
 ```bash
+# 由 groot 执行，groot 按需委派
 curl -X POST http://localhost:8080/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer 在Web界面创建的APIKey" \
   -d '{"user":"alice","messages":[{"role":"user","content":"查询昨天的订单总金额"}]}'
-```
 
-**Solo 模式**：调用方通过请求体 `agent_name` 直接指定子 Agent，跳过主 Agent 编排：
-
-```bash
+# 由 db-agent 执行
 curl -X POST http://localhost:8080/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer 在Web界面创建的APIKey" \
   -d '{"agent_name":"db-agent","user":"alice","messages":[{"role":"user","content":"查询昨天的订单总金额"}]}'
 ```
 
-`agent_name` 为 `groot` 等价于不传（走主 Agent）。指定未注册名时返回 HTTP 400，错误码 `unknown_agent`。
+**委派工具：** 委派由 `call_agent` 工具发起，参数为 `agent_name`（委派对象）与 `task`（任务描述）。被委派的 Agent 只收到 `task` 作为用户消息，看不到发起方的对话历史，因此 `task` 需要自带完成任务所需的完整上下文。
 
-#### 5.3.3 子 Agent 的 Model 选择
+一次执行的可委派名单 = 定义声明的范围（`agents` 字段）− 调用链上已出现的 Agent。满足以下全部条件时，该次执行持有 `call_agent`：
 
-子 Agent 在调用 LLM 时，按以下优先级决定使用哪个 model：
+1. 可委派名单非空；
+2. 调用链深度未达上限（`max_depth`）；
+3. 请求没有关闭工具（`tools: []` 或 `tool_choice: "none"` 时不挂载任何工具）。
 
-1. **`agent.md` 的 `model` 字段**（最高优先级）：显式钉死特定模型，无视运行期切换
-2. **主 Agent 当前 model**（编排模式默认）：编排模式下子 Agent 跟随主 Agent 实际选用的 model；Web 界面切换主 Agent 的 model 后，再触发的子 Agent 调用就用新 model
-3. **默认模型**（兜底）：以上两者都缺时使用 Web UI 中设置的默认模型
+`call_agent` 的 `agent_name` 参数枚举、工具描述与系统提示词中的委派说明都只列出本次可委派名单及各自的 `description`。
 
-Solo 模式（`agent_name` 直连子 Agent）下，第 2 步的"主 Agent 当前 model"取请求体 `model` 字段或默认模型，逻辑相同。
+**委派受三重约束：**
+
+| 约束 | 规则 |
+|------|------|
+| 范围 | 只能委派给定义的 `agents` 字段允许的 Agent；`groot` 不接受委派 |
+| 调用链 | 调用链是从顶层执行者到当前 Agent 的 Agent 名序列。一个 Agent 不会出现在自己的下游调用链中，委派不会形成循环 |
+| 深度 | `max_depth`（设置面板「委派层数上限」，默认 `3`，取值 1 到 10）是顶层执行之下允许的委派层数。默认值下 `groot → a → b → c` 合法，`c` 不持有 `call_agent` |
+
+**系统提示词：** 每次执行的系统提示词按顺序拼接 `agent.md` 正文、调用方系统提示（`messages` 中 `role` 为 `system` 的消息，仅顶层执行）、委派说明（仅持有 `call_agent` 时），空段落跳过。
+
+**失败处理：** 模型可以纠正的委派失败以工具结果返回，本轮对话继续；发起方已被取消时委派以错误结束。以工具结果返回的失败同时记在发起方对应的 `call_agent` 步骤上（步骤 `status` 为 `failed`，带 `error.code`），流式响应中该工具结果的 `error` 为 `true`。
+
+| 失败 | 步骤错误码 | 工具结果文案 |
+|------|-----------|-------------|
+| `agent_name` 未加载 | `delegation_unknown_agent` | `无法委派给 Agent "<name>"：该 Agent 不存在。当前可委派的 Agent：a、b。请从列表中选择；若都不合适，请直接完成任务，不要再次调用 call_agent。` |
+| `agent_name` 已加载但不在本次可委派名单内（超出声明范围、在调用链上、是 `groot`） | `delegation_denied` | 同上，原因为 `该 Agent 不在可委派范围内` |
+| `task` 超过任务描述上限 | `delegation_task_too_long` | `task 长度超过 <max> 字符上限（实际 <n> 字符），请缩短后重试。` |
+| 被委派 Agent 装配失败（模型配置不可用等） | `delegation_unavailable` | `Agent "<name>" 当前不可用：<原因>。请尝试其他 Agent，或直接完成任务。` |
+| 被委派 Agent 执行失败或超时 | `delegation_failed` | `Agent "<name>" 执行失败：<原因>。你可以简化 task 后重试、换用其他 Agent，或直接完成任务。` |
+
+委派结果超过返回结果上限时按字符截断，并在开头附警告说明原始长度。
+
+**并发与超时：**
+
+- 并发上限约束同一时刻正在运行的被委派执行数，全实例共享，超出时排队。顶层执行不占名额。
+- 一个被委派执行在等待自己发起的委派返回期间让出名额，委派返回后重新取得名额再继续，嵌套委派不会因为上层占着名额而互相等待。
+- 执行超时对每次委派单独计时，自取得名额后开始，排队时间不计入。上层超时或被取消时，其下游的全部执行同时结束。
+
+#### 5.3.3 模型选择
+
+每次执行在开始时按所处位置解析模型，设置面板中的模型变更对下一次执行生效。
+
+| 执行位置 | 优先级（从高到低） |
+|----------|--------------------|
+| 顶层执行 | 请求显式指定的模型 > `agent.md` 的 `model` > 系统默认对话模型 |
+| 被委派执行 | `agent.md` 的 `model` > 发起方本次执行实际使用的模型 |
+
+"请求显式指定"指调用方给出了模型名：`/chat/completions` 的 `model` 字段，或定时任务定义中的模型。"发起方实际使用的模型"是发起方按本表解析出的结果，因此逐层向下传递。
 
 实际效果：
 
-| 场景 | 子 Agent 实际使用的 model |
-|------|--------------------------|
-| `agent.md` 写了 `model: kimi-k2.5`，主 Agent 用 `gpt-4o` 编排 | `kimi-k2.5`（钉死） |
-| `agent.md` 不写 `model`，主 Agent 在 Web 界面选用 `gpt-4o` | `gpt-4o`（跟随） |
-| `agent.md` 不写 `model`，请求未指定 model | Web UI 中设置的默认模型 |
+| 场景 | 实际使用的模型 |
+|------|---------------|
+| 请求带 `model: gpt-4o`，由 `db-agent` 执行，其 `agent.md` 写了 `model: kimi-k2.5` | `gpt-4o` |
+| 请求不带 `model`，由 `db-agent` 执行，其 `agent.md` 写了 `model: kimi-k2.5` | `kimi-k2.5` |
+| 请求不带 `model`，执行者的 `agent.md` 未写 `model` | 系统默认对话模型 |
+| `groot` 使用 `gpt-4o` 执行并委派给 `db-agent`，其 `agent.md` 写了 `model: kimi-k2.5` | `db-agent` 使用 `kimi-k2.5` |
+| `groot` 使用 `gpt-4o` 执行并委派给 `weather`，其 `agent.md` 未写 `model` | `weather` 使用 `gpt-4o` |
 
-#### 5.3.4 Web 界面切换
+顶层执行要使用的模型不存在、已禁用，或未配置默认对话模型时，请求返回 400 `model_not_found`。
 
-Web 界面输入框左下角的 Agent 下拉可切换当前会话使用的 Agent。直接 Solo 轮次会保存在当前会话中，刷新或重新打开会话后正常展示，助手回复底部显示实际执行者：
+#### 5.3.4 执行记录与对话上下文
 
-| 选项 | 说明 |
-|------|------|
-| `groot` | 主 Agent（默认，编排模式），列表首位并标注「默认」 |
-| 其他 Agent 名 | 切换到指定子 Agent（Solo 模式，直连该子 Agent） |
+每次执行（顶层或被委派）在 `memory_chats` 中有一条记录，顶层与被委派执行使用同一套字段与状态判定：
 
-选中 `groot` 等价于不传 `agent_name`（走主 Agent 编排）。
+| 字段 | 顶层记录 | 被委派记录 |
+|------|---------|-----------|
+| `chat_id` | 本次请求的对话 ID | `{发起方 chat_id}_{时间}_{随机}_{agent_name}`，不超过 64 个字符（见[附录 C](#c-id-格式说明)） |
+| `agent_name` | 由 `groot` 执行时为空字符串，由其他 Agent 执行时为该 Agent 名 | 执行者的 Agent 名 |
+| `parent_chat_id` | 空字符串 | 直接发起方的 `chat_id` |
+| `root_chat_id` | 等于自身的 `chat_id` | 所属顶层执行的 `chat_id` |
+| `round` | 占用新的会话轮次 | 沿用顶层记录的轮次 |
+| `instruction` | 用户指令 | `task` |
+| `result` | 顶层执行者的输出 | 该次执行的输出 |
 
-**编排模式下的可视化：** 主 Agent 通过 `call_agent` 调度子 Agent 时，Web 界面会将其单独渲染为「调用 Agent」步骤，而不是普通工具调用，便于一眼区分主 Agent 自身的工具调用和子 Agent 的派发。
+记录状态：
 
-#### 5.3.5 API 关联
+| 条件 | `status` | `error.code` |
+|------|----------|--------------|
+| 正常返回 | `completed` | — |
+| 执行出错 | `failed` | `execution_error`。执行器收到注册表中没有的执行者名字时为 `agent_unavailable`；这是执行器自身的守卫，对话接口对未加载的 Agent 在校验阶段返回 400 `unknown_agent`，请求不会到达这一步 |
+| 被取消（请求断开、用户停止、上层超时） | `cancelled` | — |
+| 上层提前终止时尚未结束的被委派执行 | `cancelled` | — |
 
-| 接口 | 多 Agent 行为 |
-|-----|--------------|
-| `GET /chat/status/:sid` | 编排模式下 `progress.sub_agents` 含当前运行的子 Agent 列表 |
+每次执行的 token 用量与步骤只记在自己的记录上。整棵委派树的记录在顶层执行结束后一并写入。
 
-#### 5.3.6 配置项（Web 设置面板）
+**顶层结果只含顶层执行者的输出：** 顶层记录的 `result`、非流式响应的 `content` 与进入会话历史的内容只取顶层执行者的正文；被委派执行的正文只出现在它自己的记录与流式事件中。
 
-子 Agent 调度参数存放在数据库配置表中，登录 Web 界面后在 **设置 → 配置** 的「子 Agent」分组中维护，保存即生效（并发上限对保存后新发起的调用生效）：
+**后续对话的上下文：** 同一会话中，新一轮对话的模型上下文只由此前各轮顶层执行的输入（用户指令）与输出（顶层执行者的最终回答）组成。被委派执行的 `task`、正文、步骤与工具结果都不进入后续上下文，无论它位于委派树的哪一层。会话历史、最近对话详情与搜索同样只包含已完成的顶层记录；轮流指定不同的 Agent 作为执行者，会话上下文保持连续。
 
-| 面板项 | 默认值 | 说明 |
+**查询：** `GET /chat/{sid}/{cid}` 按 `chat_id` 读取任意一条记录；`GET /chat/{sid}/{cid}/executions` 返回一次请求的整棵委派树及 token 合计，见 [7.10](#710-get-chatsidcid---查询对话详情)。
+
+#### 5.3.5 Web 界面
+
+**对话面板：**
+
+- 输入框左下角的 Agent 下拉选择本次对话的执行者，`groot` 位于列表首位并标注「默认」。选择其他 Agent 时请求带对应的 `agent_name`，助手回复底部显示执行者的名称。
+- 模型下拉框首项为「跟随 Agent」，是默认选中项，其后是可用的对话模型。选中「跟随 Agent」时请求不带 `model`，模型由 [5.3.3](#533-模型选择) 的优先级决定（执行者 `agent.md` 的 `model`，其次系统默认对话模型）；选中具体模型时请求带该模型名，作为请求显式指定的模型。已选的具体模型不再属于对话模型时（被禁用、删除或改为语音模型），选择回到「跟随 Agent」。
+- `call_agent` 调用显示为「调用 Agent」步骤。被委派执行的思考与工具调用显示在同一个平铺的步骤列表中，按事件的 `chat_id` 归属到各自的执行并标注执行者的 Agent 名，同一个 Agent 被多次或并行委派时各次执行的步骤互不混淆。被委派执行的正文作为「调用 Agent」步骤的结果显示，不进入回复正文。
+
+**设置 → Agents：** 以卡片展示全部 Agent，`groot` 在首位。每张卡片显示用途说明与当前可委派名单，并可查看定义文件（`agent.md`）、Skills 列表和 MCP 工具。
+
+**文件面板：**
+
+| 路径 | 删除 | 改名 |
 |------|------|------|
-| 并发上限 | `5` | 同时运行的子 Agent 上限（FIFO 排队） |
-| 执行超时 | `5m` | 单次子 Agent 执行超时（排队不计入） |
-| 任务描述上限 | `16000` | `call_agent` task 参数长度上限（字符） |
-| 返回结果上限 | `8000` | 子 Agent 结果长度上限，超出截断 |
+| `agents/`（及其他一级目录） | 禁止 | 禁止 |
+| `agents/groot/` | 禁止 | 禁止 |
+| `agents/groot/agent.md` | 禁止（内容可编辑） | 禁止 |
+| `agents/{name}/mcp/`、`agents/{name}/skills/` | 禁止 | 禁止 |
+| `agents/{name}/`（非 groot） | 允许，整体递归删除 | 允许，新名字须是合法的 Agent 名 |
+| `agents/{name}/agent.md`（非 groot） | 允许 | 禁止 |
 
-#### 5.3.7 关键限制
+- 删除一个非 `groot` 的 Agent 是对 `agents/{name}/` 的整体递归删除，连同其 `agent.md`、`mcp/`、`skills/` 及其中全部内容。删除前弹出二次确认，写明 Agent 名、「将删除其全部 skill 与 MCP 配置，且不可恢复」与生效时机。这是文件面板中唯一的递归删除，其余目录只能在为空时删除。
+- 递归删除只对真实 home 下 `agents/` 的直接子目录开放。`agents` 或其上级目录是符号链接时，面板只在该 Agent 目录为空时删除它；Agent 目录本身是符号链接时只移除链接，不进入其指向的目录。
+- 删除与改名都在重启服务后生效：重启前该 Agent 仍按启动时加载的定义可用，其 MCP 连接在重启服务时释放；改名后的 Agent 在重启服务后以新名字加载。在面板中编辑 `agent.md` 或 `mcp/` 下的 MCP 配置文件（`.json`）同样在重启服务后生效。
+- 面板在这些操作上提示「重启服务后生效」：保存任一 Agent 的 `agent.md` 或 `mcp/` 下的 MCP 配置文件（`.json`）时成功提示为「已保存，重启服务后生效」；删除 Agent 的二次确认写明「重启服务后生效，重启前该 Agent 仍可使用」；Agent 目录改名成功、通过创建向导创建 Agent 或 MCP 配置成功后显示「重启服务后生效」。创建 Skill 没有该提示，Skill 在下一次调用时即可用。
+- 创建向导：创建 Agent 时生成 `agents/{name}/`，含 `agent.md` 模板、`mcp/` 与 `skills/`；名称以字母开头，仅含字母、数字、下划线、连字符，最多 31 个字符，且不能是 `groot`。创建 Skill 或 MCP 时在「所属 Agent」下拉中选择归属（默认 `groot`），资源生成到 `agents/{agent}/skills/{name}/` 或 `agents/{agent}/mcp/{name}.json`。新建的 Agent 在填写 `description` 并重启服务后加载。
 
-- **单层调用**：主 Agent → 子 Agent 一层；子 Agent 无法再调用其它子 Agent
-- **`agent.md` 与 MCP 配置不支持热加载**：变更需重启服务才能生效
-- **Skills 支持热加载**：`subagents/<name>/skills/` 下变更会触发 watcher 通知（具体重扫由后续版本完善）
-- **隔离性**：每个子 Agent 的 MCP / Skills 与主 Agent 完全隔离，互不可见
-- **Token 计入主 Chat**：编排模式下子 Agent 消耗的 tokens 累加到父 ChatRecord
+#### 5.3.6 相关接口
 
-#### 5.3.8 完整示例：从零创建一个子 Agent
+| 接口 | 行为 |
+|-----|------|
+| `POST /chat/completions` | `agent_name` 省略或为 `groot` 时由 `groot` 执行；其他值必须是已加载的 Agent，否则 400 `unknown_agent`。流式事件的归属字段见 [7.3](#73-post-chatcompletions---执行对话核心接口) |
+| `GET /chat/status/{sid}` | 对话运行期间 `progress.sub_agents` 列出当前正在运行的被委派 Agent |
+| `GET /chat/{sid}/{cid}` | 按 `chat_id` 读取任意一条执行记录（顶层或被委派） |
+| `GET /chat/{sid}/{cid}/executions` | 返回一次请求的整棵委派树与 token 合计 |
+| `GET /web/agents` | Web 登录会话可用。列出全部可用 Agent，`groot` 在首位，其余按名称排序；每项含 `name`、`description`、`skills`、`agents`。`agents` 是该 Agent 作为顶层执行者时的可委派名单，没有可委派对象时为 `[]`。`groot` 未写 `description` 时返回固定文案「默认 Agent」 |
+| `GET /web/tools`、`GET /web/skills` | Web 登录会话可用。请求头 `X-Agent-Name` 指定 Agent，省略时取 `groot`，未加载的名字返回 400 `unknown_agent`。该 Agent 有可委派对象时，`/web/tools` 的输出含 `_builtin` 分组，其中是 `call_agent` |
+| `GET /web/agents/{name}/definition` | Web 登录会话可用。返回该 Agent 的 `agent.md` 原文，`file` 字段恒为 `agent.md` |
 
-以创建一个「天气查询子 Agent」为例：
+`GET /web/agents` 响应示例：
+
+```json
+{
+  "agents": [
+    { "name": "groot", "description": "默认 Agent", "skills": [], "agents": ["booking", "planner", "weather"] },
+    { "name": "booking", "description": "预订机票与酒店", "skills": [], "agents": [] },
+    { "name": "planner", "description": "出行规划", "skills": [], "agents": ["booking", "weather"] },
+    { "name": "weather", "description": "查询天气信息", "skills": [], "agents": [] }
+  ]
+}
+```
+
+#### 5.3.7 配置项（Web 设置面板）
+
+委派参数存放在数据库配置表中，登录 Web 界面后在 **设置 → 配置** 的「委派」分组中维护，保存即生效：
+
+| 面板项 | 配置键 | 默认值 | 说明 |
+|------|------|------|------|
+| 并发上限 | `subagent.max_concurrency` | `5` | 同时运行的被委派执行数上限，对保存后新发起的委派生效 |
+| 委派层数上限 | `subagent.max_depth` | `3` | 顶层执行之下允许的委派层数，取值 1 到 10，对保存后的下一次请求生效 |
+| 执行超时 | `subagent.exec_timeout` | `5m` | 单次委派的执行超时（排队不计入） |
+| 任务描述上限 | `subagent.max_task_length` | `16000` | `call_agent` 的 `task` 参数最大字符数 |
+| 返回结果上限 | `subagent.max_result_length` | `8000` | 委派结果的最大字符数，超出截断 |
+
+#### 5.3.8 完整示例：从零创建一个 Agent
+
+以创建一个「天气查询 Agent」为例：
 
 **1. 创建目录与 agent.md**
 
 ```bash
-mkdir -p ~/.groot/subagents/weather/mcp
-mkdir -p ~/.groot/subagents/weather/skills
+mkdir -p ~/.groot/agents/weather/mcp
+mkdir -p ~/.groot/agents/weather/skills
 
-cat > ~/.groot/subagents/weather/agent.md <<'EOF'
+cat > ~/.groot/agents/weather/agent.md <<'EOF'
 ---
 description: 查询天气信息，当用户询问天气相关问题时使用
+agents: []
 ---
-
-# 天气查询 Agent
 
 你是天气查询专家，根据用户提问调用 weather MCP 工具返回结果，
 不要回答与天气无关的问题。
 EOF
 ```
 
-**2.（可选）配置专属 MCP 工具**
+`agents: []` 表示 `weather` 只执行任务，不委派给其他 Agent。
+
+**2.（可选）配置该 Agent 的 MCP 工具**
 
 ```bash
-cat > ~/.groot/subagents/weather/mcp/api-proxy.json <<'EOF'
+cat > ~/.groot/agents/weather/mcp/api-proxy.json <<'EOF'
 {
   "name": "api-proxy",
   "type": "stdio",
@@ -1128,42 +1280,39 @@ cat > ~/.groot/subagents/weather/mcp/api-proxy.json <<'EOF'
 EOF
 ```
 
-**3. 重启服务（`agent.md` / MCP 不支持热加载）**
+**3. 重启服务（Agent 目录的新增与 MCP 配置在重启后生效）**
+
+可在 Web 界面 **设置 → 集群管理** 中重启实例，或在服务器上重新执行：
 
 ```bash
 groot
 ```
 
-**4. 验证子 Agent 已注册**
+**4. 验证 Agent 已加载**
 
-登录 Web 界面（`http://localhost:8080/ui/`），进入 **设置 → Agents** 应能看到 `weather` 卡片；点击卡片上的「查看 MCP 工具」按钮可查看 weather 加载的 MCP 工具，点击「查看 Skills」按钮可查看其 Skills。
+登录 Web 界面（`http://localhost:8080/ui/`），进入 **设置 → Agents** 应能看到 `weather` 卡片，`groot` 卡片的可委派名单中出现 `weather`；点击卡片上的「查看 MCP 工具」按钮可查看 weather 加载的 MCP 工具，点击「查看 Skills」按钮可查看其 Skills。
 
-**5. 调用：编排模式 vs Solo 模式**
+**5. 调用**
 
 ```bash
-# 编排模式：让主 Agent 自己决定调度 weather
+# 由 groot 执行，groot 根据 weather 的 description 决定是否委派
 curl -X POST http://localhost:8080/chat/completions \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer 在Web界面创建的APIKey' \
   -d '{"user":"alice","messages":[{"role":"user","content":"今天北京天气怎么样？"}]}'
 
-# Solo 模式：跳过主 Agent，直连 weather
+# 由 weather 执行
 curl -X POST http://localhost:8080/chat/completions \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer 在Web界面创建的APIKey' \
   -d '{"agent_name":"weather","user":"alice","messages":[{"role":"user","content":"今天北京天气怎么样？"}]}'
 ```
 
-**6. Web 界面中切换**
+**6. Web 界面中选择执行者**
 
-打开 Web 界面（`http://localhost:8080/ui/`），在输入框左下角的 Agent 下拉中选择目标 Agent：
+打开 Web 界面（`http://localhost:8080/ui/`），在输入框左下角的 Agent 下拉中选择 `groot`（默认）或 `weather`；模型下拉保持「跟随 Agent」即使用所选 Agent 定义的模型。
 
-- `groot`（默认）：主 Agent 编排模式
-- `weather`：直连 weather 子 Agent（Solo 模式）
-
-切换后当前会话即使用所选 Agent。主 Agent 与 Solo 的直接问答共享续聊上下文；内部子 Agent 委派的记录仍属该次主对话的执行过程。
-
-详见 [设计文档](docs/superpowers/specs/2026-05-24-multi-agent-design.md)。
+详见 [设计文档](docs/superpowers/specs/2026-12-03-unified-agent-design.md)。
 
 ---
 
@@ -1222,12 +1371,14 @@ groot init
 
 | 目录/文件 | 说明 |
 |------|------|
-| `skills/` | Skills 定义目录 |
-| `mcp/` | MCP 配置目录 |
-| `subagents/` | 子 Agent 定义目录 |
+| `agents/groot/` | 默认 Agent 的目录 |
+| `agents/groot/agent.md` | 默认 Agent 的定义文件（初始为空，正文是默认 Agent 的系统提示词，按需填写规则、风格、目标） |
+| `agents/groot/mcp/` | 默认 Agent 的 MCP 配置目录 |
+| `agents/groot/skills/` | 默认 Agent 的 Skills 定义目录 |
 | `logs/` | 日志文件目录 |
 | `bootstrap.yaml` | 配置文件（全注释模板，权限 0600；默认全注释即 SQLite 本地模式） |
-| `GROOT.md` | 主 Agent 全局指导文件（初始为空，内容每轮作为 system 提示注入，按需填写规则、风格、目标） |
+
+已存在的目录与文件跳过，不覆盖。结束时的「下一步」提示指向 `agents/groot/agent.md`；新增 Agent 的方式是在 `agents/` 下新建目录并写入 `agent.md`，见 [5.3 多 Agent](#53-多-agent)。
 
 > Python 插件环境由 `groot plugins init` 单独初始化。
 >
@@ -1387,6 +1538,7 @@ groot user reset -y   # 跳过确认直接执行
 | `/chat/status/{sid}` | GET | `status` | 查询最近一次对话状态 |
 | `/chat/{sid}` | GET | `detail` | 查询最近一次对话详情（完整步骤记录） |
 | `/chat/{sid}/{cid}` | GET | `detail` | 查询指定对话详情 |
+| `/chat/{sid}/{cid}/executions` | GET | `detail` | 查询一次请求的整棵委派树与 token 合计 |
 | `/chat/{sid}/{cid}/stop` | POST | `chat` | 中止正在执行的对话 |
 | `/sess/{sid}` | GET | `session` | 查询会话详情（完整对话历史） |
 | `/sess/{sid}` | PATCH | `session` | 重命名会话 |
@@ -1463,18 +1615,18 @@ user: alice
 |------|------|------|
 | `messages` | 是 | 消息数组，至少一条，最后一条的 `role` 必须是 `user`；`role` 仅支持 `system`、`user`、`assistant` |
 | `messages[].content` | 是 | 字符串，或内容片段数组（仅 `user` 支持数组，见下） |
-| `model` | 否 | 模型逻辑名（Web 界面 设置 → 模型 中配置的名称，即 `GET /models` 的 `id`）。为空时取默认对话模型；指定不存在或已禁用的模型返回 400 `model_not_found`，不回落 |
+| `model` | 否 | 模型逻辑名（Web 界面 设置 → 模型 中配置的名称，即 `GET /models` 的 `id`）。省略时依次取执行者 `agent.md` 的 `model`、系统默认对话模型（见 [5.3.3](#533-模型选择)）；要使用的模型不存在或已禁用时返回 400 `model_not_found`，不回落 |
 | `stream` | 否 | `true` 走 SSE 流式返回，缺省或 `false` 时一次性返回 |
 | `stream_options.include_usage` | 否 | 为 `true` 时在流末尾下发 token 用量 chunk；未开启时各 chunk 的 `usage` 为 `null` |
 | `user` | 否 | 终端用户标识，作为会话归属的用户（1 到 64 个字符，仅限字母、数字、下划线、短横线）。省略时回落到请求头 `user`；两者都没有时返回 `400 invalid_request`，API Key 未绑定租户返回 `403 tenant_not_bound`。Web 登录 Cookie 凭证可免 |
 | `session_id` | 否 | **扩展字段**。会话 ID，为空则新建会话；有值但会话不存在或不属于当前（租户，用户）则按新会话处理 |
 | `no_history` | 否 | **扩展字段**。为 `true` 时本轮仍归入 `session_id` 指定的会话并按轮次留档，但不把该会话的历史作为上下文，每轮独立回答；缺省或 `false` 时按会话历史构建上下文。未传 `session_id` 时无实际影响 |
-| `agent_name` | 否 | **扩展字段**。直连指定子 Agent（Solo 模式，见 5.3.2）；为空或 `groot` 走主 Agent 编排；指定未注册名返回 400 `unknown_agent` |
+| `agent_name` | 否 | **扩展字段**。本次请求的执行者（见 [5.3.2](#532-执行者与委派)）；省略或为 `groot` 时由默认 Agent `groot` 执行；其他值必须是已加载的 Agent，否则返回 400 `unknown_agent` |
 | `n` | 否 | 仅支持 `1`，其它取值返回 400 |
-| `tools` / `tool_choice` | 否 | 仅用于**关闭本轮工具**：`tools: []`（空数组）或 `tool_choice: "none"` 时，本轮不挂载 MCP 工具、子 Agent 调度（`call_agent`）与 skill 能力，模型看不到任何工具。Groot 不解析客户端自定义工具定义，非空 `tools` 数组与其它 `tool_choice` 取值（如 `auto`、`required`）只表示「不禁用」，不会把客户端工具注入本轮 |
+| `tools` / `tool_choice` | 否 | 仅用于**关闭本轮工具**：`tools: []`（空数组）或 `tool_choice: "none"` 时，本轮不挂载 MCP 工具、Agent 委派（`call_agent`）与 skill 能力，模型看不到任何工具。Groot 不解析客户端自定义工具定义，非空 `tools` 数组与其它 `tool_choice` 取值（如 `auto`、`required`）只表示「不禁用」，不会把客户端工具注入本轮 |
 | 其它采样参数 | 否 | `temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`response_format`、`logprobs`、`top_logprobs` 被接受但不生效；采样参数以 Web 界面中模型记录的配置为准 |
 
-`role` 为 `tool`、`function`、`developer` 的消息返回 400 `invalid_request`：Groot 的工具调用由服务端 Agent 编排产生，不接受调用方注入工具结果。
+`role` 为 `tool`、`function`、`developer` 的消息返回 400 `invalid_request`：Groot 的工具调用由服务端 Agent 执行过程产生，不接受调用方注入工具结果。
 
 **内容片段（`user` 消息的 `content` 为数组时）：**
 
@@ -1567,11 +1719,11 @@ String sessionId = raw == null ? null : raw.convert(String.class);
 | `created` | 本轮开始的 Unix 秒时间戳 |
 | `model` | 实际使用的模型逻辑名 |
 | `session_id` | 扩展字段，本轮对应的会话 ID |
-| `choices[0].message.content` | 模型输出的正文（主 Agent 与子 Agent 的正文全部拼接） |
-| `choices[0].message.reasoning_content` | 扩展字段，模型的思考过程；模型未产出时省略 |
+| `choices[0].message.content` | 顶层执行者输出的正文；被委派执行的正文不包含在内 |
+| `choices[0].message.reasoning_content` | 扩展字段，顶层执行者的思考过程；模型未产出时省略 |
 | `choices[0].message.error` | 扩展字段，执行失败时给出 `{"message":"..."}` |
 | `choices[0].finish_reason` | 结束原因，如 `stop`、`length`、`tool_calls`；执行失败时为 `"error"` |
-| `usage` | 全轮（主 Agent 与子 Agent 汇总）的 token 用量 |
+| `usage` | 整棵委派树（顶层执行与全部被委派执行）的 token 用量合计 |
 
 Agent 执行失败时 HTTP 状态码仍为 `200`，`finish_reason` 为 `"error"`，错误详情在 `message.error` 中给出。本轮未产出任何正文时，`content` 为「任务执行完成，但未获得明确结果」。
 
@@ -1592,7 +1744,7 @@ data: <JSON内容>\n\n
 data: [DONE]
 ```
 
-JSON 对象采用 OpenAI Chat Completions 流式分块格式（`chat.completion.chunk`），任何兼容 OpenAI 流式接口的客户端库都可以直接消费回答正文。工具执行结果（`role:"tool"` 的 delta）与子 Agent 标识（`agent_name`）是 Groot 在 `delta` 内的扩展字段，标准客户端会忽略它们，不影响正文渲染。
+JSON 对象采用 OpenAI Chat Completions 流式分块格式（`chat.completion.chunk`），任何兼容 OpenAI 流式接口的客户端库都可以直接解析这条流。工具执行结果（`role:"tool"` 的 delta）与被委派执行的归属字段（`agent_name`、`chat_id`、`parent_chat_id`）是 Groot 在 `delta` 内的扩展。这两类事件的 `delta.content` 同样有值，客户端拼接回答正文时需要把它们排除，做法见下文[使用标准 OpenAI 客户端拼接正文](#使用标准-openai-客户端拼接正文)。
 
 **分块外层字段：**
 
@@ -1601,10 +1753,10 @@ JSON 对象采用 OpenAI Chat Completions 流式分块格式（`chat.completion.
 | `id` | string | 本次对话 ID（即 `chat_id`），整条流内不变 |
 | `object` | string | 固定 `"chat.completion.chunk"` |
 | `created` | int | 对话开始时间的 Unix 秒，整条流内不变 |
-| `model` | string | 生成该事件的模型逻辑名称（Web 界面 设置 → 模型 中配置的名称）。主 Agent 事件为本次对话使用的主模型名；子 Agent 事件（`delta` 带 `agent_name`）为该子 Agent 实际使用的模型名 |
+| `model` | string | 生成该事件的模型逻辑名称（Web 界面 设置 → 模型 中配置的名称）。顶层执行者的事件为顶层执行实际使用的模型名；被委派执行的事件（`delta` 带 `agent_name`）为该次执行实际使用的模型名 |
 | `session_id` | string | **扩展字段**，本轮对应的会话 ID；每个 chunk 都带，整条流内不变 |
 | `choices` | array | 普通事件恒为单元素数组，`choices[0].index` 恒为 `0`；usage chunk 为空数组 `[]` |
-| `usage` | object \| null | 普通事件为 `null`；开启 `stream_options.include_usage` 时，末尾的 usage chunk 为 `{prompt_tokens, completion_tokens, total_tokens}`，为本次对话全部模型调用（主 Agent + 子 Agent）的累计 |
+| `usage` | object \| null | 普通事件为 `null`；开启 `stream_options.include_usage` 时，末尾的 usage chunk 为 `{prompt_tokens, completion_tokens, total_tokens}`，为整棵委派树（顶层执行与全部被委派执行）的合计 |
 
 `choices[0]` 结构：
 
@@ -1614,7 +1766,7 @@ JSON 对象采用 OpenAI Chat Completions 流式分块格式（`chat.completion.
 | `delta` | object | 本块增量内容，事件类型由其中的字段组合判定（见下文） |
 | `finish_reason` | string \| null | 阶段结束原因，非结束块为 `null` |
 
-流内执行失败时下发一个 `data: {"error":{...}}\n\n` 事件（错误信封形状，`type` 为 `api_error`），随后紧跟 `data: [DONE]`。
+流内执行失败时下发一个 `data: {"error":{...}}\n\n` 事件（错误信封形状，`type` 为 `api_error`），随后是 `data: [DONE]`。出错前已经消耗 token 且请求带 `stream_options.include_usage: true` 时，error 事件与 `[DONE]` 之间有一条 usage 事件。执行被取消（用户停止、上层超时）且已经消耗 token 时，同样在 `[DONE]` 之前下发一条 usage 事件，此时没有 error 事件。
 
 ---
 
@@ -1632,7 +1784,17 @@ d = choices[0].delta
 choices[0].finish_reason 非 null      → finish 事件
 ```
 
-每条事件只承载一种类型，`reasoning_content` 与 `content` 不会出现在同一个 `delta` 中。事件来自子 Agent 时，`delta` 内附带 `agent_name`（string）；主 Agent 事件不带此字段。
+每条事件只承载一种类型，`reasoning_content` 与 `content` 不会出现在同一个 `delta` 中。
+
+**事件归属：** 被委派执行产生的事件在 `delta` 内附带三个字段；顶层执行者的事件三者都不带。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `agent_name` | string | 产生该事件的被委派 Agent 的名字 |
+| `chat_id` | string | 该次被委派执行的 `chat_id`。同一个 Agent 在一次请求中被多次或并行委派时，各次执行的 `chat_id` 不同，客户端据此区分 |
+| `parent_chat_id` | string | 发起这次委派的执行的 `chat_id`；由顶层执行者发起时等于 chunk 顶层的 `id` |
+
+委派可以多层嵌套，各层的事件都透出到同一条流中，客户端按 `chat_id` 归属、按 `parent_chat_id` 还原层级。
 
 #### SSE 事件类型与处理方式
 
@@ -1640,11 +1802,11 @@ choices[0].finish_reason 非 null      → finish 事件
 |------|-----------|---------------|---------------|-----------|
 | `thinking` | `role:"assistant"`, `reasoning_content` | `null` | 可见（事实标准字段） | 思考过程区（折叠/灰色），**不放入正文** |
 | `message` | `role:"assistant"`, `content` | `null` | 可见 | **正文区逐字追加渲染** |
-| `tool_calls` | `role:"assistant"`, `tool_calls[]` | `null` | 可见 | 「正在调用 xxx」提示；skill 调用为 `function.name == "skill"`，子 Agent 调用为 `function.name == "call_agent"` |
-| `finish` | `{}`（可含 `agent_name`） | 上游模型返回的 OpenAI 结束原因，原样透传；常见为 `"stop"` / `"tool_calls"` / `"length"` / `"content_filter"` | 可见 | 阶段结束标记，位于 `choices[0].finish_reason`；一次对话可出现多次（每轮 ReAct 一次），不展示 |
-| `tool_result` | `role:"tool"`, `tool_call_id`, `tool_name`, `content`, `error` | `null` | 忽略（Groot 扩展） | **工具调用结果区（调用详情面板）**，不放入正文；`error` 恒为 `false`（工具失败走 `error` 事件） |
-| `usage` | —（`choices` 为 `[]`，顶层 `usage` 对象） | — | 可见（OpenAI `include_usage` 标准形状） | 本次对话 token 用量；一次对话最多一条，紧邻 `[DONE]` 之前；仅在请求带 `stream_options.include_usage: true` 时下发，未开启时不出现 |
-| `error` | —（无 `choices`，顶层为 `error` 对象） | — | 可见 | **终结性**：致命错误（LLM 连接失败、Agent 执行失败即 `NodeRunError`（含 `failed to stream tool call ...`）、Agent 执行 panic、Solo 模式子 Agent 构建失败等），之后紧跟 `[DONE]`，收到即视为对话结束；此时该对话以 `failed` 状态持久化 |
+| `tool_calls` | `role:"assistant"`, `tool_calls[]` | `null` | 可见 | 「正在调用 xxx」提示；skill 调用为 `function.name == "skill"`，Agent 委派为 `function.name == "call_agent"` |
+| `finish` | `{}`（被委派执行的事件含 `agent_name`、`chat_id`、`parent_chat_id`） | 上游模型返回的 OpenAI 结束原因，原样透传；常见为 `"stop"` / `"tool_calls"` / `"length"` / `"content_filter"` | 可见 | 阶段结束标记，位于 `choices[0].finish_reason`；一次对话可出现多次（每轮 ReAct 一次），不展示 |
+| `tool_result` | `role:"tool"`, `tool_call_id`, `tool_name`, `content`, `error` | `null` | 可见（Groot 扩展；`delta.content` 有值，按 `role:"tool"` 排除） | **工具调用结果区（调用详情面板）**，不放入正文；`error` 为 `true` 表示这是一次被拦下或失败的委派（`call_agent` 以工具结果返回的失败，见 [5.3.2](#532-执行者与委派)），本轮对话继续；其余情况为 `false`（MCP 工具失败走 `error` 事件） |
+| `usage` | —（`choices` 为 `[]`，顶层 `usage` 对象） | — | 可见（OpenAI `include_usage` 标准形状） | 本次请求整棵委派树的 token 用量合计；一次对话最多一条，紧邻 `[DONE]` 之前；执行出错或被取消时只要已经消耗 token 同样下发；仅在请求带 `stream_options.include_usage: true` 时下发，未开启时不出现 |
+| `error` | —（无 `choices`，顶层为 `error` 对象） | — | 可见 | **终结性**：致命错误（LLM 连接失败、Agent 执行失败即 `NodeRunError`（含 `failed to stream tool call ...`）、Agent 执行 panic、执行者装配失败等），之后不再有 `choices` 事件，流以 `[DONE]` 结束（已消耗 token 且开启 `include_usage` 时中间有一条 usage 事件），收到即视为对话结束；此时该对话以 `failed` 状态持久化 |
 | `done` | — | — | 可见 | `data: [DONE]`，对话流结束 |
 
 **关键规则：**
@@ -1653,7 +1815,39 @@ choices[0].finish_reason 非 null      → finish 事件
 - `tool_result` 事件 —— **不应出现在正文区**，放入独立的调用详情面板（含 tool_name、error、content）
 - `thinking` 事件 —— 放入思考过程折叠区，用户可选展开
 - `finish` 事件 —— 只用于判断 `stop` / `tool_calls`，不展示
-- `error` 事件 —— 只用于无法继续执行的致命错误，且具备终结性：任何 `NodeRunError`（含 MCP 工具调用失败与未识别错误）都不可恢复——Groot 下发一条 `error` 事件并紧跟 `[DONE]`，同时将该对话记录为 `failed`
+- `error` 事件 —— 只用于无法继续执行的致命错误，且具备终结性：任何 `NodeRunError`（含 MCP 工具调用失败与未识别错误）都不可恢复——Groot 下发一条 `error` 事件并以 `[DONE]` 结束流，同时将该对话记录为 `failed`
+- 带 `chat_id` 的事件来自被委派的执行 —— 其 `message` 正文属于该次委派的输出，不属于本次对话的最终回答；最终回答只由不带 `chat_id` 的 `message` 事件拼接而成
+
+#### 使用标准 OpenAI 客户端拼接正文
+
+标准 OpenAI 客户端通常把每个 chunk 的 `choices[0].delta.content` 直接拼接成回答。Groot 的流中有三类事件的 `delta.content` 有值：
+
+| 事件 | 识别方式 | `delta.content` 的内容 | 是否属于最终回答 |
+|------|---------|----------------------|----------------|
+| 顶层执行者的 `message` | `delta.role == "assistant"`，`delta` 中没有 `chat_id` | 最终回答的正文分片 | 是 |
+| 被委派执行的 `message` | `delta.role == "assistant"`，`delta` 中有 `chat_id` | 被委派 Agent 的输出分片 | 否 |
+| `tool_result` | `delta.role == "tool"` | 工具返回的结果全文；委派工具 `call_agent` 的结果是被委派 Agent 的最终输出 | 否 |
+
+一次委派的输出因此在流中出现两次：先是被委派执行的 `message` 分片，再是 `call_agent` 的 `tool_result` 全文。顶层执行者随后基于该结果给出自己的回答。把所有 `delta.content` 无条件拼接，得到的是工具结果、被委派 Agent 的输出与最终回答混在一起的文本。
+
+拼接最终回答的规则：只取 `delta.role` 不是 `"tool"` 且 `delta` 中没有 `chat_id` 的 chunk 的 `content`。多层委派时各层被委派执行的事件都带 `chat_id`，同一条规则即可全部排除。
+
+```python
+for chunk in stream:
+    if not chunk.choices:  # usage chunk 的 choices 为空
+        continue
+    delta = chunk.choices[0].delta
+    # chat_id 是扩展字段：先按属性取，取不到再从 model_extra 取
+    chat_id = getattr(delta, "chat_id", None) or (delta.model_extra or {}).get("chat_id")
+    if delta.role == "tool" or chat_id:
+        continue
+    if delta.content:
+        print(delta.content, end="")
+```
+
+思考过程在 `delta.reasoning_content` 中，与 `content` 不在同一个 chunk 内，按 `content` 拼接时不会混入。
+
+只需要最终回答、不展示执行过程的调用方可以使用非流式请求（`stream` 为 `false` 或缺省）：响应的 `choices[0].message.content` 只含顶层执行者的正文，不含工具结果与被委派 Agent 的输出。
 
 ---
 
@@ -1805,11 +1999,35 @@ choices[0].finish_reason 非 null      → finish 事件
 }
 ```
 
-错误事件不含 `choices`。错误事件是**终结性**的：之后紧跟 `data: [DONE]`，没有任何 `choices` 事件，客户端收到 `error` 即可视为本次对话结束。
+错误事件不含 `choices`。错误事件是**终结性**的：之后没有任何 `choices` 事件，流以 `data: [DONE]` 结束，客户端收到 `error` 即可视为本次对话结束。出错前已经消耗 token 且请求带 `stream_options.include_usage: true` 时，error 事件与 `[DONE]` 之间有一条 usage 事件。执行被取消且已经消耗 token 时没有 error 事件，usage 事件同样位于 `[DONE]` 之前。
 
-**子 Agent 事件：**
+**被委派执行的事件：**
 
-事件来自子 Agent 时，`delta` 内多一个 `"agent_name":"coder"`，`model` 为该子 Agent 实际使用的模型名。适用于 thinking / message / tool_calls / finish / tool_result 全部五种事件。
+事件来自被委派的执行时，`delta` 内多出 `agent_name`、`chat_id`、`parent_chat_id` 三个字段，`model` 为该次执行实际使用的模型名。适用于 thinking / message / tool_calls / finish / tool_result 全部五种事件。
+
+```json
+{
+  "id": "20260419103000523",
+  "object": "chat.completion.chunk",
+  "created": 1760947200,
+  "model": "kimi-k2.5",
+  "session_id": "20260419103000523_a1b2",
+  "choices": [
+    {
+      "index": 0,
+      "delta": {
+        "role": "assistant",
+        "content": "北京今天晴，气温 18 到 27 度。",
+        "agent_name": "weather",
+        "chat_id": "20260419103000523_103002118_k3f9_weather",
+        "parent_chat_id": "20260419103000523"
+      },
+      "finish_reason": null
+    }
+  ],
+  "usage": null
+}
+```
 
 ---
 
@@ -1855,7 +2073,23 @@ data: {"id":"chat_abc","object":"chat.completion.chunk","created":1760947200,"mo
 data: [DONE]
 ```
 
-子 Agent 参与时，其事件在 `delta` 内多一个 `"agent_name":"coder"`，`model` 为该子 Agent 的模型名。
+**场景4：委派给其他 Agent**
+
+> 顶层执行者 `groot`（模型 `qwen-max`）把任务委派给 `weather`（模型 `kimi-k2.5`）。带 `chat_id` 的行来自被委派的执行；以下请求带 `stream_options.include_usage: true`。
+
+```
+data: {"id":"chat_abc","object":"chat.completion.chunk","created":1760947200,"model":"qwen-max","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_d1","type":"function","function":{"name":"call_agent","arguments":"{\"agent_name\":\"weather\",\"task\":\"查询北京今天的天气\"}"}}]},"finish_reason":null}],"usage":null}
+data: {..., "choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+data: {..., "model":"kimi-k2.5", "choices":[{"index":0,"delta":{"role":"assistant","content":"北京今天晴，18 到 27 度。","agent_name":"weather","chat_id":"chat_abc_103002118_k3f9_weather","parent_chat_id":"chat_abc"},"finish_reason":null}]}
+data: {..., "model":"kimi-k2.5", "choices":[{"index":0,"delta":{"agent_name":"weather","chat_id":"chat_abc_103002118_k3f9_weather","parent_chat_id":"chat_abc"},"finish_reason":"stop"}]}
+data: {..., "choices":[{"index":0,"delta":{"role":"tool","tool_call_id":"call_d1","tool_name":"call_agent","content":"北京今天晴，18 到 27 度。","error":false},"finish_reason":null}]}
+data: {..., "choices":[{"index":0,"delta":{"role":"assistant","content":"北京今天天气晴朗，气温 18 到 27 度。"},"finish_reason":null}]}
+data: {..., "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+data: {"id":"chat_abc","object":"chat.completion.chunk","created":1760947200,"model":"qwen-max","choices":[],"usage":{"prompt_tokens":620,"completion_tokens":88,"total_tokens":708}}
+data: [DONE]
+```
+
+末尾的 usage 是 `groot` 与 `weather` 两次执行的合计。
 
 #### SSE 前端实现伪代码
 
@@ -1902,8 +2136,8 @@ eventSource.onmessage = (e) => {
         showToolCalling(c.function.name);
       });
     } else if (data.content) {
-      // message → 唯一放入正文区的内容
-      appendMessage(data.content);
+      // message → 唯一放入正文区的内容；带 chat_id 的是被委派执行的输出，不进入最终回答
+      if (!data.chat_id) appendMessage(data.content);
     }
   }
   // finish → 内部判断，不展示（finish 事件的 delta 为空对象，没有 role）
@@ -2284,7 +2518,7 @@ curl -X POST http://localhost:8080/plugins/asr-router \
 }
 ```
 
-> `progress.sub_agents` 仅在编排模式下主 Agent 正在调度子 Agent 时出现。
+> `progress.sub_agents` 列出当前正在运行的被委派 Agent（任意委派层级），没有委派在运行时省略。
 > `chat.status` 在对话执行期间为 `running`；收到中止请求（`POST /chat/{sid}/{cid}/stop`）后、执行链路收尾完成之前为 `cancelled`。收尾完成后本接口回到 `idle`，`last_message.status` 为 `cancelled`。
 
 **无运行中对话的响应（会话存在）：**
@@ -2310,7 +2544,7 @@ curl -X POST http://localhost:8080/plugins/asr-router \
 
 需要携带具有 `detail` 权限的 API Key，并使用请求头 `user` 声明当前用户（缺失或非法返回 `400 invalid_request`，API Key 未绑定租户返回 `403 tenant_not_bound`）。
 
-查询指定会话中某次对话的完整详情，包括指令、结果、执行步骤记录。省略 `cid`（即 `GET /chat/{sid}`）时返回该会话最近一次成功的顶层对话详情（包含直接 Solo，不含内部委派）；数据按开始时间排序，在 SQL 中限一条。指定 `cid` 时仍可读取内部委派的独立记录。
+查询指定会话中某次对话的完整详情，包括指令、结果、执行步骤记录。省略 `cid`（即 `GET /chat/{sid}`）时返回该会话最近一次已完成的顶层对话详情（执行者可以是任何 Agent，不含被委派执行的记录）；数据按开始时间排序，在 SQL 中限一条。指定 `cid` 时按 `chat_id` 读取任意一条记录，包括被委派执行的记录。
 
 只能查询当前（租户，用户）自己的会话：会话不存在或归属不符返回 `404 session_not_found`；`cid` 不属于该 `sid` 返回 `404 task_not_found`。
 
@@ -2348,6 +2582,72 @@ curl -X POST http://localhost:8080/plugins/asr-router \
   }
 }
 ```
+
+记录中与委派有关的字段：
+
+| 字段 | 说明 |
+|------|------|
+| `chat.agent_name` | 执行者的 Agent 名；顶层记录由 `groot` 执行时为空字符串，响应中省略 |
+| `chat.parent_chat_id` | 直接发起方的 `chat_id`；顶层记录为空字符串，响应中省略 |
+| `chat.root_chat_id` | 所属顶层执行的 `chat_id`；顶层记录等于自身的 `chat_id` |
+| `chat.model` | 该次执行实际使用的模型名 |
+| `chat.prompt_tokens` / `completion_tokens` / `total_tokens` | 该次执行自身的 token 用量，不含它发起的委派 |
+| `chat.steps[].status` | 步骤状态；被拦下或失败的委派对应的 `call_agent` 步骤为 `failed`，`steps[].error.code` 为 `delegation_*` 错误码（见 [5.3.2](#532-执行者与委派)） |
+
+#### GET /chat/{sid}/{cid}/executions - 查询委派树
+
+返回一次请求的整棵委派树：顶层执行与它之下各层被委派执行的全部记录，以及整棵树的 token 合计。权限点 `detail`，请求头 `user` 与会话归属校验同 `GET /chat/{sid}/{cid}`。本接口只提供数据，Web 界面不使用它。
+
+`cid` 必须是顶层记录的 `chat_id`：`cid` 不存在、不属于该 `sid`，或是一条被委派执行的记录时，返回 `404 task_not_found`。
+
+**响应示例：**
+```json
+{
+  "status": "success",
+  "session_id": "20260419103000523_a1b2",
+  "executions": [
+    {
+      "chat_id": "20260419103000523",
+      "round": 1,
+      "root_chat_id": "20260419103000523",
+      "instruction": "规划周末去北京的行程",
+      "result": "行程建议如下……",
+      "status": "completed",
+      "model": "qwen-max",
+      "prompt_tokens": 620,
+      "completion_tokens": 88,
+      "total_tokens": 708,
+      "steps": [
+        { "step_id": "call_d1", "type": "tool", "name": "call_agent", "status": "completed" }
+      ]
+    },
+    {
+      "chat_id": "20260419103000523_103002118_k3f9_weather",
+      "round": 1,
+      "agent_name": "weather",
+      "parent_chat_id": "20260419103000523",
+      "root_chat_id": "20260419103000523",
+      "instruction": "查询北京周末的天气",
+      "result": "北京周末晴，18 到 27 度。",
+      "status": "completed",
+      "model": "kimi-k2.5",
+      "prompt_tokens": 210,
+      "completion_tokens": 34,
+      "total_tokens": 244,
+      "steps": []
+    }
+  ],
+  "usage": { "prompt_tokens": 830, "completion_tokens": 122, "total_tokens": 952 }
+}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `executions` | `root_chat_id` 等于 `cid` 的全部记录，按开始时间升序、同一时刻按 `chat_id` 升序；每个元素的字段与 `GET /chat/{sid}/{cid}` 的 `chat` 相同（示例省略了部分字段） |
+| `executions[].parent_chat_id` | 直接发起方的 `chat_id`，据此还原委派层级 |
+| `usage` | 整棵树的 token 合计，在 SQL 中求和 |
+
+`root_chat_id` 为空的既有记录（该列建立之前写入）作为只含自身的一棵树返回：`executions` 只有这一条记录，`usage` 取它自己的 token 用量。
 
 ---
 
@@ -2419,7 +2719,7 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
 
 需要携带具有 `session` 权限的 API Key，并使用请求头 `user` 声明当前用户（缺失或非法返回 `400 invalid_request`，API Key 未绑定租户返回 `403 tenant_not_bound`）。
 
-查询会话详情，包括所有轮次的已完成顶层对话：主 Agent 与用户直接指定的子 Agent（Solo）均包含；内部 `call_agent` 委派记录与失败、取消的轮次不进入普通历史。只能查询当前（租户，用户）自己的会话，会话不存在或归属不符均返回 `404 session_not_found`。
+查询会话详情，包括所有轮次的已完成顶层对话，执行者可以是任何 Agent；被委派执行的记录与失败、取消的轮次不进入普通历史。只能查询当前（租户，用户）自己的会话，会话不存在或归属不符均返回 `404 session_not_found`。
 
 **请求参数：**
 
@@ -2486,8 +2786,8 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
 | `messages[].completion_tokens` | 该轮输出 token 数 |
 | `messages[].total_tokens` | 该轮 token 合计 |
 | `messages[].steps_count` | 该轮执行步骤数 |
-| `messages[].agent_name` | Solo 模式下实际执行的子 Agent 名称（编排模式下省略） |
-| `messages[].parent_chat_id` | 顶层对话为空字符串；内部委派详情中为对应的父对话 ID，普通历史仅返回空父关系的顶层对话 |
+| `messages[].agent_name` | 该轮执行者的 Agent 名；由 `groot` 执行时省略 |
+| `messages[].parent_chat_id` | 普通历史只返回顶层对话，恒为空字符串 |
 
 ---
 
@@ -2643,7 +2943,7 @@ user: alice
 
 需要携带具有 `session` 权限的 API Key。`q` 为空时直接返回空结果，此时不校验 `user`；`q` 非空时要求请求头 `user`。
 
-按关键词在当前（租户，用户）历史对话（主 Agent 与直接 Solo 的已完成顶层轮次，不含内部委派）的指令与执行结果中模糊搜索，返回轮次级结果，按轮次开始时间倒序。Web 登录的管理员搜索全部会话。
+按关键词在当前（租户，用户）历史对话（已完成的顶层轮次，执行者可以是任何 Agent，不含被委派执行的记录）的指令与执行结果中模糊搜索，返回轮次级结果，按轮次开始时间倒序。Web 登录的管理员搜索全部会话。
 
 **请求示例：**
 
@@ -2767,8 +3067,8 @@ curl -X DELETE http://localhost:8080/sess/20260419103000523_a1b2 \
 | 检查项 | 说明 | 检查内容 |
 |-------|------|---------|
 | `llm` | LLM 服务 | 实际调用 API 检查连接状态；尚未创建任何模型时状态为 `unconfigured` |
-| `mcp_servers` | MCP 工具 | 各 MCP 服务状态和工具数量 |
-| `skills` | Skills | 已加载 Skills 数量 |
+| `mcp_servers` | MCP 工具 | 默认 Agent `groot` 的各 MCP 服务状态和工具数量 |
+| `skills` | Skills | 默认 Agent `groot` 的 Skills 数量 |
 | `memory` | 会话存储 | 当前会话数量 |
 | `environment` | 运行环境 | 工作目录、数据库类型（sqlite/mysql/postgres）、日志目录、进程 PID、进程模式（`supervised`：由监督进程看护，支持重启） |
 
@@ -2970,7 +3270,7 @@ Agent 自动调用 schedule_create 工具创建任务：
 
 `notify_on_success` / `notify_on_failure` 是自然语言描述的通知要求，留空表示不通知。任务结束后，系统在该任务的会话中再执行一轮"收尾通知"，由 LLM 按要求调用已配置的 MCP 工具发送，详见 [Q11](#q11-如何让定时任务发通知)。
 
-内置的 8 个调度工具（`schedule_create`、`schedule_list`、`schedule_inspect`、`schedule_history`、`schedule_delete`、`schedule_disable`、`schedule_enable`、`schedule_archive`）在 `schedule.enabled: true` 时自动注册到 Agent。
+内置的 8 个调度工具（`schedule_create`、`schedule_list`、`schedule_inspect`、`schedule_history`、`schedule_delete`、`schedule_disable`、`schedule_enable`、`schedule_archive`）在 `schedule.enabled: true` 时自动注册到默认 Agent `groot`，由 `groot` 执行的对话可以使用这些工具。
 
 ---
 
@@ -3005,7 +3305,7 @@ resp2 = client.chat.completions.create(
     extra_body={"session_id": session_id, "user": "alice"},
 )
 
-# 流式 + 指定子 Agent（Solo 模式）
+# 流式 + 指定执行者 Agent
 stream = client.chat.completions.create(
     model="qwen-max",
     messages=[{"role": "user", "content": "生成摘要"}],
@@ -3013,8 +3313,15 @@ stream = client.chat.completions.create(
     extra_body={"session_id": session_id, "user": "alice", "agent_name": "analyst"},
 )
 for chunk in stream:
-    if chunk.choices and chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="")
+    if not chunk.choices:
+        continue
+    delta = chunk.choices[0].delta
+    # 只拼接最终回答：排除工具结果与被委派 Agent 的输出（见 7.3「使用标准 OpenAI 客户端拼接正文」）
+    chat_id = getattr(delta, "chat_id", None) or (delta.model_extra or {}).get("chat_id")
+    if delta.role == "tool" or chat_id:
+        continue
+    if delta.content:
+        print(delta.content, end="")
 
 # 模型列表
 for m in client.models.list().data:
@@ -3138,7 +3445,7 @@ for prompt in ["添加数据清洗功能", "写单元测试代码"]:
 
 **1. 配置发送通知用的 MCP：**
 
-在 `{GROOT_HOME}/mcp/` 下添加一个具备发送能力的 MCP（邮件、Webhook、IM 等均可，从开源社区任选），然后重启服务。配置格式见 [5.2 MCP 工具配置](#52-mcp-工具配置)，例如：
+在 `{GROOT_HOME}/agents/groot/mcp/` 下添加一个具备发送能力的 MCP（定时任务由默认 Agent `groot` 执行；邮件、Webhook、IM 等均可，从开源社区任选），然后重启服务。配置格式见 [5.2 MCP 工具配置](#52-mcp-工具配置)，例如：
 
 ```json
 {
@@ -3306,7 +3613,7 @@ export OPENAI_API_KEY="your-api-key"
 
 Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 
-1. 在 `{GROOT_HOME}/mcp/` 下配置一个具备发送能力的 MCP（邮件、Webhook、IM 等），重启服务
+1. 在 `{GROOT_HOME}/agents/groot/mcp/` 下配置一个具备发送能力的 MCP（邮件、Webhook、IM 等），重启服务
 2. 创建任务时在对话里说明通知要求，Agent 会把它写入 `notify_on_success` / `notify_on_failure`
 
 示例：
@@ -3330,16 +3637,16 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 **需要重启的配置：**
 - `bootstrap.yaml` 的全部配置项：Agent 元信息、Server、Logging、数据库连接、Schedule 的 `max_concurrent_tasks` / `sync_interval`、Rate Limit 的 `cleanup_interval`
 - JWT 签名密钥（数据库配置表，启动时读取一次）
-- MCP 配置文件（`mcp/*.json`）
-- 子 Agent 定义（`subagents/<name>/agent.md`）
+- MCP 配置文件（`agents/<name>/mcp/*.json`）
+- Agent 目录的新增、删除、改名（`agents/<name>/`）
+- Agent 定义（`agents/<name>/agent.md` 的内容）：启动时加载
 
 **如何重启：** 登录 Web 界面，进入 **设置 → 集群管理**，点击目标实例卡片右侧的重启按钮并确认。重启本机时页面会等待实例恢复后跳转登录页。也可以在服务器上向监督进程发送 SIGTERM 后重新执行 `groot`。
 
 **不需要重启的配置：**
 - 模型配置：通过 Web UI（设置 → 模型）管理，存储在数据库中，增删改立即生效
-- 业务配置（记忆、推理循环、子 Agent、附件、限流、定时任务开关）：在 Web 设置面板「配置」分区调整，保存即生效
+- 业务配置（记忆、推理循环、委派、附件、限流、定时任务开关）：在 Web 设置面板「配置」分区调整，保存即生效
 - Skills（`SKILL.md`）：支持热加载
-- GROOT.md：支持热加载
 - 定时任务：存储在数据库中，由 sync 机制自动同步到调度器，无需重启
 
 ---
@@ -3381,13 +3688,11 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 | 路径 | 说明 |
 |------|------|
 | `{GROOT_HOME}/bootstrap.yaml` | 配置文件（服务、日志、数据库连接等启动配置） |
-| `{GROOT_HOME}/GROOT.md` | 项目规范文件 |
 | `{GROOT_HOME}/groot.db` | SQLite 数据库文件（默认模式） |
-| `{GROOT_HOME}/skills/{name}/SKILL.md` | Skill 定义文件 |
-| `{GROOT_HOME}/mcp/{name}.json` | MCP 配置文件 |
-| `{GROOT_HOME}/subagents/{name}/agent.md` | 子 Agent 定义文件（frontmatter + 系统提示词） |
-| `{GROOT_HOME}/subagents/{name}/mcp/{mcp-name}.json` | 子 Agent 专属 MCP 配置 |
-| `{GROOT_HOME}/subagents/{name}/skills/{skill-name}/SKILL.md` | 子 Agent 专属 Skill 定义 |
+| `{GROOT_HOME}/agents/groot/agent.md` | 默认 Agent 的定义文件（正文是系统提示词，frontmatter 可省略） |
+| `{GROOT_HOME}/agents/{name}/agent.md` | Agent 定义文件（frontmatter + 系统提示词） |
+| `{GROOT_HOME}/agents/{name}/mcp/{mcp-name}.json` | 该 Agent 的 MCP 配置文件 |
+| `{GROOT_HOME}/agents/{name}/skills/{skill-name}/SKILL.md` | 该 Agent 的 Skill 定义文件 |
 
 **可配置目录（默认位置）：**
 
@@ -3402,12 +3707,14 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 | ID 类型 | 格式 | 示例 |
 |---------|------|------|
 | `session_id` | `{YYYYMMDDHHMMSSmmm}_{random4}` | `20260419103000523_a1b2` |
-| `chat_id` | `{YYYYMMDDHHMMSSmmm}` | `20260419103000523` |
+| `chat_id`（顶层执行） | `{YYYYMMDDHHMMSSmmm}` | `20260419103000523` |
+| `chat_id`（被委派执行） | `{发起方 chat_id}_{HHMMSSmmm}_{random4}_{agent_name}` | `20260419103000523_103002118_k3f9_weather` |
 | `task_id` | 名称转 kebab-case | `daily-report` |
 
 **说明：**
 - `session_id`：会话唯一标识，毫秒级时间戳 + 4位随机字符
 - `chat_id`：单次对话标识，毫秒级时间戳
+- 被委派执行的 `chat_id`：发起方的 `chat_id` 加时间（时分秒毫秒）、4 位随机字符与 Agent 名，总长不超过 64 个字符。发起方的 `chat_id` 较长、拼接后会超过 64 个字符时（多层委派或定时任务），前缀使用 17 个字符的紧凑形式（`p` + 16 位十六进制摘要）。Agent 名最多 31 个字符即由此而来；记录之间的父子关系以 `parent_chat_id` 与 `root_chat_id` 字段为准，不依赖 `chat_id` 的前缀
 - `task_id`：定时任务唯一标识，由任务名转 kebab-case 生成（仅保留小写字母、数字和连字符）；名称无法转换（如纯中文）时回退为 `task-{纳秒时间戳}`
 - 调度执行的会话 ID 格式：`{task_id}-{YYYYMMDDTHHMMSS}-sched`（`-sched` 后缀区分标识）
 
@@ -3443,7 +3750,7 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 | 400 | `invalid_request_error` | `model_not_found` | `model` 指定的模型不存在或已禁用，或未配置对应类型的默认模型（对话 / ASR / 视觉 / TTS） |
 | 400 | `invalid_request_error` | `unsupported_file_type` | `file` 内容片段不是可解码的文本类文件 |
 | 400 | `invalid_request_error` | `unsupported_type` | 不支持的类型：`/audio/transcriptions` 的音频扩展名、`/image/understanding` 的附件类型或图片类型、对话请求中不支持的内容片段类型、附件的 `type` 字段无效、附件扩展名不在允许的白名单内 |
-| 400 | `invalid_request_error` | `unknown_agent` | `agent_name` 指定的子 Agent 未注册 |
+| 400 | `invalid_request_error` | `unknown_agent` | `agent_name`（或请求头 `X-Agent-Name`）指定的 Agent 未加载 |
 | 401 | `authentication_error` | `invalid_api_key` | API Key 缺失、签名错误、过期或已吊销（不区分具体原因） |
 | 403 | `permission_error` | `insufficient_permissions` | API Key 缺少所需权限点 |
 | 403 | `permission_error` | `tenant_not_bound` | API Key 未绑定租户，无法确定会话归属 |
@@ -3461,7 +3768,97 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 | 503 | `api_error` | `plugin_unavailable` | Python 插件未就绪 / 重启中 / 已放弃重启，或该插件加载失败（`/plugins/{name}`） |
 | 504 | `api_error` | `upstream_error` | 等待上游响应头超时（`request_timeout`，默认 120 秒；`/plugins/{name}` 及其他调用上游模型的接口） |
 
-### E. 联系与支持
+### E. 迭代说明：统一 Agent 机制
+
+本节说明统一 Agent 机制与上一版的差异，以及从旧目录布局手工搬移的步骤。功能本身的说明见 [5.3 多 Agent](#53-多-agent)。
+
+#### E.1 与上一版差异
+
+**目录与定义**
+
+- 移除：`{GROOT_HOME}/GROOT.md`，以及工作目录根下的 `skills/`、`mcp/`、`subagents/`。
+- 新增：`agents/` 统一目录。默认 Agent `groot` 由「`GROOT.md` + 根目录资源」调整为 `agents/groot/` 下的一份普通定义，其他 Agent 由 `subagents/<name>/` 调整为 `agents/<name>/`。
+- 新增：`agent.md` 的 `agents` 字段，声明可委派范围。
+- 调整：`groot` 的定义由每次请求读盘（`GROOT.md`）调整为与其他 Agent 一样在启动时加载，修改后重启服务生效；运行期间生效的内容只有 `skills/`。
+- 调整：`groot init` 生成 `agents/groot/`（含空的 `agent.md`、`mcp/`、`skills/`），不再生成 `GROOT.md`、`skills/`、`mcp/`、`subagents/`。
+
+**委派**
+
+- 新增：多层委派。此前只有主 Agent 持有 `call_agent`，且只能委派一层；现在任何有可委派对象的 Agent 都持有 `call_agent`。
+- 新增：调用链去重与委派层数上限 `subagent.max_depth`（默认 3）。
+- 调整：可委派名单由「全部已注册的子 Agent」调整为按发起方的 `agents` 字段与调用链计算。
+- 调整：被委派 Agent 的系统提示词由仅 `agent.md` 正文，调整为与顶层相同的拼接规则（持有 `call_agent` 时追加委派说明）。
+- 调整：并发名额在嵌套委派时让出与重取，等待下游委派的执行不占名额。
+- 调整：`call_agent` 的拒绝文案由「未知的子 Agent」调整为固定格式，并新增委派步骤的错误码（`delegation_*`）。
+- 行为变化提示：未写 `agents` 字段的 Agent 默认可委派给所有其他 Agent。需要保持「纯执行者」行为的 Agent 应写 `agents: []`。
+
+**模型**
+
+- 调整：顶层执行的优先级为「请求显式指定 > `agent.md` 的 `model` > 系统默认模型」。此前直接对话某个 Agent 时，`agent.md` 的 `model` 覆盖请求指定的模型；`groot` 没有定义级模型。
+- 被委派执行的优先级与上一版相同：`agent.md` 的 `model` > 发起方的模型。
+- 调整：Web 对话面板的模型下拉框新增「跟随 Agent」选项并设为默认。此前未选择时自动回落到默认模型，并始终随请求发送模型名。
+
+**记录与接口**
+
+- 新增：`memory_chats.root_chat_id` 列与索引。已有数据库在启动时通过幂等补列获得该列，既有记录的值为空字符串，不回填。
+- 调整：被委派执行的记录由 `call_agent` 返回时写入，调整为顶层执行结束后与整棵委派树一起写入；每次执行的 token 用量与步骤记在自己的记录上（此前被委派执行的 token 累加到顶层记录）。
+- 调整：顶层记录的 `result` 与非流式响应的 `content` 由「混入被委派 Agent 的正文」调整为只含顶层执行者的输出。
+- 新增：被委派执行的流式事件在 `delta` 中带 `chat_id`、`parent_chat_id`（此前只有 `agent_name`）。
+- 调整：流内执行出错且已消耗 token 时，error 事件与 `[DONE]` 之间下发一条 usage 事件（此前出错时不下发 usage）。
+- 新增：`GET /chat/{sid}/{cid}/executions`。
+- 新增：Agent 列表接口响应的 `agents` 字段。
+- 调整：执行者未加载时，记录的错误码由 `subagent_unavailable` 调整为 `agent_unavailable`。
+
+**Web 工作台与同步**
+
+- 调整：文件面板对非 `groot` 的 Agent 目录由「仅空目录可删」调整为确认后整体递归删除；`groot` 的目录与定义文件不可删除、不可改名。
+- 调整：创建向导、文件面板保护规则与文件同步白名单中的路径随目录布局调整，同步白名单的根为 `agents`。
+- 调整：拉取后「需要重启」的判定按资源类型区分：Agent 目录的新增或删除、`mcp/` 下的变更、`agent.md` 的任何变更需要重启，`skills/` 下的变更不需要。此前 `subagents/` 下的任何变更都提示重启。
+- 新增：设置面板「委派」分组的「委派层数上限」。
+
+#### E.2 从旧目录布局手工搬移
+
+旧布局下的文件不会自动迁移：服务不读取 `GROOT.md` 与根目录下的 `skills/`、`mcp/`、`subagents/`，`groot init` 也不改动它们。升级后按以下步骤手工搬移（以默认工作目录 `~/.groot` 为例，操作前先停止服务并备份工作目录）：
+
+1. 生成新布局。已存在的文件不会被覆盖：
+
+   ```bash
+   groot init
+   ```
+
+2. 把 `GROOT.md` 的内容搬到默认 Agent 的定义文件。`groot` 的 `agent.md` 可以没有 frontmatter，整个文件即系统提示词：
+
+   ```bash
+   mv ~/.groot/GROOT.md ~/.groot/agents/groot/agent.md
+   ```
+
+3. 把根目录的 `skills/`、`mcp/` 下的内容搬到 `agents/groot/` 下：
+
+   ```bash
+   mv ~/.groot/skills/* ~/.groot/agents/groot/skills/
+   mv ~/.groot/mcp/*    ~/.groot/agents/groot/mcp/
+   ```
+
+4. 把每个 `subagents/<name>` 搬到 `agents/<name>`：
+
+   ```bash
+   mv ~/.groot/subagents/db-agent ~/.groot/agents/db-agent
+   ```
+
+5. 需要保持「纯执行者」的 Agent，在其 `agent.md` 的 frontmatter 中加上 `agents: []`。不加时该 Agent 可委派给所有其他 Agent：
+
+   ```markdown
+   ---
+   description: 数据库查询专家，擅长 SQL 编写与解读
+   agents: []
+   ---
+   ```
+
+6. 确认旧目录已搬空后删除 `~/.groot/skills`、`~/.groot/mcp`、`~/.groot/subagents`，然后启动服务。在 **设置 → Agents** 中确认各 Agent 已加载、可委派名单符合预期。
+
+MySQL/PostgreSQL 模式下，数据库镜像中旧路径（`skills/`、`mcp/`、`subagents/`、`GROOT.md`）的资源不在同步白名单内；搬移完成后在 Web 工作空间面板中把 `agents/` 推送到数据库，其他节点再拉取。
+
+### F. 联系与支持
 
 - GitHub: https://github.com/zfd81/groot
 - 问题反馈: GitHub Issues

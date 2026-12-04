@@ -1,22 +1,22 @@
 """
 多 Agent 端到端系统测试（需要真实 LLM 服务）
 
-设计：docs/superpowers/specs/2026-05-24-multi-agent-design.md
-计划：docs/superpowers/plans/2026-05-28-multi-agent-implementation.md
+设计：docs/superpowers/specs/2026-12-03-unified-agent-design.md
 用例点清单：tests/TEST_CASES.md 2.21 节
 
 本文件覆盖**需要真实 LLM 推理**的部分：
-- Solo 模式：X-Agent-Name 指定 echo-agent，验证子 Agent 系统提示生效（结果含子 Agent
-  指导用语）+ ChatRecord.AgentName 持久化
-- 编排模式：主 Agent 工具列表含 call_agent；指令引导其调用 echo-agent；事件流的
-  agent_name 字段在子段切换；父子 chatID 前缀关系；token 计入父 Chat
-- /chat/status 在编排模式下 progress.sub_agents 反映正在运行的子 Agent
+- 指定执行者：请求体 agent_name 指定 echo-agent，验证其系统提示词生效，
+  顶层记录的 agent_name 持久化
+- 委派：groot 的工具列表含 call_agent；指令引导其委派 echo-agent；被委派执行的
+  事件在 delta 中带 agent_name / chat_id / parent_chat_id，顶层事件不带；
+  记录的 parent_chat_id / root_chat_id 关系；GET /chat/{sid}/{cid}/executions
+- /chat/status 的 progress.sub_agents 反映正在运行的被委派 Agent
 
 运行前置：与 test_real_llm.py 一致，需要 conftest.py 中配置的 LLM 服务可用。
 若 LLM 不可达本文件全部 skip 而非 fail（参考其它 real_llm 文件做法）。
 
-每个测试自带独立 GROOT_HOME 与端口，原因：BuildSubAgentRegistry 启动期扫描一次，
-必须先准备好 subagents/echo-agent/ 再启动；conftest 的 session 级 server 不允许
+每个测试自带独立 GROOT_HOME 与端口，原因：Agent 的集合只在启动期扫描一次，
+必须先准备好 agents/echo-agent/ 再启动；conftest 的 session 级 server 不允许
 中途重启。
 """
 
@@ -97,7 +97,7 @@ def _wait_health(base_url: str, timeout: int = 30) -> bool:
 
 def _bootstrap_home() -> str:
     home = tempfile.mkdtemp(prefix="groot_multi_agent_e2e_")
-    for sub in ("skills", "mcp", "subagents", "logs"):
+    for sub in ("agents/groot/skills", "agents/groot/mcp", "logs"):
         os.makedirs(os.path.join(home, sub), exist_ok=True)
     return home
 
@@ -159,8 +159,11 @@ def _ensure_real_llm_model(base_url: str, session: requests.Session) -> None:
             raise RuntimeError(f"设置默认模型失败 ({r.status_code}): {r.text}")
 
 
-def _write_grootmd(home: str, content: str) -> None:
-    with open(os.path.join(home, "GROOT.md"), "w") as f:
+def _write_groot_agent_md(home: str, content: str) -> None:
+    """写入默认 Agent 的定义 agents/groot/agent.md；没有 frontmatter 时整个文件即系统提示词。"""
+    d = os.path.join(home, "agents", "groot")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "agent.md"), "w") as f:
         f.write(content)
 
 
@@ -204,17 +207,18 @@ def _read_first_session_id(response):
     return None, lines, it
 
 
-def _write_subagent(home: str, name: str, description: str, body: str) -> None:
-    d = os.path.join(home, "subagents", name)
+def _write_agent(home: str, name: str, description: str, body: str) -> None:
+    """在 home/agents/<name>/ 下写入 agent.md。`agents: []` 使其只执行、不再委派。"""
+    d = os.path.join(home, "agents", name)
     os.makedirs(d, exist_ok=True)
-    md = f"---\ndescription: {description}\n---\n\n# {name}\n\n{body}\n"
+    md = f"---\ndescription: {description}\nagents: []\n---\n\n# {name}\n\n{body}\n"
     with open(os.path.join(d, "agent.md"), "w") as f:
         f.write(md)
 
 
 def _setup_echo_agent(home: str) -> None:
-    """约定的"回显"子 Agent：让模型直接复述用户输入。"""
-    _write_subagent(
+    """约定的"回显" Agent：让模型直接复述用户输入。"""
+    _write_agent(
         home,
         "echo-agent",
         "回显测试 Agent，把用户输入原样返回",
@@ -280,21 +284,22 @@ class _Server:
 
 
 # ---------------------------------------------------------------------------
-# Solo 模式（X-Agent-Name 指定子 Agent）
+# 指定执行者（请求体 agent_name）
 # ---------------------------------------------------------------------------
 
 
-class TestSoloMode:
-    """X-Agent-Name 指定已注册子 Agent，跳过主 Agent 编排直接执行。
+class TestTopLevelAgent:
+    """请求体 agent_name 指定已加载的 Agent 作为本次请求的执行者。
 
     对应 TEST_CASES 2.21.2。
     """
 
-    def test_solo_uses_subagent_instruction(self):
+    def test_named_agent_uses_own_instruction(self):
         """TC-MA-100: 让 echo-agent 复述输入 → 响应应包含原文 "苹果"。
 
-        echo-agent 的 instruction 显式要求"原样复述"，主 Agent 没有这个要求，
-        所以如果 instruction 没有切换到子 Agent，模型可能直接闲聊或问问题。
+        echo-agent 的 agent.md 正文显式要求"原样复述"，groot 没有这个要求，
+        所以如果系统提示词不是 echo-agent 的，模型可能直接闲聊或问问题。
+        顶层执行者的事件不带 agent_name / chat_id / parent_chat_id。
         """
         home = _bootstrap_home()
         _setup_echo_agent(home)
@@ -331,8 +336,15 @@ class TestSoloMode:
                     f"全部事件:\n{summary}"
                 )
 
-    def test_solo_chatrecord_persists_agent_name(self):
-        """TC-MA-101: Solo 模式 ChatRecord.AgentName 字段持久化为子 Agent 名。
+            # 顶层执行者的事件不带归属字段，即使执行者不是 groot
+            for ev in sse.events:
+                for key in ("agent_name", "chat_id", "parent_chat_id"):
+                    assert key not in ev["data"], (
+                        f"顶层执行者的事件不应带 {key}：{ev['data']}"
+                    )
+
+    def test_named_agent_record_persists_agent_name(self):
+        """TC-MA-101: 由 echo-agent 执行的顶层记录，agent_name 持久化为 echo-agent。
 
         通过 /sess/{sid} 拿历史记录验证。
         """
@@ -367,16 +379,48 @@ class TestSoloMode:
             # 找到本次 chat 记录，验证 agent_name 字段
             messages = data.get("history", {}).get("messages", []) or data.get("messages", [])
             assert messages, f"会话历史为空: {data}"
-            # 设计 8 节：ChatRecord 含 agent_name 字段
-            # 注：history.messages 的字段命名以实际响应为准；此断言保护 agent_name 出现
-            sess_text = json.dumps(data, ensure_ascii=False)
-            assert "echo-agent" in sess_text, (
-                f"会话详情应包含 echo-agent，实际：{sess_text[:500]}"
+            # 顶层记录的 agent_name 为执行者的 Agent 名，parent_chat_id 为空
+            last = messages[-1]
+            assert last.get("agent_name") == "echo-agent", (
+                f"顶层记录的 agent_name 应为 echo-agent，实际：{last}"
+            )
+            assert last.get("parent_chat_id") == ""
+
+    def test_groot_record_has_empty_agent_name(self):
+        """TC-MA-103: 由 groot 执行的顶层记录，agent_name 为空（历史消息中省略该字段）。"""
+        home = _bootstrap_home()
+        port = _free_port()
+        _write_config(home, port)
+
+        with _Server(home, port) as srv:
+            r = requests.post(
+                f"{srv.base_url}/chat/completions",
+                headers=srv.headers,
+                json={
+                    "messages": [{"role": "user", "content": "你好"}],
+                    "stream": True,
+                },
+                stream=True,
+                timeout=120,
+            )
+            assert r.status_code == 200
+            sse = SSEClient(r)  # drain
+            sid = sse.get_session_id()
+            assert sid, "流中未返回 session_id"
+
+            sess = requests.get(
+                f"{srv.base_url}/sess/{sid}", headers=srv.headers, timeout=10
+            )
+            assert sess.status_code == 200
+            messages = sess.json().get("history", {}).get("messages", [])
+            assert messages, f"会话历史为空: {sess.json()}"
+            assert not messages[-1].get("agent_name"), (
+                f"groot 的顶层记录 agent_name 应为空，实际：{messages[-1]}"
             )
 
-    def test_solo_unknown_agent_returns_400(self):
+    def test_unknown_agent_returns_400(self):
         """TC-MA-102: 已经在 test_multi_agent.py 里有 nonLLM 版；这里再测一次
-        有真实子 Agent 注册情况下，未知名仍 400。"""
+        有其他 Agent 已加载的情况下，未知名仍 400。"""
         home = _bootstrap_home()
         _setup_echo_agent(home)
         port = _free_port()
@@ -396,22 +440,22 @@ class TestSoloMode:
 
 
 # ---------------------------------------------------------------------------
-# 编排模式（主 Agent 调用 call_agent）
+# 委派（groot 调用 call_agent）
 # ---------------------------------------------------------------------------
 
 
-class TestOrchestrationMode:
-    """主 Agent 通过 call_agent 工具调度子 Agent。对应 TEST_CASES 2.21.3。
+class TestDelegation:
+    """groot 通过 call_agent 工具把任务委派给 echo-agent。对应 TEST_CASES 2.21.3。
 
     注：模型是否真的会调用 call_agent 取决于 LLM 的工具选择能力；
-    本组用例用强 prompt + GROOT.md 引导段最大化触发概率，但仍然存在
+    本组用例用强 prompt + agents/groot/agent.md 引导段最大化触发概率，但仍然存在
     LLM 不调用工具直接回答的可能。失败时建议先看 SSE 流日志。
     """
 
-    def test_main_agent_lists_call_agent_tool(self):
-        """TC-MA-110: GET /web/tools 主 Agent 工具列表含 call_agent。
+    def test_groot_lists_call_agent_tool(self):
+        """TC-MA-110: GET /web/tools（groot）工具列表含 call_agent。
 
-        编排模式下 ExtraTools 注入 call_agent，应该在 /web/tools 列表里。
+        groot 未写 agents 字段，可委派给全部其他 Agent，因此持有 call_agent。
         响应形态：{group_name: {"tools": [{name, description}, ...], "total": N}}。
         call_agent 以合成 group "_builtin" 出现。
         """
@@ -431,24 +475,24 @@ class TestOrchestrationMode:
                 for t in group.get("tools", []):
                     names.append(t.get("name", ""))
             assert "call_agent" in names, (
-                f"主 Agent /web/tools 应含 call_agent，实际 {grouped}"
+                f"groot 的 /web/tools 应含 call_agent，实际 {grouped}"
             )
 
-    def test_orchestration_emits_subagent_events(self):
-        """TC-MA-111: 强 prompt 引导主 Agent 调用 echo-agent；SSE 事件中应出现
-        agent_name=echo-agent 的事件（plan Task 10）。
+    def test_delegation_emits_delegated_events(self):
+        """TC-MA-111: 强 prompt 引导 groot 委派 echo-agent；SSE 事件中应出现
+        agent_name=echo-agent 的事件，且带 chat_id 与 parent_chat_id；
+        groot 自己的事件不带这三个字段。
 
         如果 LLM 没调用工具直接回答，本测试会 fail；这是测试覆盖率的一部分，
-        而不是 bug——把它视为 LLM 编排能力的回归监控。
+        而不是 bug——把它视为 LLM 委派能力的回归监控。
         """
         home = _bootstrap_home()
         _setup_echo_agent(home)
-        # GROOT.md 强引导：明确告诉主 Agent 必须用 call_agent
-        _write_grootmd(
+        # agents/groot/agent.md 强引导：明确告诉 groot 必须用 call_agent
+        _write_groot_agent_md(
             home,
-            "# GROOT.md\n\n"
             "## 行为约束\n\n"
-            "你是一个调度器。任何用户请求你都必须先用 call_agent 工具委托给合适的子 Agent，"
+            "你是一个调度器。任何用户请求你都必须先用 call_agent 工具委派给合适的 Agent，"
             "不要自己回答。echo-agent 专门处理复述类任务。\n",
         )
         port = _free_port()
@@ -485,29 +529,49 @@ class TestOrchestrationMode:
                     if fn.get("name") == "call_agent":
                         saw_call_agent_tool = True
 
-            # 至少应看到主 Agent (groot) 与子 Agent (echo-agent) 两个 agent_name
-            # 如果 LLM 没调用工具，这条会 fail；可作为 LLM 编排能力回归信号
+            # 如果 LLM 没调用工具，这条会 fail；可作为 LLM 委派能力回归信号
             assert saw_call_agent_tool, (
-                f"未观察到 call_agent 工具调用；可能是 LLM 编排能力回退。"
+                f"未观察到 call_agent 工具调用；可能是 LLM 委派能力回退。"
                 f"全部事件 agent_name: {seen_agent_names}"
             )
-            assert "echo-agent" in seen_agent_names, (
-                f"未在 SSE 事件中看到 agent_name=echo-agent；"
+            # 顶层执行者 groot 的事件不带 agent_name，因此只应看到 echo-agent
+            assert seen_agent_names == {"echo-agent"}, (
+                f"带 agent_name 的事件应只来自 echo-agent；"
                 f"实际看到的 agent_name: {seen_agent_names}"
             )
 
-    def test_orchestration_status_includes_running_subagent(self):
-        """TC-MA-112: 编排模式下，子 Agent 运行期间 GET /chat/status/:sid
+            # 归属字段：被委派执行的事件三者齐备，顶层事件三者都不带
+            root_chat_id = sse.get_chat_id()
+            delegated_chat_ids = set()
+            for ev in sse.events:
+                data = ev["data"]
+                if data.get("event") in ("error", "usage"):
+                    continue
+                if "chat_id" in data:
+                    assert data.get("agent_name") == "echo-agent", data
+                    assert data["chat_id"] != root_chat_id, (
+                        f"被委派执行的 chat_id 不应等于顶层 chat_id：{data}"
+                    )
+                    assert data.get("parent_chat_id") == root_chat_id, (
+                        f"由 groot 发起的委派，parent_chat_id 应为顶层 chat_id {root_chat_id}：{data}"
+                    )
+                    delegated_chat_ids.add(data["chat_id"])
+                else:
+                    assert "agent_name" not in data, f"顶层事件不应带 agent_name：{data}"
+                    assert "parent_chat_id" not in data, f"顶层事件不应带 parent_chat_id：{data}"
+            assert delegated_chat_ids, "未看到带 chat_id 的被委派事件"
+
+    def test_delegation_status_includes_running_agent(self):
+        """TC-MA-112: 被委派的 Agent 运行期间 GET /chat/status/:sid
         应能在 progress.sub_agents 里看到 echo-agent。
 
-        竞态点：必须在子 Agent 还在跑的时候去查 status；用 echo 任务+较短 prompt
+        竞态点：必须在被委派执行还在跑的时候去查 status；用 echo 任务+较短 prompt
         和 quick polling 抓取这个窗口。
         """
         home = _bootstrap_home()
         _setup_echo_agent(home)
-        _write_grootmd(
+        _write_groot_agent_md(
             home,
-            "# GROOT.md\n\n"
             "你必须使用 call_agent 工具调用 echo-agent 处理用户请求；不要自己回答。\n",
         )
         port = _free_port()
@@ -530,7 +594,7 @@ class TestOrchestrationMode:
             )
             assert r.status_code == 200
             # 流式响应不再携带会话标识响应头：从首个 chunk 取 session_id，
-            # 只读到取到就停，以便子 Agent 仍在运行时轮询 status。
+            # 只读到取到就停，以便被委派的 Agent 仍在运行时轮询 status。
             sid, buffered, it = _read_first_session_id(r)
             assert sid
 
@@ -562,31 +626,31 @@ class TestOrchestrationMode:
             if not seen_subagent:
                 pytest.xfail(
                     "未抓到 progress.sub_agents 含 echo-agent 的瞬时窗口；"
-                    "可能是子 Agent 太快完成。属预期内不稳定；"
-                    "事件流验证由 test_orchestration_emits_subagent_events 保证。"
+                    "可能是被委派的 Agent 太快完成。属预期内不稳定；"
+                    "事件流验证由 test_delegation_emits_delegated_events 保证。"
                 )
 
 
 # ---------------------------------------------------------------------------
-# 父子 chatID 关系
+# 执行记录：父子关系与委派树
 # ---------------------------------------------------------------------------
 
 
-class TestChildChatIDPrefix:
-    """子 Agent 的 chatID 应以父 chatID 为前缀（plan Task 2 / 设计 8 节）。"""
+class TestExecutionRecords:
+    """每次执行一条记录；被委派记录带 parent_chat_id 与 root_chat_id。"""
 
-    def test_child_chatid_has_parent_prefix(self):
-        """TC-MA-120: 编排模式下，子 Agent ChatRecord 的 chat_id 应形如
-        <parent_chat_id>_<HHMMSSmmm>_<r4>_<agent_name>。
+    def test_delegated_record_links_to_parent_and_root(self):
+        """TC-MA-120: groot 委派 echo-agent 后，被委派记录的 chat_id 形如
+        <parent_chat_id>_<HHMMSSmmm>_<r4>_<agent_name>，parent_chat_id 与 root_chat_id
+        都是顶层 chat_id；顶层记录的 agent_name、parent_chat_id 为空，root_chat_id 等于自身。
 
-        ChatRecord 已入库（memory_chats 表），直接查 SQLite 验证子记录
-        的 chat_id 前缀与 agent 后缀。
+        记录已入库（memory_chats 表），直接查 SQLite 验证。
         """
         home = _bootstrap_home()
         _setup_echo_agent(home)
-        _write_grootmd(
+        _write_groot_agent_md(
             home,
-            "# GROOT.md\n\n你必须用 call_agent 工具委托 echo-agent 处理；"
+            "你必须用 call_agent 工具委派 echo-agent 处理；"
             "不要自己回答。\n",
         )
         port = _free_port()
@@ -615,30 +679,132 @@ class TestChildChatIDPrefix:
             # 等持久化稳定
             time.sleep(1.0)
 
-            # ChatRecord 存于 {GROOT_HOME}/groot.db 的 memory_chats 表
+            # 记录存于 {GROOT_HOME}/groot.db 的 memory_chats 表
             import sqlite3
             db_path = os.path.join(srv.home, "groot.db")
             assert os.path.exists(db_path), f"数据库文件不存在: {db_path}"
             conn = sqlite3.connect(db_path, timeout=5)
             try:
                 rows = conn.execute(
-                    "SELECT chat_id, agent_name FROM memory_chats WHERE chat_id LIKE ? AND chat_id != ?",
-                    (parent_chat_id + "%", parent_chat_id),
+                    "SELECT chat_id, agent_name, parent_chat_id, root_chat_id, round "
+                    "FROM memory_chats WHERE root_chat_id = ? ORDER BY started_at ASC, chat_id ASC",
+                    (parent_chat_id,),
                 ).fetchall()
             finally:
                 conn.close()
 
-            child_rows = [row for row in rows if "echo-agent" in row[0]]
+            root_rows = [row for row in rows if row[0] == parent_chat_id]
+            assert len(root_rows) == 1, f"应有且只有一条顶层记录，实际: {rows}"
+            _, root_agent, root_parent, root_root, root_round = root_rows[0]
+            assert root_agent == "", f"groot 的顶层记录 agent_name 应为空串，实际 {root_agent!r}"
+            assert root_parent == ""
+            assert root_root == parent_chat_id
+
+            child_rows = [row for row in rows if row[0] != parent_chat_id]
             if not child_rows:
                 pytest.xfail(
-                    f"未找到含父前缀的子 ChatRecord；可能 LLM 没调用 call_agent。"
+                    f"未找到被委派记录；可能 LLM 没调用 call_agent。"
                     f"查询结果: {rows}"
                 )
-            # 通过子 chat_id 进一步验证格式
-            for chat_id, agent_name in child_rows:
-                assert chat_id.startswith(parent_chat_id), (
-                    f"子 ChatRecord chat_id {chat_id} 应以父 {parent_chat_id} 开头"
+            for chat_id, agent_name, child_parent, child_root, child_round in child_rows:
+                assert agent_name == "echo-agent"
+                assert chat_id.startswith(parent_chat_id + "_"), (
+                    f"被委派记录 chat_id {chat_id} 应以发起方 {parent_chat_id} 开头"
                 )
-                assert "echo-agent" in chat_id, (
-                    f"子 ChatRecord chat_id {chat_id} 应含 echo-agent 后缀"
+                assert chat_id.endswith("_echo-agent"), (
+                    f"被委派记录 chat_id {chat_id} 应以 Agent 名结尾"
                 )
+                assert len(chat_id) <= 64
+                assert child_parent == parent_chat_id
+                assert child_root == parent_chat_id
+                assert child_round == root_round, "被委派记录沿用顶层记录的轮次"
+
+    def test_executions_returns_tree_and_usage(self):
+        """TC-MA-121: GET /chat/{sid}/{cid}/executions 返回整棵委派树与 token 合计；
+        以被委派记录的 chat_id 查询返回 404；被委派记录不进入会话历史。"""
+        home = _bootstrap_home()
+        _setup_echo_agent(home)
+        _write_groot_agent_md(
+            home,
+            "你必须用 call_agent 工具委派 echo-agent 处理；"
+            "不要自己回答。\n",
+        )
+        port = _free_port()
+        _write_config(home, port)
+
+        with _Server(home, port) as srv:
+            r = requests.post(
+                f"{srv.base_url}/chat/completions",
+                headers=srv.headers,
+                json={
+                    "messages": [
+                        {"role": "system", "content": "必须用 call_agent。"},
+                        {"role": "user", "content": "用 call_agent 调 echo-agent 复述「树」"},
+                    ],
+                    "stream": True,
+                },
+                stream=True,
+                timeout=180,
+            )
+            assert r.status_code == 200
+            sse = SSEClient(r)  # drain
+            root_chat_id = sse.get_chat_id()
+            sid = sse.get_session_id()
+            assert root_chat_id and sid
+
+            # 等持久化稳定
+            time.sleep(1.0)
+
+            resp = requests.get(
+                f"{srv.base_url}/chat/{sid}/{root_chat_id}/executions",
+                headers=srv.headers,
+                timeout=10,
+            )
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["status"] == "success"
+            assert body["session_id"] == sid
+            executions = body["executions"]
+            assert executions, "executions 不应为空"
+            assert executions[0]["chat_id"] == root_chat_id, "顶层记录最先开始，排在首位"
+            for e in executions:
+                assert e["root_chat_id"] == root_chat_id
+
+            # usage 是整棵树的合计
+            usage = body["usage"]
+            assert usage["total_tokens"] == sum(e.get("total_tokens", 0) for e in executions)
+            assert usage["prompt_tokens"] == sum(e.get("prompt_tokens", 0) for e in executions)
+            assert usage["completion_tokens"] == sum(
+                e.get("completion_tokens", 0) for e in executions
+            )
+
+            children = [e for e in executions if e["chat_id"] != root_chat_id]
+            if not children:
+                pytest.xfail("未找到被委派记录；可能 LLM 没调用 call_agent。")
+            for e in children:
+                assert e["agent_name"] == "echo-agent"
+                assert e["parent_chat_id"] == root_chat_id
+
+            # 被委派记录的 chat_id 不是顶层记录 → 404
+            resp = requests.get(
+                f"{srv.base_url}/chat/{sid}/{children[0]['chat_id']}/executions",
+                headers=srv.headers,
+                timeout=10,
+            )
+            assert resp.status_code == 404
+            assert resp.json()["error"]["code"] == "task_not_found"
+
+            # 单条详情仍可按 chat_id 读取被委派记录
+            resp = requests.get(
+                f"{srv.base_url}/chat/{sid}/{children[0]['chat_id']}",
+                headers=srv.headers,
+                timeout=10,
+            )
+            assert resp.status_code == 200
+            assert resp.json()["chat"]["agent_name"] == "echo-agent"
+
+            # 会话历史只含顶层记录
+            sess = requests.get(f"{srv.base_url}/sess/{sid}", headers=srv.headers, timeout=10)
+            assert sess.status_code == 200
+            history_ids = [m["chat_id"] for m in sess.json()["history"]["messages"]]
+            assert history_ids == [root_chat_id]

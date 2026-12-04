@@ -1,6 +1,7 @@
 package agent
 
-// MainAgentName 是主 Agent 的名字。
-// 启动期扫描 subagents/ 时若发现同名目录会跳过并报错（保留主名独占）。
-// 事件循环按 event.AgentName == MainAgentName 区分主/子 Agent 事件。
-const MainAgentName = "groot"
+import "github.com/zfd81/groot/internal/agentdir"
+
+// MainAgentName 是默认执行者的名字，其目录为 agents/groot/。
+// 请求未指定执行者时由它执行。
+const MainAgentName = agentdir.MainAgentName

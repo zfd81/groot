@@ -3,74 +3,101 @@ package sync
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"testing"
 )
 
-func TestResolveLocalPaths_Category(t *testing.T) {
+// TestResolveLocalPaths_ExpandsAgents 验证类别目录 agents 展开为 agents/<name>。
+func TestResolveLocalPaths_ExpandsAgents(t *testing.T) {
 	homeDir := t.TempDir()
-	// 准备两个 skill 目录
-	os.MkdirAll(filepath.Join(homeDir, "skills", "weather"), 0755)
-	os.MkdirAll(filepath.Join(homeDir, "skills", "translator"), 0755)
+	os.MkdirAll(filepath.Join(homeDir, "agents", "groot", "skills", "weather"), 0755)
+	os.MkdirAll(filepath.Join(homeDir, "agents", "db-agent", "mcp"), 0755)
 
-	paths, err := ResolveLocalPaths(homeDir, []string{"skills"})
+	paths, err := ResolveLocalPaths(homeDir, []string{"agents"})
 	if err != nil {
 		t.Fatalf("ResolveLocalPaths: %v", err)
 	}
-	if len(paths) != 2 {
-		t.Errorf("expected 2 skill paths, got %d: %v", len(paths), paths)
+	sort.Strings(paths)
+	want := []string{"agents/db-agent", "agents/groot"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("paths = %v, want %v", paths, want)
 	}
 }
 
 func TestResolveLocalPaths_SpecificSkill(t *testing.T) {
 	homeDir := t.TempDir()
-	os.MkdirAll(filepath.Join(homeDir, "skills", "weather"), 0755)
+	os.MkdirAll(filepath.Join(homeDir, "agents", "groot", "skills", "weather"), 0755)
 
-	paths, err := ResolveLocalPaths(homeDir, []string{"skills/weather"})
+	paths, err := ResolveLocalPaths(homeDir, []string{"agents/groot/skills/weather"})
 	if err != nil {
 		t.Fatalf("ResolveLocalPaths: %v", err)
 	}
-	if len(paths) != 1 || paths[0] != "skills/weather" {
-		t.Errorf("expected [skills/weather], got %v", paths)
+	if len(paths) != 1 || paths[0] != "agents/groot/skills/weather" {
+		t.Errorf("expected [agents/groot/skills/weather], got %v", paths)
+	}
+}
+
+// TestResolveLocalPaths_AgentSubdirsNotExpanded 验证只有 agents 是类别目录：
+// Agent 目录内的 skills / mcp 作为整体返回，不再展开一级子项。
+func TestResolveLocalPaths_AgentSubdirsNotExpanded(t *testing.T) {
+	homeDir := t.TempDir()
+	os.MkdirAll(filepath.Join(homeDir, "agents", "groot", "skills", "weather"), 0755)
+	os.MkdirAll(filepath.Join(homeDir, "agents", "groot", "mcp"), 0755)
+	os.WriteFile(filepath.Join(homeDir, "agents", "groot", "mcp", "db.json"), []byte("{}"), 0644)
+
+	for _, p := range []string{"agents/groot/skills", "agents/groot/mcp"} {
+		paths, err := ResolveLocalPaths(homeDir, []string{p})
+		if err != nil {
+			t.Fatalf("ResolveLocalPaths(%s): %v", p, err)
+		}
+		if len(paths) != 1 || paths[0] != p {
+			t.Errorf("expected [%s], got %v", p, paths)
+		}
 	}
 }
 
 func TestResolveLocalPaths_FileResource(t *testing.T) {
 	homeDir := t.TempDir()
-	os.WriteFile(filepath.Join(homeDir, "GROOT.md"), []byte("# GROOT\n"), 0644)
+	os.MkdirAll(filepath.Join(homeDir, "agents", "groot"), 0755)
+	os.WriteFile(filepath.Join(homeDir, "agents", "groot", "agent.md"), []byte("# groot\n"), 0644)
 
-	paths, err := ResolveLocalPaths(homeDir, []string{"GROOT.md"})
+	paths, err := ResolveLocalPaths(homeDir, []string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("ResolveLocalPaths: %v", err)
 	}
-	if len(paths) != 1 || paths[0] != "GROOT.md" {
-		t.Errorf("expected [GROOT.md], got %v", paths)
+	if len(paths) != 1 || paths[0] != "agents/groot/agent.md" {
+		t.Errorf("expected [agents/groot/agent.md], got %v", paths)
 	}
 }
 
+// TestResolveLocalPaths_DefaultAll 验证不指定路径时只展开 agents 下的 Agent 目录：
+// home 根下白名单之外的条目（哪怕名字是 skills / mcp）不进入结果。
 func TestResolveLocalPaths_DefaultAll(t *testing.T) {
 	homeDir := t.TempDir()
-	// 只创建部分资源
+	os.MkdirAll(filepath.Join(homeDir, "agents", "groot"), 0755)
 	os.MkdirAll(filepath.Join(homeDir, "skills", "w"), 0755)
-	os.WriteFile(filepath.Join(homeDir, "GROOT.md"), []byte(""), 0644)
+	os.MkdirAll(filepath.Join(homeDir, "mcp"), 0755)
+	os.WriteFile(filepath.Join(homeDir, "bootstrap.yaml"), []byte(""), 0644)
 
 	paths, err := ResolveLocalPaths(homeDir, nil) // nil = all
 	if err != nil {
 		t.Fatalf("ResolveLocalPaths: %v", err)
 	}
-	// 应当包含 GROOT.md 和 skills/w,不应包含不存在的 mcp / subagents
-	found := map[string]bool{}
-	for _, p := range paths {
-		found[p] = true
+	want := []string{"agents/groot"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("paths = %v, want %v", paths, want)
 	}
-	if !found["GROOT.md"] {
-		t.Error("expected GROOT.md in default resolve")
+}
+
+// TestResolveLocalPaths_DefaultAllWithoutAgentsDir 验证 agents 目录不存在时结果为空。
+func TestResolveLocalPaths_DefaultAllWithoutAgentsDir(t *testing.T) {
+	paths, err := ResolveLocalPaths(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("ResolveLocalPaths: %v", err)
 	}
-	if !found["skills/w"] {
-		t.Error("expected skills/w in default resolve")
-	}
-	// 不存在的类别不应出现
-	if found["mcp"] {
-		t.Error("mcp dir does not exist, should not appear")
+	if len(paths) != 0 {
+		t.Errorf("paths = %v, want empty", paths)
 	}
 }
 
@@ -84,7 +111,7 @@ func TestResolveLocalPaths_InvalidPath(t *testing.T) {
 
 func TestResolveLocalPaths_SkillFileDirect(t *testing.T) {
 	homeDir := t.TempDir()
-	_, err := ResolveLocalPaths(homeDir, []string{"skills/weather/SKILL.md"})
+	_, err := ResolveLocalPaths(homeDir, []string{"agents/groot/skills/weather/SKILL.md"})
 	if err == nil {
 		t.Error("expected error for direct skill file path")
 	}

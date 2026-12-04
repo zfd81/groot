@@ -68,14 +68,15 @@ func TestSearchChats_ExcludesSubAgentAndUncompleted(t *testing.T) {
 	r := newMemRepo(t)
 	ctx := context.Background()
 	seedSession(t, r, "s2", "")
-	// 主 Agent 轮次（占 round 1），不含关键词
-	seedChat(t, r, "s2", "m1", "无关内容", "无关回复", time.Now())
-	// 子 Agent 记录：含关键词但不应命中
-	if err := r.SaveChildChatRecord(ctx, &repo.ChatRecord{
-		ChatID: "sub1", SessionID: "s2", AgentName: "weather", ParentChatID: "m1", Round: 1,
-		Instruction: "特殊关键词xyz", Result: "", Status: "completed", StartedAt: time.Now(),
-	}); err != nil {
-		t.Fatalf("SaveChat sub: %v", err)
+	// 主 Agent 轮次（占 round 1）不含关键词；它的委派记录含关键词但不应命中
+	if err := r.SaveChatTree(ctx,
+		&repo.ChatRecord{ChatID: "m1", SessionID: "s2", Instruction: "无关内容", Result: "无关回复", Status: "completed", StartedAt: time.Now()},
+		[]*repo.ChatRecord{{
+			ChatID: "sub1", SessionID: "s2", AgentName: "weather", ParentChatID: "m1",
+			Instruction: "特殊关键词xyz", Result: "", Status: "completed", StartedAt: time.Now(),
+		}},
+	); err != nil {
+		t.Fatalf("SaveChatTree: %v", err)
 	}
 	// 失败状态的主 Agent 轮次：含关键词但不应命中
 	if err := r.SaveChat(ctx, &repo.ChatRecord{
@@ -181,16 +182,13 @@ func TestSearchChats_TopLevelOnly(t *testing.T) {
 	base := time.Now().Add(-time.Hour)
 	seedOwnedSession(t, r, "top-search", "tenant", "user")
 	seedOwnedSession(t, r, "other-owner", "tenant", "other")
-	if err := parentChatFixture(t, r, "top-search", "solo", "weather", "", "completed", base, false); err != nil {
+	if err := parentChatFixture(t, r, "top-search", "solo", "weather", "completed", base, "solo_020000_aaaa_weather", base.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := parentChatFixture(t, r, "top-search", "solo_020000_aaaa_weather", "weather", "solo", "completed", base.Add(time.Second), true); err != nil {
+	if err := parentChatFixture(t, r, "top-search", "failed", "", "failed", base.Add(2*time.Second), "", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := parentChatFixture(t, r, "top-search", "failed", "", "", "failed", base.Add(2*time.Second), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := parentChatFixture(t, r, "other-owner", "other", "", "", "completed", base.Add(3*time.Second), false); err != nil {
+	if err := parentChatFixture(t, r, "other-owner", "other", "", "completed", base.Add(3*time.Second), "", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := &repo.SessionOwner{TenantID: "tenant", UserID: "user"}

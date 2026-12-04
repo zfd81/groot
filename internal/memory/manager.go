@@ -165,7 +165,7 @@ func (m *Manager) GetHistory(sessionID string) (*History, error) {
 }
 
 // AppendMessage 在 DB 模式下为空操作：轮次信息已由 SaveChatRecord/SaveChat 自动维护。
-// 保留签名保持与调用方（executor.go）兼容。
+// 生产代码中没有调用方；方法保留是因为它属于 Memory 接口（memory.go）。
 func (m *Manager) AppendMessage(sessionID string, message *Message) error {
 	// SaveChat 已将 round 自增并更新 updated_at，无需额外操作
 	return nil
@@ -262,12 +262,40 @@ func (m *Manager) SaveChatRecord(sessionID string, record *ChatRecord) error {
 	return m.repo.SaveChat(context.Background(), record)
 }
 
-// SaveChildChatRecord 保存一次内部子 Agent 调用，保留原始父 ID，不推进轮次。
-func (m *Manager) SaveChildChatRecord(sessionID string, record *ChatRecord) error {
-	if record.SessionID == "" {
-		record.SessionID = sessionID
+// SaveChatTree 在一个事务内保存一次请求产生的整棵委派树（根记录与各级委派记录），
+// 会话轮次只推进一次。
+func (m *Manager) SaveChatTree(sessionID string, root *ChatRecord, children []*ChatRecord) error {
+	if root.SessionID == "" {
+		root.SessionID = sessionID
 	}
-	return m.repo.SaveChildChatRecord(context.Background(), record)
+	for _, child := range children {
+		if child.SessionID == "" {
+			child.SessionID = sessionID
+		}
+	}
+	return m.repo.SaveChatTree(context.Background(), root, children)
+}
+
+// ListExecutions 返回以 rootChatID 为根的委派树内全部执行记录（按开始时间升序）
+// 及其 token 合计。根记录不存在或不属于 sessionID 时返回空切片与零合计。
+func (m *Manager) ListExecutions(sessionID, rootChatID string) ([]*ChatRecord, repo.TokenSum, error) {
+	ctx := context.Background()
+	root, err := m.repo.GetChat(ctx, rootChatID)
+	if errors.Is(err, repo.ErrNotFound) || (err == nil && root.SessionID != sessionID) {
+		return []*ChatRecord{}, repo.TokenSum{}, nil
+	}
+	if err != nil {
+		return nil, repo.TokenSum{}, fmt.Errorf("读取根对话记录失败: %w", err)
+	}
+	recs, err := m.repo.ListExecutions(ctx, rootChatID)
+	if err != nil {
+		return nil, repo.TokenSum{}, fmt.Errorf("查询执行记录失败: %w", err)
+	}
+	sum, err := m.repo.SumExecutionTokens(ctx, rootChatID)
+	if err != nil {
+		return nil, repo.TokenSum{}, fmt.Errorf("统计执行记录 token 失败: %w", err)
+	}
+	return recs, sum, nil
 }
 
 // GetChatRecord 获取单次对话详情。
@@ -290,14 +318,6 @@ func (m *Manager) GetLatestChatRecord(sessionID string) (*ChatRecord, error) {
 		return nil, fmt.Errorf("读取最近对话失败: %w", err)
 	}
 	return rec, nil
-}
-
-// GetSessionMdContent 返回会话规则提示内容。
-// sessionID 参数仅作签名兼容保留，不参与逻辑。
-// 返回 err 永远为 nil。
-func (m *Manager) GetSessionMdContent(sessionID string) (string, error) {
-	_ = sessionID
-	return defaultSessionRules, nil
 }
 
 // DeleteSession 删除会话及其所有对话记录

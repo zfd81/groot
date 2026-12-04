@@ -6,9 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"unicode/utf8"
 
-	"github.com/zfd81/groot/internal/memory"
+	"github.com/zfd81/groot/internal/agentdir"
 )
 
 // scaffoldNameRe 创建名称：ASCII 字母开头（不能以数字开头），之后仅字母、数字、下划线、连字符，≤64 字符。
@@ -41,41 +40,37 @@ description: ""
 
 // Scaffold 按模板创建 skill / mcp / agent，返回主文件的相对路径。
 //
-// agent 为空时资源归主 Agent：skills/<name>、mcp/<name>.json、subagents/<name>。
-// agent 非空时 skill / mcp 创建到该子 Agent 目录下：
-// subagents/<agent>/skills/<name>、subagents/<agent>/mcp/<name>.json，
-// 与子 Agent 加载器（internal/agent/subagent_registry.go）按固定名称查找的目录一致。
+// kind=agent 创建 agents/<name>/，含 agent.md 模板、mcp/ 与 skills/；
+// 名称须是合法的 Agent 名（见 validAgentName），且不接受 agent 参数。
+// kind=skill|mcp 把资源创建到某个 Agent 的目录下：
+// agents/<agent>/skills/<name>/SKILL.md、agents/<agent>/mcp/<name>.json，
+// 与加载器按固定名称查找的目录一致；agent 为空时取默认 Agent。
 //
 // 目标已存在返回 ErrExists；名称或类型非法返回 ErrInvalid；
-// kind 为 agent 时不接受 agent 参数（子 Agent 不能嵌套）返回 ErrInvalid；
-// 指定的子 Agent 目录不存在返回 ErrNotFound。
-func (s *Service) Scaffold(kind, name, agent string) (string, error) {
+// 指定的 Agent 目录不存在返回 ErrNotFound。
+func (s *Service) Scaffold(kind, name, agentName string) (string, error) {
 	if !scaffoldNameRe.MatchString(name) {
 		return "", ErrInvalid
 	}
-	// agent 名会拼进 VARCHAR(64) 的子 chat_id，另受 MaxChildAgentNameLen 约束；
-	// skill / mcp 名称仍沿用 scaffoldNameRe 的 64 字符上限。
-	if kind == "agent" && utf8.RuneCountInString(name) > memory.MaxChildAgentNameLen {
-		return "", ErrInvalid
-	}
-	base, err := s.scaffoldBase(kind, agent)
-	if err != nil {
-		return "", err
-	}
 	switch kind {
-	case "skill":
-		dir := base + "skills/" + name
-		abs, _, err := s.res.Resolve(dir)
+	case "skill", "mcp":
+		base, err := s.scaffoldBase(agentName)
 		if err != nil {
 			return "", err
 		}
-		content := fmt.Sprintf(skillTemplate, name, name)
-		if err := scaffoldDir(abs, nil, "SKILL.md", content); err != nil {
-			return "", err
+		if kind == "skill" {
+			dir := base + agentdir.SkillsDir + "/" + name
+			abs, _, err := s.res.Resolve(dir)
+			if err != nil {
+				return "", err
+			}
+			content := fmt.Sprintf(skillTemplate, name, name)
+			if err := scaffoldDir(abs, nil, "SKILL.md", content); err != nil {
+				return "", err
+			}
+			return dir + "/SKILL.md", nil
 		}
-		return dir + "/SKILL.md", nil
-	case "mcp":
-		rel := base + "mcp/" + name + ".json"
+		rel := base + agentdir.MCPDir + "/" + name + ".json"
 		abs, _, err := s.res.Resolve(rel)
 		if err != nil {
 			return "", err
@@ -102,31 +97,40 @@ func (s *Service) Scaffold(kind, name, agent string) (string, error) {
 		}
 		return rel, nil
 	case "agent":
-		dir := "subagents/" + name
+		// Agent 不嵌套：新建 Agent 不接受归属 Agent。
+		// skill / mcp 名称沿用 scaffoldNameRe 的 64 字符上限，Agent 名另受 validAgentName 约束。
+		if agentName != "" || !validAgentName(name) {
+			return "", ErrInvalid
+		}
+		dir := agentdir.AgentsDir + "/" + name
 		abs, _, err := s.res.Resolve(dir)
 		if err != nil {
 			return "", err
 		}
-		if err := scaffoldDir(abs, []string{"mcp", "skills"}, "agent.md", agentTemplate); err != nil {
+		subs := []string{agentdir.MCPDir, agentdir.SkillsDir}
+		if err := scaffoldDir(abs, subs, agentdir.DefinitionFile, agentTemplate); err != nil {
 			return "", err
 		}
-		return dir + "/agent.md", nil
+		return dir + "/" + agentdir.DefinitionFile, nil
 	default:
 		return "", ErrInvalid
 	}
 }
 
-// scaffoldBase 返回资源目录的相对前缀："" 表示主 Agent（home 根），
-// 非空形如 "subagents/<agent>/"。子 Agent 名称沿用 scaffoldNameRe 校验，
-// 天然排除路径分隔符与 ".."；子 Agent 目录必须已存在且是目录。
-func (s *Service) scaffoldBase(kind, agent string) (string, error) {
-	if agent == "" {
-		return "", nil
+// scaffoldBase 返回 skill / mcp 所属 Agent 目录的相对前缀，形如 "agents/<agent>/"。
+// agent 为空时取默认 Agent。Agent 名称沿用 scaffoldNameRe 校验，
+// 天然排除路径分隔符与 ".."；Agent 目录必须已存在且是目录。
+func (s *Service) scaffoldBase(agentName string) (string, error) {
+	// 省略或写成 groot 的任一大小写形式都指默认 Agent，统一成规范名，
+	// 返回的路径与注册表使用的目录名一致。
+	if agentName == "" || isMainAgentName(agentName) {
+		agentName = agentdir.MainAgentName
 	}
-	if kind == "agent" || !scaffoldNameRe.MatchString(agent) {
+	if !scaffoldNameRe.MatchString(agentName) {
 		return "", ErrInvalid
 	}
-	abs, _, err := s.res.Resolve("subagents/" + agent)
+	dir := agentdir.AgentsDir + "/" + agentName
+	abs, _, err := s.res.Resolve(dir)
 	if err != nil {
 		return "", err
 	}
@@ -134,7 +138,7 @@ func (s *Service) scaffoldBase(kind, agent string) (string, error) {
 	if err != nil || !info.IsDir() {
 		return "", ErrNotFound
 	}
-	return "subagents/" + agent + "/", nil
+	return dir + "/", nil
 }
 
 // scaffoldDir 原子认领目录 abs（os.Mkdir，已存在 → ErrExists），

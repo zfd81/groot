@@ -282,7 +282,7 @@
 
 | 测试函数 | 测试内容 |
 |---------|---------|
-| TestExecutor_ExecuteLogsCarrySessionID | Execute 产出的每行日志都携带 session_id（真实 sqlite + file logger，走 soloErr 路径），且 task.Error 回写为 subagent_unavailable |
+| TestExecutor_ExecuteLogsCarrySessionID | Execute 产出的每行日志都携带 session_id（真实 sqlite + file logger；执行者不存在且会话不存在，落库失败触发错误日志），且 task.Error 回写为 agent_unavailable |
 
 **日志读取** (`internal/logger/reader_test.go`)
 
@@ -318,10 +318,11 @@
 - 符号链接：逃逸链接 404、内部链接正常、指向只读/隐藏文件的别名被拦截
 - 隐藏规则：根目录 groot.db*（大小写不敏感）列表过滤 + 直接访问 404
 - 只读规则：根目录 bootstrap.yaml/config.yaml/env.yaml（大小写不敏感）写/改名/删除 403（后两者为老部署迁移遗留文件）
-- 白名单矩阵：新建（仅 skill 目录内）/上传（skill 目录 + skills/ + mcp/ + subagents/ 及其子目录）
+- 上传矩阵：home 内除根以外的已存在目录均可上传（含 `agents/<name>/skills/`、`agents/<name>/mcp/` 及其子目录），home 根拒绝；目标文件仍受只读与隐藏规则约束
 - 读取：文本内容、二进制探测、2MB 超限、读目录 400
-- 保存/新建/改名/删除/上传目标的成功与错误码矩阵（404/403/409/413/400）
-- Scaffold：skill/mcp/agent 模板生成、重名 409、非法名称/类型 400、名称规则（字母开头、拒绝数字开头与 Unicode 字母）；指定所属子 Agent（生成到 subagents/<agent>/ 下、与主 Agent 同名互不冲突、子 Agent 不存在或不是目录 404、agent 类型携带 agent 参数 400、agent 名非法 400）
+- 保存/改名/删除/目录占位（Mkdir）/上传目标的成功与错误码矩阵（404/403/409/413/400）
+- Scaffold：skill/mcp/agent 模板生成、重名 409、非法名称/类型 400、名称规则（字母开头、拒绝数字开头与 Unicode 字母）；skill/mcp 的 `agent` 参数省略时生成到 `agents/groot/` 下，指定时生成到 `agents/<agent>/` 下（Agent 不存在或不是目录 404、agent 名非法 400）；agent 类型生成 `agents/<name>/`（含 `agent.md`、`mcp/`、`skills/`），名称为 `groot`（任意大小写）或超过 31 字符 400，携带 `agent` 参数 400
+- 删除与改名的保护规则：`agents`、`agents/groot`、`agents/groot/agent.md`、任一 Agent 的 `mcp/` 与 `skills/` 目录禁止删除与改名；`agent.md` 一律禁止改名；非 groot 的 Agent 目录整体递归删除、可改名（新名字须是合法 Agent 名）；Agent 目录是符号链接时只移除链接；`agents` 或其祖先是符号链接、别名时不递归删除；其余非空目录仍拒绝（用例见 1.20）
 - Handler：错误码映射、认证路由位置、上传 multipart、下载 Content-Disposition
 
 ---
@@ -423,9 +424,9 @@
 - 仓库层（`TestAPIKey_TenantRoundTrip`、`TestSession_TenantRoundTrip`、`TestListSessions_OwnerFilter`、`TestSearchChats_OwnerFilter`）：API Key 的 `TenantID`、会话的 `TenantID`/`UserID` 写入后原样读回；`ListSessions`/`SearchChats` 传 `SessionOwner` 时按 (tenant_id, user_id) 等值过滤（空串是合法匹配值），传 nil 时不过滤
 - 业务层（`TestOwnsSession`、`TestListSessions_ByOwner`、`TestGetChatRecord_RejectsForeignChat`）：`OwnsSession` 仅在会话存在且归属完全匹配时为 true（租户或用户任一不符为 false）；`ListSessions` 按归属过滤并统计 total；`GetChatRecord` 对属于其他 sid 的 cid 视为未找到
 - 标识校验（`TestValidIdentifier`）：去首尾空白后长度 1..64 且仅含字母、数字、下划线、短横线；空串、纯空白、含空格、含 `/`、65 字符均不合法
-- 鉴权中间件（`TestAuth_InjectsTenantAndUserID`、`TestAuth_InvalidUserIDBecomesEmpty`、`TestAuth_WebCookieHasNoTenant`）：API Key 通过后注入 Key 所属租户与去空白的 `X-User-ID`；非法 `X-User-ID` 归一为空串且不拒绝请求；Web Cookie 凭证为 web 调用方，不注入 tenant_id/user_id
-- 归属前置检查（`TestRequireOwner`、`TestOwnsOrAdmin`）：web 调用方放行且 owner 为 nil；租户为空 → 403 `forbidden`"API Key 未绑定租户"；用户为空 → 400 `invalid_request`"缺少或非法的 X-User-ID"；完整身份返回 owner；`ownsOrAdmin` 对 nil owner 仅看存在性，对非 nil owner 要求租户与用户同时匹配
-- `POST /chat`（`TestChatHandler_MissingUserIDReturns400`、`TestChatHandler_EmptyTenantReturns403`）：缺 `X-User-ID` → 400；Key 未绑定租户 → 403
+- 鉴权中间件（`TestAuth_InjectsTenantAndUserID`、`TestAuth_InvalidUserIDBecomesEmpty`、`TestAuth_WebCookieHasNoTenant`）：API Key 通过后注入 Key 所属租户与去空白的请求头 `user`；非法请求头 `user` 归一为空串且不拒绝请求；Web Cookie 凭证为 web 调用方，不注入 tenant_id/user_id
+- 归属前置检查（`TestRequireOwner`、`TestOwnsOrAdmin`）：web 调用方放行且 owner 为 nil；租户为空 → 403 `forbidden`"API Key 未绑定租户"；用户为空 → 400 `invalid_request`"缺少或非法的 user"；完整身份返回 owner；`ownsOrAdmin` 对 nil owner 仅看存在性，对非 nil owner 要求租户与用户同时匹配
+- `POST /chat`（`TestChatHandler_MissingUserIDReturns400`、`TestChatHandler_EmptyTenantReturns403`）：缺请求头 `user` → 400；Key 未绑定租户 → 403
 - `GET /chat/status/{sid}`（`TestStatus_ForeignRunningSessionLooksIdle`、`TestStatus_OwnerSeesRunningSession`、`TestStatus_MissingUserID400`、`TestStatus_MissingTenant403`）：他人正在运行的会话返回 200 `idle`、`round_count=0`；本人会话正常返回 running；缺用户 400、缺租户 403
 - `GET /chat/{sid}`、`GET /chat/{sid}/{cid}`（`TestDetail_ForeignSessionIs404`、`TestDetail_ForeignUserIs404`、`TestDetail_ForeignChatIs404`、`TestDetail_OwnerOK`、`TestDetail_MissingTenantIs403`、`TestGetLatest_ForeignSessionIs404`、`TestGetLatest_OwnerOK`、`TestGetLatest_WebAdminOK`）：租户不符或用户不符 → 404 `session_not_found`；cid 属于其他 sid → 404；本人正常；缺租户 403；Web 管理员可查任意会话
 - `GET /sess/{sid}`（`TestGetSession_ForeignTenantIs404`、`TestGetSession_ForeignUserIs404`、`TestGetSession_OwnerOK`、`TestGetSession_WebAdminBypasses`、`TestGetSession_WebAdminMissingIs404`、`TestGetSession_MissingUserID400`、`TestGetSession_MissingTenant403`）：租户/用户不符 → 404；本人正常；Web 管理员跳过归属校验但不存在仍 404；缺用户 400、缺租户 403
@@ -570,37 +571,291 @@
 
 ---
 
-### 1.20 子 Agent 调度加固测试
+### 1.20 统一 Agent 机制测试
+
+设计文档 `docs/superpowers/specs/2026-12-03-unified-agent-design.md`。所有 Agent（含默认 Agent `groot`）位于 `agents/<name>/`，由同一个注册表加载、同一个装配函数构建、同一个 `call_agent` 工具互相委派，并以同一种记录落库。
+
+#### 1.20.1 eino 前提验证（`internal/agent/eino_premise_test.go`）
 
 | 测试函数 | 测试内容 |
 |---------|---------|
-| TestSubAgentRegistry_HasEntries | 空/非空/Close 后注册表是否有条目 |
-| TestShouldMountCallAgent | nil、空、非空注册表的挂载判断 |
-| TestToolsHandler_EmptyRegistryHidesCallAgent | 空注册表时 `/tools` 不含 `_builtin` |
-| TestCallAgentTool_UnknownAgent | 未注册名称返回工具结果并列出可用名单 |
-| TestCallAgentTool_UnknownAgentNoEntries | 空注册表的未注册名称文案 |
-| TestCallAgentTool_TaskTooLong | task 超限返回可纠正工具结果 |
-| TestCallAgentTool_RunErrorBecomesToolResult | 子 Agent 执行失败回灌为工具结果 |
-| TestCallAgentTool_BuildErrorBecomesToolResult | 子 Agent 构建失败回灌为工具结果并释放累加项 |
-| TestCallAgentTool_ParentCancelReturnsError | 父 ctx 取消仍返回 error |
-| TestCallAgentTool_ExecTimeoutFires | 子 Agent 超时回灌为工具结果 |
-| TestCallAgentTool_TaskLimitCountsCharacters | task 上限按字符而非字节 |
-| TestCallAgentTool_TruncatesByCharacters | 结果按字符截断且为合法 UTF-8 |
+| TestEinoPremise_EventAgentNameIsConfiguredName | 事件的 `AgentName` 等于装配时配置的名字 |
+| TestEinoPremise_TwoLevelNestingForwardsEvents | 两层嵌套时内层事件逐层透出到顶层 |
+| TestEinoPremise_ParallelSameConfigDistinctNames | 同一配置并行运行两次，事件按各自的名字区分 |
+
+#### 1.20.2 定义解析（`internal/agent/agent_definition_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestParseAgentDefinition_ThreeStatesOfAgents | `agents` 省略、列表、空列表三种状态可区分 |
+| TestParseAgentDefinition_RequiresFrontmatterAndDescription | 非 groot 缺 frontmatter 或缺 `description` 报错 |
+| TestParseAgentDefinition_ScalarAgentsIsError | `agents` 写成标量报错 |
+| TestParseAgentDefinition_NullAgentsMeansNoDelegation | `agents` 写了键但值留空（空值、`~`、`null`）按不委派处理，`groot` 同样 |
+| TestParseAgentDefinition_CRLFAndEmptyBody | CRLF 换行与空正文可解析 |
+| TestParseMainAgentDefinition_NoFrontmatter | groot 没有 frontmatter 时整个文件为正文 |
+| TestParseMainAgentDefinition_BrokenFrontmatterKeepsWholeFile | groot 的 frontmatter 非法时整个文件为正文并返回错误原因 |
+| TestParseMainAgentDefinition_ValidFrontmatterWithoutDescription | groot 的 frontmatter 合法但无 `description` 可用 |
+
+#### 1.20.3 注册表（`internal/agent/agent_registry_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestBuildAgentRegistry_CreatesGrootWhenMissing | `agents/groot/` 缺失时创建目录、空 `agent.md`、`mcp/`、`skills/` |
+| TestBuildAgentRegistry_KeepsExistingGrootDefinition | 已有的 groot 定义不被改动 |
+| TestBuildAgentRegistry_GrootResourceFailureLoadsEmpty | groot 的 MCP 或 skill 构建失败时以空工具集加载 |
+| TestBuildAgentRegistry_GrootBrokenFrontmatterLogsError | groot 的 frontmatter 非法时整个文件作为正文，启动时记一次 ERROR，之后取用不再记 |
+| TestBuildAgentRegistry_GrootUnreadableDefinitionLoadsEmpty | groot 的 `agent.md` 读取失败时以空定义加载并记 ERROR |
+| TestBuildAgentRegistry_NonPositiveConcurrencyDefaultsToFive | 并发上限非正时取 5 |
+| TestScan_SkipsInvalidDirs | 名称超长、缺 `agent.md`、解析失败、缺 `description` 的目录被跳过 |
+| TestScan_SkipsAgentWithBrokenResources | 资源构建失败的非 groot Agent 被跳过 |
+| TestScan_SkipsGrootCaseVariant | `Groot` 等大小写变体目录被跳过 |
+| TestScan_SymlinkedDirIsRegistered | 指向目录的符号链接被注册为 Agent |
+| TestScan_GrootCaseVariantRejectedByName | 大小写变体的拒绝只看名称，不依赖文件系统是否区分大小写 |
+| TestGet_EmptyAndGrootReturnMain | 空名与 `groot` 都返回默认 Agent |
+| TestNames_GrootFirstThenSorted | 名单 groot 在首位，其余按名称排序 |
+| TestDefinition_EditAfterStartupIsNotPickedUp | 启动后改写 `agent.md`（含 groot）：`Get`、可委派范围与委派清单中的 `description` 都取启动时加载的内容，不产生日志 |
+| TestDefinition_DeletedAfterStartupStaysAvailable | 启动后删除 `agent.md` 或整个目录（含 groot）：该 Agent 仍在名单中、可被委派，定义取启动时加载的内容，不产生日志 |
+| TestDefinition_BrokenEditAfterStartupLogsNothing | 启动后把 `agent.md` 改成无法解析的内容：定义不变，不产生日志 |
+| TestDelegates_OmittedMeansAllButSelfAndGroot | `agents` 省略时可委派给除自身与 groot 外的全部 Agent |
+| TestDelegates_ListAndEmptyList | 列表只含指定项，空列表不委派 |
+| TestDelegates_InvalidItemsLoggedOnceAtStartup | `agents` 中的自身、groot、未注册的名字被忽略，每项在启动时记一次 ERROR（重复项不记），多次取用可委派名单不再记 |
+| TestDelegates_IgnoresEmptyItem | 空字符串项被忽略 |
+| TestDelegates_ExcludesChain | 调用链上的 Agent 不在可委派名单内（`agents` 省略与显式列表两种情况） |
+| TestDelegates_GrootOmittedGetsAllOthers | groot 省略 `agents` 时可委派给全部其他 Agent |
+| TestSlot_YieldResumeRefCount | 名额让出与重取的引用计数 |
+| TestSlot_ResumeCancelledThenReleaseIsNoop | 重取被取消后释放不重复归还 |
+| TestSlot_ReleaseWhileYieldedDoesNotReturnTwice | 让出期间释放不重复归还 |
+| TestSlot_OverlappingResumesWaitForOneSlot | 并行重取只等待一个名额 |
+| TestSlot_ReleaseWhileResumeWaiting | 重取等待期间释放 |
+| TestSlot_YieldDuringWaitingResume | 重取等待期间再次让出 |
+| TestSlot_WaitingResumeTakesOverAfterFirstCancelled | 第一个重取被取消后由等待者接手 |
+| TestAcquire_CancelledContextReturnsError | ctx 已取消时取名额返回错误 |
+| TestSetMaxConcurrency_ReleaseGoesToOriginalSemaphore | 并发上限变更后，旧名额归还到原信号量 |
+| TestResolveModel_EmptyNameUsesDefaultChatModel | 模型名为空时取系统默认对话模型 |
+| TestSetModelResolverForTest_ReplacesResolver | 测试用模型解析器可替换 |
+| TestClose_ReleasesEntries | 关闭时释放全部条目的 MCP 连接 |
+
+#### 1.20.4 装配（`internal/agent/agent_build_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestModelName_Priority | 顶层：请求模型 > 定义模型 > 默认；被委派：定义模型 > 发起方模型 |
+| TestBuild_TopLevelUsesRequestModelOverDefinition | 顶层执行请求模型优先于 `agent.md` 的 `model` |
+| TestBuild_DelegatedUsesDefinitionOverCaller | 被委派执行 `agent.md` 的 `model` 优先于发起方模型 |
+| TestBuild_SystemPromptOrder | 系统提示词按正文、请求 prompt、委派说明的顺序拼接，空段跳过 |
+| TestBuild_DisableToolsMountsNothing | `DisableTools` 时不挂工具、skill 中间件与 `call_agent` |
+| TestBuild_NoCallAgentWithoutDelegates | 可委派名单为空时不挂 `call_agent` |
+| TestBuild_NoCallAgentAtMaxDepth | 调用链达到 `max_depth` 时不挂 `call_agent` |
+| TestBuild_CallAgentEnumIsDelegatesOnly | `agent_name` 参数枚举只含本次可委派名单 |
+| TestBuild_UsesLoadedDefinitionAfterFilesRemoved | 启动后删除 `agent.md` 或被委派对象的目录：装配仍按启动时加载的定义完成（提示词、模型、可委派对象） |
+| TestBuild_ModelResolveFailureReturnsError | 模型解析失败返回错误 |
+| TestBuild_AgentNameIsExecutionID | eino Agent 名为本次执行的 `chat_id` |
+| TestDeriveReactRuntime | 推理参数（迭代、超时、重试）的派生 |
+
+#### 1.20.5 委派（`internal/agent/delegation_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestDelegation_ThreeLevels | 三层委派逐层执行并返回 |
+| TestDelegation_UnknownAgent | 未注册名称、空名与纯空白名返回工具结果，步骤错误码 `delegation_unknown_agent` |
+| TestDelegation_DeniedAgent | 不在可委派名单内返回工具结果，错误码 `delegation_denied` |
+| TestDelegation_TaskTooLong | task 超长返回工具结果，错误码 `delegation_task_too_long` |
+| TestDelegation_BuildFailure | 被委派 Agent 构建失败返回工具结果，错误码 `delegation_unavailable` |
+| TestDelegation_RunFailure | 被委派 Agent 执行失败返回工具结果，错误码 `delegation_failed` |
+| TestDelegation_Timeout | 超时返回工具结果，错误码 `delegation_failed` |
+| TestDelegation_TimeoutStartsAfterSlotAcquired | 超时自取得名额后开始计时 |
+| TestDelegation_InvalidJSONReturnsError | 入参非法 JSON 返回 error |
+| TestDelegation_CallerCancelledReleasesSlots | 发起方取消后名额全部归还 |
+| TestDelegation_CallerCancelledWhileWaitingForSlot | 等待名额期间发起方取消返回 error |
+| TestDelegation_ResultTruncatedByRunes | 结果按字符截断且为合法 UTF-8 |
+| TestDelegation_CalleeReceivesOnlyTask | 被委派 Agent 只收到 task，看不到发起方历史 |
+| TestDelegation_SlotYieldedWhileWaiting | 等待下游委派期间让出名额 |
+| TestDelegation_ParallelSameAgent | 并行委派同一个 Agent，各有独立的执行 ID |
+| TestDelegation_StagedFailureKeyedByToolCallID | 失败按工具调用 ID 暂存到发起方节点 |
+
+#### 1.20.6 执行树（`internal/agent/execution_tree_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestExecutionTree_RecordsParentAndRootLinks | 每个节点带 `parent_chat_id` 与 `root_chat_id` |
+| TestExecutionTree_RootAgentNameEmptyForGroot | groot 的顶层记录 `agent_name` 为空字符串 |
+| TestExecutionTree_RootAgentNameKeptForOtherAgent | 其他 Agent 的顶层记录保留 Agent 名 |
+| TestExecutionTree_UnfinishedNodesBecomeCancelled | 没有终态的节点落为 `cancelled` |
+| TestExecutionTree_FailedDefaultsToExecutionError | 失败节点默认错误码 `execution_error` |
+| TestExecutionTree_UsagePerNodeAndTotal | token 用量按节点记录并可求整棵树合计 |
+| TestExecutionTree_StagedFailureMarksStepFailed | 暂存的委派失败使对应步骤记为 `failed` |
+| TestExecutionTree_FinishStepWithoutFailureCompletes | 没有暂存失败的步骤记为 `completed` |
+| TestExecutionTree_FinishStepKeepsFailedStep | 已失败的步骤不被改回 |
+| TestExecutionTree_ContentPerNode | 正文按节点分别累积 |
+| TestExecutionTree_UnknownChatIDIsNoop | 未知 `chat_id` 的写入被忽略 |
+| TestExecutionTree_ConcurrentWrites | 并发写入安全 |
+
+#### 1.20.7 事件循环与 SSE（`internal/agent/engine_test.go`、`aggregator_test.go`、`runtime_state_test.go`、`sse_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestEngine_TwoLevelAttribution | 两层委派时 token 与步骤记到各自的执行上 |
+| TestEngine_ParallelSameAgentAttribution | 同名 Agent 并行执行的归属互不混淆 |
+| TestEngine_RootContentExcludesDelegated | 根节点正文不含被委派执行的输出 |
+| TestEngine_StagedFailureMarksStepAndToolResult | 被拦下的委派：步骤 `failed`，`tool_result` 的 `error` 为 true |
+| TestEngine_UsageChunkIsTreeTotal | 流式末尾的 usage 是整棵树的合计 |
+| TestEngine_UnknownEventNameIsSkipped | 找不到节点的事件被跳过 |
+| TestEngine_NodeRunErrorAbortsRound | 事件带错误时本轮终止，Engine 不下发 usage 与 `[DONE]`，由 Executor 统一写出 |
+| TestBuildMessageList_ServerThenCallerThenUser | 消息顺序：服务端历史、调用方历史、最后一条 user 提问 |
 | TestActionForRunError | 连接错误按连接失败终止，其余（MCP/NodeRunError/未识别）一律按 Agent 失败终止 |
-| TestScanSubAgentDirs_NameTooLong | 超过 31 字符的子 Agent 目录被跳过 |
-| TestGenerateChildChatID_MaxNameFitsColumn | 31 字符名称生成 64 字符 chat_id |
-| TestScaffold_NameLimits | agent 名称 31 字符可建、32 字符拒绝（含原有 skill/mcp 规则） |
+| TestAggregator_IgnoresDelegatedContent | 聚合器不收集被委派执行的正文 |
+| TestRuntimeState_RemoveSubAgentRemovesOne | 同名并行时一次只移除一个正在运行的被委派 Agent |
+| TestSSEWriter_DelegatedChunkCarriesIDs | 被委派执行的 chunk 在 `delta` 中带 `agent_name`、`chat_id`、`parent_chat_id` |
+| TestSSEWriter_TopLevelChunkHasNoIDs | 顶层执行的 chunk 不带这三个字段 |
+| TestSSEWriter_DelegatedChunkModelFallsBackToTopLevel | 被委派节点没有模型名时 `chunk.model` 取顶层模型 |
+| TestSSEWriter_SetModelConcurrent | 并发设置模型安全 |
 
-### 1.21 运行时加固测试（工具开关/子 Agent 引导/ID 上限）
+#### 1.20.8 Executor（`internal/agent/executor_test.go`）
 
 | 测试函数 | 测试内容 |
 |---------|---------|
+| TestExecutor_GrootAndOtherAgentSamePath | groot 与其他 Agent 作为顶层执行者走同一条路径 |
+| TestExecutor_UnknownAgentPersistsAgentUnavailable | 执行者不存在时落 `failed` 记录，错误码 `agent_unavailable` |
+| TestExecutor_DefinitionEditedAfterStartupIsNotPickedUp | 启动后改写 `agent.md`：顶层执行与被委派执行仍按启动时加载的定义运行（提示词、模型、可委派名单、委派清单中的 `description`） |
+| TestExecutor_AgentRemovedAfterStartupStillExecutes | 启动后删除 `agent.md` 或整个 Agent 目录：该 Agent 仍可作为顶层执行者，也仍可被委派 |
+| TestExecutor_BuildFailurePersistsExecutionError | 装配失败落 `failed` 记录，错误码 `execution_error` |
+| TestExecutor_RunFailurePersistsExecutionError | 执行失败落 `failed` 记录，错误码 `execution_error` |
+| TestExecutor_RunFailureAfterUsageWritesUsageBeforeDone | 已消耗 token 后出错：error chunk 与 `[DONE]` 之间写出 usage chunk |
+| TestExecutor_PersistsTreeWithRootChatID | 整棵执行树一次落库，各记录带 `root_chat_id` |
+| TestExecutor_HistoryContainsOnlyTopLevel | 会话历史只追加顶层记录 |
+| TestExecutor_HistoryReachesModelInOrder | 历史按顺序进入模型输入 |
+| TestExecutor_TopLevelModelPriority | 顶层模型优先级：请求 > 定义 > 默认 |
+| TestExecutor_CancelMidDelegationPersistsCancelledNodes | 委派中途取消，未结束的节点落为 `cancelled` |
+| TestExecutor_DisableToolsMountsNothing | 请求级工具开关关闭时不挂任何工具 |
+| TestExecutor_EmptyRootContentFallback | 根节点正文为空时记录 `completed`，结果为固定文案「任务执行完成，但未获得明确结果」 |
+| TestExecutor_RequestPromptAppendedToSystemPrompt | 请求 prompt 追加到系统提示词 |
+| TestExecutor_DelegationDepthFromRuntimeConfig | 委派层数上限取自运行时配置 |
+| TestDelegationLimits | `max_depth` 与 `exec_timeout` 配置值原样使用；零值、负值、无法解析时取默认（3、5m） |
+| TestExecutor_NilEventWriterDoesNotPanic | 事件输出为空时不崩溃 |
+| TestExecutor_ExecuteLogsCarrySessionID | 执行日志带会话 ID |
+| TestExecutor_CancelledBeforeExecuteWritesDoneOnce | 执行前已取消：`[DONE]` 只写一次 |
+| TestExecutor_DeadlineExceededIsCancelled | 上层超时与取消同样记为 `cancelled` |
+| TestExecutor_UnknownAgentCancelledWritesDoneOnce | 执行者不存在且已取消：`[DONE]` 只写一次 |
+| TestExecutor_CancelRacingRunErrorWritesUsageAndDoneOnce | 取消与执行错误并发：usage 与 `[DONE]` 各写一次 |
+| TestExecutor_MissingSkillsDirStillExecutes | Agent 的 `skills/` 目录不存在时执行照常完成，skill 列表为空 |
+
+#### 1.20.9 数据库与记忆（`internal/db`、`internal/repo/memorydb`、`internal/memory`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestMigrate_RootChatIDColumnAndIndex | `memory_chats.root_chat_id` 列与索引 `idx_mc_root` 幂等创建 |
+| TestMigrate_RootChatIDNotBackfilled | 既有记录的 `root_chat_id` 为空字符串，不回填 |
+| TestRootChatMigration_SQLPerDialect | SQLite / MySQL / PostgreSQL 三种方言的补列与建索引语句 |
+| TestSaveChatTree_RootAndChildrenOneRound | 整棵树一个事务写入，被委派记录沿用顶层记录的轮次 |
+| TestSaveChatTree_ChildWithoutParentRejected | 缺少父记录的被委派记录被拒绝 |
+| TestSaveChatTree_ConflictRollsBackAll | 主键冲突时整棵树回滚 |
+| TestSaveChatTree_SessionNotFound | 会话不存在返回错误 |
+| TestSaveChat_RootChatIDIsOwnChatID | 单条顶层记录的 `root_chat_id` 等于自身 `chat_id` |
+| TestListExecutions_OrderAndSum | 按 `root_chat_id` 查出整棵树（`started_at ASC, chat_id ASC`），token 合计在 SQL 中求和 |
+| TestLoadHistory_ExcludesChildrenOfTree | 历史只读取顶层已完成记录 |
+| TestManager_SaveChatTreeAndListExecutions | Manager 层落库整棵树并查询 |
+| TestManager_ListExecutionsWrongSession | 会话不匹配时查不到委派树 |
+| TestGenerateChildChatID_MaxNameFitsColumn | 31 字符名称生成 64 字符 `chat_id` |
+| TestGenerateChildChatID_LongParentCompacts | 超长父 ID 的子 `chat_id` ≤64 字符且以 `p` 开头；短父 ID 保留可读前缀 |
+
+#### 1.20.10 接口（`internal/api/handler`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestAgents_ListsGrootFirstWithDelegates | `/web/agents` groot 在首位，每项带解析后的 `agents` |
+| TestAgents_EmptyDelegatesIsEmptyArray | 不委派的 Agent 的 `agents` 为空数组而不是 null |
+| TestAgentsHandler_NilRegistryReturnsEmptyList | 注册表为空时返回空列表 |
+| TestAgentsDefinition_ReadsAgentMd | 定义查看接口读取 `agents/<name>/agent.md` |
+| TestAgentsDefinition_UnknownReturns404 | 未注册名称返回 404 |
+| TestAgentsHandler_DefinitionFileMissing | 定义查看接口实时读盘：已注册 Agent（含 groot）的定义文件被删除后返回 404，不泄漏磁盘路径 |
+| TestAgentsHandler_ListUsesLoadedDefinitions | `/web/agents` 取启动时加载的定义：启动后改写、删除 `agent.md` 或删除 Agent 目录，列表内容不变 |
+| TestChat_UnknownAgentReturns400 | `agent_name` 未命中注册表返回 400 `unknown_agent` |
+| TestChat_AgentNameGrootEqualsOmitted | `agent_name: groot` 等价于省略 |
+| TestChat_ModelOmittedPassesEmptyModelName | 未指定模型时把空值交给装配 |
+| TestChat_ModelSpecifiedIsValidatedAndPassed | 指定模型时校验可用性并下传 |
+| TestChat_ModelSpecifiedUnknownReturns400 | 指定的模型不存在返回 400 |
+| TestChat_DefinitionModelUnavailableReturns400 | `agent.md` 的 `model` 不可用返回 400 |
+| TestChat_NonStreamModelIsResolvedModel | 非流式响应的 `model` 是实际解析出的模型 |
+| TestExecutions_ReturnsTreeAndUsage | `GET /chat/{sid}/{cid}/executions` 返回委派树与 token 合计 |
+| TestExecutions_ChildChatIDReturns404 | 以被委派记录的 `chat_id` 查询返回 404 |
+| TestExecutions_UnknownChatReturns404 | `chat_id` 不存在返回 404 |
+| TestExecutions_OwnershipEnforced | 归属校验与单条详情相同 |
+| TestExecutions_LegacyRecordWithoutRootID | `root_chat_id` 为空的既有记录只返回自身 |
+| TestFilesHandler_DeleteAgent | 非 groot 的 Agent 目录整体递归删除返回 200；groot 的目录、定义文件与任一 Agent 的资源目录返回 403 |
+| TestSettingHandler_MaxDepthRoundTrip | `subagent.max_depth` 保存后读回一致 |
+| TestSettingHandler_MaxDepthOmittedKeepsCurrent | 请求未带 `max_depth` 时保持当前值 |
+| TestSettingHandler_MaxDepthOutOfRangeRejected | `max_depth` 超出 1..10 被拒绝 |
+| TestSkills_DefaultsToGroot | `/web/skills` 未带 `X-Agent-Name` 时取 groot |
+| TestSkillsHandler_MissingSkillsDirReturnsEmptyList | Agent 的 `skills/` 目录不存在时 skills 列表返回 200 与空数组 |
+| TestTools_BuiltinGroupFollowsDelegates | `/web/tools` 的 `_builtin` 分组随可委派名单出现或消失 |
+| TestToolsHandler_EmptyRegistryHidesCallAgent | 没有可委派对象时 `/web/tools` 不含 `_builtin` |
 | TestParseChatRequest_ToolOptOut | `tools: []`（含空白）或 `tool_choice: "none"` 置 `DisableTools`；缺省、非空 `tools`、`tool_choice: "auto"`、`tools: null`、`tool_choice: null/{}` 不置位 |
-| TestEngine_EffectiveToolsAndMiddlewares | `disableTools` 时 `effectiveTools` / `effectiveMiddlewares` 均为空；未禁用时数量与原值一致（非空） |
-| TestSubAgentRegistry_BuildInstruction | 空注册表返回空串；非空时提示段含名单、description、`call_agent` 与「不要使用」时机 |
-| TestCallAgentTool_InfoEnumAgentNames | `agent_name` 参数 JSON Schema 的枚举等于已注册子 Agent 名单 |
-| TestCallAgentTool_UnknownAgentLogsNames | 未注册名称写排障日志，含请求名、可用名单与 `call_agent` 来源 |
-| TestGenerateChildChatID_LongParentCompacts | 超长父 ID 的子 chat ID ≤64 字符且以 `p` 开头；短父 ID 保留可读前缀 |
+
+#### 1.20.11 初始化、设置、文件同步与 skill 目录扫描（`internal/cmd`、`internal/setting`、`internal/sync`、`internal/filesystem`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestRunInit_CreatesUnifiedLayout | `groot init` 创建 `agents/groot/`（空 `agent.md`、`mcp/`、`skills/`）、`logs/`、`bootstrap.yaml` |
+| TestRunInit_DoesNotOverwriteExistingAgentMd | 已有的 `agents/groot/agent.md` 不被覆盖 |
+| TestRunInit_LeavesLegacyLayoutUntouched | home 根下已有的 `GROOT.md`、`skills/`、`mcp/`、`subagents/` 不被改动 |
+| TestRunInit_NextStepsPointToGrootAgentMd | 「下一步」提示指向 `agents/groot/agent.md` |
+| TestRunPluginsInit_HomeCreatedHintNamesUnifiedLayout | `groot plugins init` 的提示使用同样的目录名 |
+| TestDefaultSubAgent_MaxDepth | `max_depth` 默认值 3 |
+| TestRuntimeValidate_MaxDepthRange | `max_depth` 合法区间 1..10 |
+| TestSubAgentFrom_MaxDepth | 运行时配置到委派设置的转换带 `max_depth` |
+| TestResolveLocalPaths_ExpandsAgents | 类别目录 `agents` 展开为 `agents/<name>` |
+| TestResolveLocalPaths_AgentSubdirsNotExpanded | Agent 目录内的 `skills`、`mcp` 作为整体返回，不展开一级子项 |
+| TestResolveLocalPaths_DefaultAllWithoutAgentsDir | `agents` 目录不存在时结果为空 |
+| TestValidateSyncPath_AgentsRootOnly | 同步白名单根只有 `agents` |
+| TestValidateSyncPath_SkillFileInsideAgentRejected | `agents/<agent>/skills/<skill>/` 下的单个文件不可单独操作 |
+| TestBuildWebDiff_ModifiedAgentDefinitionNeedsRestart | `agent.md` 内容修改需要重启，同批的 skill 变更不标记 |
+| TestBuildWebDiff_SkillOnlyChangesNeedNoRestart | 差异只有 skill 变更时整体不提示重启 |
+| TestPull_RemovesEmptyParentDirsButKeepsWhitelistRoot | pull 删除 skill 后清理变空的 skill 目录，默认 Agent 的 `skills/` 与白名单根保留 |
+| TestPull_KeepsAgentDirsWhenLastSkillDeleted | Agent 的 `agent.md` 存在时，pull 删掉最后一个 skill 与 MCP 配置后 `skills/`、`mcp/` 目录保留 |
+| TestPull_RemovesWholeDeletedAgentDir | 非默认 Agent 被整体删除后，pull 清理它的目录（`agent.md` 先删或后删都成立） |
+| TestPull_KeepsGrootDirsWhenEmptied | 默认 Agent 的目录及其 `mcp/`、`skills/` 被掏空后仍保留 |
+| TestSymlinkBackend_GlobInfo_MissingDirIsEmpty | 被扫描的目录不存在时返回空结果而不是错误 |
+| TestSymlinkBackend_GlobInfo_NotADirStillFails | 被扫描的路径是普通文件时照常报错 |
+| TestSymlinkBackend_GlobInfo_ListsExistingDir | 目录存在时列出匹配的条目 |
+
+#### 1.20.12 文件面板（`internal/webfiles`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestScaffold_SkillAndMcpDefaultToGroot | skill / mcp 未指定 Agent 时创建到 `agents/groot/` 下 |
+| TestScaffold_SkillForNamedAgent | 指定 Agent 时创建到 `agents/<agent>/` 下 |
+| TestScaffold_UnknownAgentNotFound | 指定的 Agent 目录不存在返回 `ErrNotFound` |
+| TestScaffold_AgentParamGrootCaseVariant | `agent` 参数写成 groot 的大小写变体时归一到 `groot` |
+| TestScaffold_AgentUnderAgentsDir | 新建 Agent 生成 `agents/<name>/`（`agent.md`、`mcp/`、`skills/`） |
+| TestScaffold_AgentNameGrootCaseVariantInvalid | Agent 名为 groot 的任意大小写返回 `ErrInvalid` |
+| TestScaffold_AgentNameTooLongInvalid | Agent 名超过 31 字符返回 `ErrInvalid` |
+| TestScaffold_NameLimits | agent 名称 31 字符可建、32 字符拒绝（含 skill/mcp 的名称规则） |
+| TestDelete_AgentDirRecursive | 非 groot 的 Agent 目录整体递归删除 |
+| TestDelete_GrootForbidden | `agents/groot` 禁止删除 |
+| TestDelete_GrootCaseVariantForbidden | groot 的大小写变体同样禁止删除 |
+| TestDelete_GrootAgentMdForbidden | `agents/groot/agent.md` 禁止删除 |
+| TestDelete_AgentsRootForbidden | `agents` 禁止删除 |
+| TestDelete_AgentMcpAndSkillsDirForbidden | 任一 Agent 的 `mcp/`、`skills/` 目录禁止删除 |
+| TestDelete_NonGrootAgentMdAllowed | 非 groot 的 `agent.md` 可以删除 |
+| TestDelete_OtherNonEmptyDirStillRejected | 其余非空目录仍拒绝删除 |
+| TestDelete_AgentSymlinkRemovesLinkOnly | Agent 目录是符号链接时只移除链接 |
+| TestDelete_AgentsRootSymlinkForbidden | `agents` 是符号链接时同样禁止删除 |
+| TestDelete_ProtectedViaDirSymlinkAliasForbidden | 经目录符号链接别名访问受保护条目被拒绝 |
+| TestDelete_AgentsSymlinkToHomeDoesNotDeleteTopLevelDirs | `agents` 链接到 home 时不会删除一级目录 |
+| TestDelete_AgentsSymlinkToOtherDirNotRecursive | `agents` 链接到其他目录时不递归删除 |
+| TestDelete_TopLevelDirViaHomeAliasForbidden | 经 home 别名访问一级目录被拒绝 |
+| TestDelete_AgentViaAliasNotRecursiveButDirectIs | 经别名访问的 Agent 目录不递归删除，直接路径可以 |
+| TestRename_GrootForbidden | `agents/groot` 禁止改名 |
+| TestRename_AgentMdForbidden | `agent.md` 一律禁止改名 |
+| TestRename_AgentMcpAndSkillsDirForbidden | 任一 Agent 的 `mcp/`、`skills/` 目录禁止改名 |
+| TestRename_AgentsRootForbidden | `agents` 禁止改名 |
+| TestRename_NonGrootAgentAllowed | 非 groot 的 Agent 目录可以改名 |
+| TestRename_AgentToGrootCaseVariantInvalid | 改名为 groot 的任意大小写返回 `ErrInvalid` |
+| TestRename_AgentNameTooLongInvalid | 改名后的 Agent 名超过 31 字符返回 `ErrInvalid` |
+| TestDelete_ReadOnlyViaHomeAliasRejected | 经指向 home 的别名删除只读文件返回 `ErrReadOnly` |
+| TestRename_ReadOnlySourceViaHomeAliasRejected | 经别名把只读文件改名返回 `ErrReadOnly` |
+| TestRename_ReadOnlyTargetViaHomeAliasRejected | 经别名把普通文件改名为只读文件名返回 `ErrReadOnly` |
+| TestDeleteRename_OrdinaryFileStillWorks | 普通文件的改名与删除照常成功（直接访问与经别名访问） |
 
 ---
 
@@ -669,10 +924,10 @@
 
 | 测试类 | 测试文件 | 测试内容 |
 |-------|---------|---------|
-| TestGrootMdHotReload | test_hot_reload.py | GROOT.md 热加载 |
-| TestGrootMdPosition | test_hot_reload.py | GROOT.md 位置 |
-| TestGrootMdMultipleChanges | test_hot_reload.py | GROOT.md 多次变更 |
-| TestGrootMdSpecialCases | test_hot_reload.py | GROOT.md 特殊情况 |
+| TestGrootMdRuntimeEdits | test_groot_md.py | 服务运行期间对 `agents/groot/agent.md` 写入、修改、删除、不存在、清空、写入大内容后，对话请求返回 200 并能读完 SSE 流（TC-GROOTMD-001～006）。`agent.md` 在启动时加载，这些改动重启后才生效；用例只断言服务可用，groot 按启动时加载的定义执行 |
+| TestGrootMdPosition | test_groot_md.py | 运行期间写入含特征标记的 `agent.md` 后，带请求内容的对话返回 200（TC-GROOTMD-007）。正文与请求 prompt 的先后顺序由单元测试 `TestBuild_SystemPromptOrder` 覆盖 |
+| TestGrootMdMultipleChanges | test_groot_md.py | 运行期间快速多次修改后对话返回 200（TC-GROOTMD-008） |
+| TestGrootMdSpecialCases | test_groot_md.py | 运行期间写入含 YAML frontmatter、含代码块的 `agent.md` 后对话返回 200（TC-GROOTMD-009～010） |
 | TestSkillsHotReload | test_hot_reload.py | 技能热加载 |
 | TestSkillFormat | test_hot_reload.py | 技能格式验证 |
 
@@ -711,11 +966,11 @@
 
 ### 2.10 路径配置测试
 
-skills/mcp/logs 等为固定目录（目录配置项已裁剪），仅日志目录等少数路径可配置。
+`agents/`（每个 Agent 一个子目录，含 `agent.md`、`skills/`、`mcp/`）为固定目录，仅日志目录等少数路径可配置。默认 Agent 的目录 `agents/groot/` 缺失时由服务启动自动创建。
 
 | 测试类 | 测试文件 | 测试内容 |
 |-------|---------|---------|
-| TestFixedDirectoryConfig | test_path_config.py | 固定目录（skills/mcp 等不可配置） |
+| TestFixedDirectoryConfig | test_path_config.py | 固定目录（`agents/groot/skills`、`agents/groot/mcp` 位于 GROOT_HOME 下，不可配置） |
 | TestConfigurableDirectoryConfig | test_path_config.py | 可配置目录项 |
 | TestAbsolutePathConfig | test_path_config.py | 绝对路径配置 |
 | TestDirectoryAutoCreation | test_path_config.py | 目录自动创建 |
@@ -863,17 +1118,18 @@ GROOT_HOME 的 `{GROOT_HOME}/groot.db` 的 `cluster_members` 表
 
 ---
 
-### 2.21 多 Agent 系统测试（v3.8 后）
+### 2.21 统一 Agent 系统测试
 
-设计 `docs/superpowers/specs/2026-05-24-multi-agent-design.md`、计划 `docs/superpowers/plans/2026-05-28-multi-agent-implementation.md`。Python 系统测试由用户后续落地；以下为人工烟囱测试与覆盖范围清单。
+设计 `docs/superpowers/specs/2026-12-03-unified-agent-design.md`。自动化用例位于 `test_multi_agent.py`（不依赖 LLM 推理，TC-MA-001～062）与 `test_multi_agent_real_llm.py`（需要真实 LLM，TC-MA-100～121，默认跳过，设置 `GROOT_TEST_REAL_LLM=1` 启用）；每个用例自带独立的 GROOT_HOME 与端口，因为 Agent 的集合只在启动时扫描一次。未标用例编号的行是人工验证的覆盖范围。
 
-**前置准备**：
+**前置准备**（人工验证时；`$KEY` 为已绑定租户的 API Key，终端用户标识放在请求体的 `user` 字段，省略时回落到请求头 `user`）：
 
 ```bash
-mkdir -p ~/.groot/subagents/echo-agent
-cat > ~/.groot/subagents/echo-agent/agent.md <<'EOF'
+mkdir -p ~/.groot/agents/echo-agent
+cat > ~/.groot/agents/echo-agent/agent.md <<'EOF'
 ---
 description: 回显测试 Agent，把用户输入原样返回
+agents: []
 ---
 
 # 回显 Agent
@@ -886,101 +1142,136 @@ go build -o dist/groot ./cmd/groot
 sleep 2
 ```
 
-#### 2.21.1 子 Agent 注册（启动期扫描）
+#### 2.21.1 Agent 加载（启动期扫描）
 
-| 场景 | 期望 |
-|------|------|
-| `subagents/` 目录不存在 | 启动正常，`GET /agents` 仅返回 `groot` |
-| `subagents/<name>/agent.md` 缺 description | 启动跳过该目录，日志 ERROR；其它 Agent 正常加载 |
-| `subagents/<name>/agent.md` 缺失 | 启动跳过该目录 |
-| 子目录名 == `groot`（与主 Agent 同名） | 启动跳过，日志 ERROR |
-| 子目录名超过 31 字符 | 启动跳过该目录，日志 ERROR |
-| UI 创建 Agent 名称超过 31 字符 | HTTP 400（名称会拼入 VARCHAR(64) 的子 chat_id） |
-| `subagents/<name>` 是符号链接到目录 | 正常识别为子 Agent |
+| 用例编号 | 场景 | 期望 |
+|---------|------|------|
+| TC-MA-001 | `agents/` 目录不存在 | 启动时补建 `agents/groot/`（空 `agent.md`、`mcp/`、`skills/`），`GET /web/agents` 仅返回 `groot` |
+| TC-MA-002 | `agents/<name>/agent.md` 缺 `description` | 启动跳过该目录，日志 ERROR；其它 Agent 正常加载 |
+| TC-MA-003 | `agents/<name>/agent.md` 缺失 | 启动跳过该目录 |
+| TC-MA-004 | `agents/groot/agent.md` 没有 frontmatter | groot 正常加载且只出现一次，`description` 为固定文案「默认 Agent」 |
+| TC-MA-005 | `agents/groot/agent.md` 的 frontmatter 写了 `description` | `GET /web/agents` 返回该 `description` |
+| — | 目录名超过 31 字符 | 启动跳过该目录，日志 ERROR |
+| — | 目录名是 `groot` 的大小写变体（如 `Groot`） | 启动跳过，日志 ERROR |
+| — | `agents/<name>` 是指向目录的符号链接 | 正常加载为 Agent |
+| — | 非 groot 的 Agent 的 `mcp/` 或 `skills/` 构建失败 | 启动跳过该 Agent，日志 ERROR |
+| — | groot 的 `mcp/` 或 `skills/` 构建失败 | groot 以空工具集加载，日志 ERROR |
+| — | Web 新建 Agent 名称为 `groot` 或超过 31 字符 | HTTP 400（名称会拼入 VARCHAR(64) 的 `chat_id`） |
 
-#### 2.21.2 Solo 模式（X-Agent-Name header）
-
-```bash
-# 已注册 → 用子 Agent 执行
-curl -X POST http://localhost:8080/chat \
-  -H "X-Agent-Name: echo-agent" \
-  -H "Content-Type: application/json" \
-  -d '{"instruction":"hello","prompt":""}'
-
-# 未注册 → 400 unknown_agent
-curl -s -o /dev/null -w '%{http_code}\n' \
-  -X POST http://localhost:8080/chat \
-  -H "X-Agent-Name: ghost-agent" \
-  -H "Content-Type: application/json" \
-  -d '{"instruction":"x"}'
-# Expected: 400
-
-# X-Agent-Name=groot → 等价于不传（走主 Agent 编排模式）
-```
-
-| 场景 | 期望 |
-|------|------|
-| `X-Agent-Name` 已注册 | 用子 Agent 的 instruction / MCP / skill 执行 |
-| `X-Agent-Name` 未注册 | HTTP 400，body 含 `unknown_agent` |
-| `X-Agent-Name: groot` | 等价于不传 header，走主 Agent 编排模式 |
-| Solo 模式 ChatRecord.AgentName | 持久化到 memory 的字段含子 Agent 名 |
-
-#### 2.21.3 编排模式（call_agent 工具）
-
-主 Agent 通过 `call_agent` 工具描述发现子 Agent；`groot init` 创建的是空 GROOT.md，不写调度引导。
+#### 2.21.2 指定执行者（请求体 `agent_name`）
 
 ```bash
-curl -X POST http://localhost:8080/chat \
+# 已加载 → 由 echo-agent 执行
+curl -N -X POST http://localhost:8080/chat/completions \
+  -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
-  -d '{"instruction":"调用 echo-agent，让它回显「test」","prompt":""}'
+  -d '{"agent_name":"echo-agent","user":"u1","stream":true,"messages":[{"role":"user","content":"hello"}]}'
+# Expected: 200，SSE 流
+
+# 未加载 → 400 unknown_agent
+curl -s -w '\n%{http_code}\n' \
+  -X POST http://localhost:8080/chat/completions \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"agent_name":"ghost-agent","user":"u1","messages":[{"role":"user","content":"x"}]}'
+# Expected: 响应体 error.code 为 unknown_agent、error.param 为 agent_name，状态码 400
 ```
 
-| 场景 | 期望 |
-|------|------|
-| 主 Agent 工具列表含 `call_agent` | 仅在已注册 ≥1 个子 Agent 时出现；空注册表时主 Agent 工具列表与 `/tools` 都不含 `call_agent` / `_builtin` |
-| `call_agent(agent_name, task)` 委托 | 子 Agent 接收 task 并执行 |
-| 子 Agent SSE 事件透传 | 事件 JSON 含 `agent_name` 字段（子 Agent 名） |
-| 子 Agent ChatRecord chatID 含父前缀 | 形如 `<parent_chat_id>_<HHMMSSmmm>_<r4>_<agent_name>` |
-| `call_agent` task 超 `max_task_length` | 返回可纠正的工具结果（非 error 事件），模型可缩短后重试 |
-| 子 Agent 结果超 `max_result_length` | 截断，开头加警告标记 |
-| task / 结果含中文 | 上限与截断按字符计，截断结果仍是合法 UTF-8 |
-| 未注册的 `agent_name` | 返回工具结果，列出当前可用名单 |
-| 子 Agent 执行失败/超时 | 返回工具结果，主对话继续 |
-| 非 MCP 的 `NodeRunError` | SSE 一条 `error` + `[DONE]`，ChatRecord `status=failed` |
-| MCP 工具调用失败 | SSE 一条 `error` + `[DONE]`，ChatRecord `status=failed`；不经 `tool_result` 下发，本轮不再继续 |
-| 请求 `tools: []` 或 `tool_choice: "none"` | 本轮模型看不到任何工具，SSE 无 `tool_calls`；MCP 工具、`call_agent` 与 skill 均不执行 |
-| 挂载 `call_agent` 时的系统提示 | 末尾包含子 Agent 名单与使用时机；`agent_name` 参数枚举为已注册子 Agent 名；未挂载（空注册表）时提示段与枚举都不出现 |
-| 超长父 chat ID（如定时任务） | 子 chat ID 字符数 ≤64，父前缀替换为 `p` + 16 位十六进制摘要；短父 ID 仍保留 `{父ID}_` 前缀 |
-| 并发超 `sub_agent.max_concurrency` | FIFO 排队（`semaphore.Weighted`） |
-| Token 累加 | 子 Agent token 累计回到父 chat 的 ChatRecord |
+| 用例编号 | 场景 | 期望 |
+|---------|------|------|
+| TC-MA-100 | `agent_name` 已加载 | 用该 Agent 的 `agent.md` 正文、MCP 与 skill 执行；事件不带 `agent_name`、`chat_id`、`parent_chat_id` |
+| TC-MA-101 | 由 echo-agent 执行的顶层记录 | 会话历史中该记录的 `agent_name` 为 `echo-agent`，`parent_chat_id` 为空 |
+| TC-MA-103 | 由 groot 执行的顶层记录 | `agent_name` 为空字符串（历史消息中省略该字段） |
+| TC-MA-020、TC-MA-102 | `agent_name` 未加载 | HTTP 400，body 含 `unknown_agent` |
+| — | `agent_name: "groot"` | 等价于省略，由 groot 执行 |
+| — | 请求带 `model` | 以请求的模型为准；不带时取执行者 `agent.md` 的 `model`，其次系统默认模型 |
+| — | 请求带的 `model` 不存在，或 `agent.md` 的 `model` 不可用 | HTTP 400 |
+| — | 服务运行期间 Agent 的 `agent.md` 或其目录被删除 | 该 Agent 仍按启动时加载的定义执行，记录 `status=completed` |
+
+#### 2.21.3 委派（`call_agent` 工具）
+
+持有可委派对象的 Agent 通过 `call_agent` 工具描述与系统提示词末尾的委派说明发现其他 Agent；`groot init` 创建的是空的 `agents/groot/agent.md`，不写委派引导。
+
+```bash
+curl -N -X POST http://localhost:8080/chat/completions \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"user":"u1","stream":true,"messages":[{"role":"user","content":"调用 echo-agent，让它回显「test」"}]}'
+# Expected: 200，SSE 流中出现 call_agent 的 tool_calls，以及 delta 带 agent_name=echo-agent 的事件
+```
+
+| 用例编号 | 场景 | 期望 |
+|---------|------|------|
+| TC-MA-110 | groot 的工具列表 | 有可委派对象时 `/web/tools` 含 `_builtin` 分组（`call_agent`） |
+| TC-MA-042 | 有可委派对象的非 groot Agent | `/web/tools` 含 `_builtin` 分组，工具描述只列出它的可委派名单 |
+| TC-MA-041 | Agent 写了 `agents: []` | `/web/tools` 不含 `call_agent`（不是 500） |
+| TC-MA-111 | 被委派执行的 SSE 事件 | `delta` 中带 `agent_name`（被委派的 Agent 名）、`chat_id`（该次执行）、`parent_chat_id`（直接发起方）；顶层执行者的事件三者都不带 |
+| TC-MA-112 | 被委派的 Agent 运行期间查询 `/chat/status/:sid` | `progress.sub_agents` 含正在运行的 Agent |
+| TC-MA-120 | 被委派记录的关联 | `chat_id` 形如 `<parent_chat_id>_<HHMMSSmmm>_<r4>_<agent_name>`，`parent_chat_id` 与 `root_chat_id` 为顶层 `chat_id`，轮次沿用顶层记录；顶层记录 `parent_chat_id` 为空、`root_chat_id` 等于自身 |
+| TC-MA-121 | `GET /chat/{sid}/{cid}/executions` | 返回整棵委派树（顶层记录在首位）与 token 合计；以被委派记录的 `chat_id` 查询返回 404；单条详情仍可读取被委派记录；会话历史只含顶层记录 |
+| — | 多层委派 `groot → a → b → c`（`max_depth` 默认 3） | 逐层执行并返回；`c` 不持有 `call_agent` |
+| — | 调用链去重 | 调用链上已出现的 Agent 不在下游的可委派名单内，不会形成循环 |
+| — | `agent_name` 未加载 | 返回工具结果并列出当前可委派名单，步骤 `status=failed`、错误码 `delegation_unknown_agent`，对话继续 |
+| — | `agent_name` 已加载但不在可委派名单内（超出声明范围、在调用链上、是 `groot`） | 返回工具结果，错误码 `delegation_denied` |
+| — | `task` 超过 `max_task_length` | 返回工具结果（非 error 事件），错误码 `delegation_task_too_long`，模型可缩短后重试 |
+| — | 被委派 Agent 构建失败（模型不可用等） | 返回工具结果，错误码 `delegation_unavailable` |
+| — | 被委派 Agent 执行失败或超时 | 返回工具结果，错误码 `delegation_failed`，对话继续 |
+| — | 被拦下的委派在 SSE 中的表现 | 对应 `tool_result` 的 `error` 为 true |
+| — | 结果超过 `max_result_length` | 截断，开头加警告标记 |
+| — | task / 结果含中文 | 上限与截断按字符计，截断结果仍是合法 UTF-8 |
+| — | 被委派 Agent 的输入 | 只收到 `task`，看不到发起方的对话历史 |
+| — | 非 MCP 的 `NodeRunError` | SSE 一条 `error` + `[DONE]`，记录 `status=failed` |
+| — | MCP 工具调用失败 | SSE 一条 `error` + `[DONE]`，记录 `status=failed`；不经 `tool_result` 下发，本轮不再继续 |
+| — | 已消耗 token 后执行出错 | `error` chunk 与 `[DONE]` 之间有一条 usage chunk |
+| — | 请求 `tools: []` 或 `tool_choice: "none"` | 本轮模型看不到任何工具，SSE 无 `tool_calls`；MCP 工具、`call_agent` 与 skill 均不执行 |
+| — | 挂载 `call_agent` 时的系统提示词 | 末尾包含本次可委派名单与使用时机；`agent_name` 参数枚举为本次可委派名单；未挂载时提示段与枚举都不出现 |
+| — | 超长父 `chat_id`（如定时任务） | 子 `chat_id` 字符数 ≤64，父前缀替换为 `p` + 16 位十六进制摘要；短父 ID 仍保留 `{父ID}_` 前缀 |
+| — | 并发超过 `subagent.max_concurrency` | 排队等待名额；等待下游委派返回期间让出名额 |
+| — | token 用量 | 每次执行的用量记在自己的记录上；流式末尾的 usage chunk 与 executions 的 `usage` 是整棵树的合计 |
+| — | 顶层记录的 `result` 与非流式响应的 `content` | 只含顶层执行者的输出，不含被委派执行的正文 |
+| — | 后续对话的上下文 | 只含此前各轮顶层执行的输入与输出，被委派执行的 `task`、正文、步骤都不进入 |
+| — | 委派中途停止生成 | 未结束的被委派记录落为 `cancelled` |
 
 #### 2.21.4 API 行为
 
-| 接口 | 验证内容 |
-|-----|---------|
-| `GET /agents` | `groot` 首位 + 已注册子 Agent；每条含 `name`/`description`/`skills` |
-| `GET /skills` | 主 Agent skills（=不传 header 或 `X-Agent-Name: groot`） |
-| `GET /skills` + `X-Agent-Name: db-agent` | 返回 db-agent 的 skills（= `subagents/db-agent/skills/`） |
-| `GET /skills` + 未知 Agent | HTTP 400 unknown_agent |
-| `GET /tools` | 主 Agent MCP 工具 |
-| `GET /tools` + `X-Agent-Name: db-agent` | 子 Agent MCP 工具 |
-| `GET /chat/status/:sid` | 活跃 chat 时 `progress.sub_agents` 含当前运行的子 Agent 数组 |
+`/web/agents`、`/web/tools`、`/web/skills`、`/web/agents/:name/definition` 使用 Web 登录会话认证。
 
-#### 2.21.5 Skills 热插拔（subagents/*/skills/）
+| 用例编号 | 接口 | 验证内容 |
+|---------|-----|---------|
+| TC-MA-010 | `GET /web/agents` | `groot` 在首位，其余按名称排序 |
+| TC-MA-011 | `GET /web/agents` | 每条含 `name`/`description`/`skills`/`agents` |
+| TC-MA-012 | `GET /web/agents` 的 `agents` 字段 | 是解析后的可委派名单：省略时为全部其他 Agent（不含自身与 groot），列表时为指定项，`agents: []` 时为空数组 |
+| TC-MA-013 | `agents` 列表含自身、`groot`、未加载的名字 | 这些项被忽略，其余项生效 |
+| TC-MA-014 | `GET /web/agents/<name>/definition` | 返回 `agent.md` 原文，`file` 恒为 `agent.md`；groot 读 `agents/groot/agent.md`；未加载的名字 404 |
+| TC-MA-043、TC-MA-030 | `GET /web/skills` | 不带 header 时返回 `agents/groot/skills/` 下的 skill；`X-Agent-Name: groot` 与不带 header 响应相同 |
+| TC-MA-040 | `GET /web/skills` + `X-Agent-Name: db-agent` | 返回 `agents/db-agent/skills/` 下的 skill，与 groot 的互不可见 |
+| TC-MA-021 | `GET /web/skills` + 未知 Agent | HTTP 400 `unknown_agent` |
+| TC-MA-031 | `GET /web/tools` | `X-Agent-Name: groot` 与不带 header 响应相同 |
+| TC-MA-022 | `GET /web/tools` + 未知 Agent | HTTP 400 `unknown_agent` |
+| TC-MA-050 | `GET /chat/status/:sid` | 不存在的会话返回 `idle`、`chat=null` |
+| TC-MA-112 | `GET /chat/status/:sid` | 活跃对话时 `progress.sub_agents` 含正在运行的被委派 Agent（需要真实 LLM，见 2.21.3） |
+
+#### 2.21.5 定义与资源的生效时机
 
 | 操作 | 期望 |
 |------|------|
-| 在 `subagents/<name>/skills/` 下新增 `SKILL.md` | watcher 触发回调，日志记录「子 Agent skills 变更触发重新加载」 |
-| 在 `subagents/<name>/agent.md` 修改 | watcher 不响应（仅监听 skills 子目录变更） |
-| 在 `subagents/<name>/mcp/` 修改 | watcher 不响应 |
+| 修改 `agents/<name>/agent.md` 的正文、`description`、`model`、`agents` | 重启后生效；重启前执行、委派与 `/web/agents` 都使用启动时加载的定义 |
+| 运行期间把 `agent.md` 改成解析失败的内容（非 groot 还包括缺 `description`） | 重启前无影响，不记日志；重启时非 groot 的 Agent 不加载并记 ERROR，groot 把整个文件作为正文加载并记 ERROR |
+| 运行期间删除非 groot 的 `agent.md` 或其目录 | 该 Agent 仍按启动时加载的定义可用：仍出现在 `/web/agents` 与可委派名单中，可执行、可被委派；重启后消失 |
+| 运行期间删除 `agents/groot/agent.md` | groot 仍按启动时加载的定义执行，服务可用（`test_groot_md.py` TC-GROOTMD-003、004）；重启时补建空文件 |
+| 在 `agents/<name>/skills/` 下新增、修改、删除 Skill | 下一次请求生效，不需要重启 |
+| 在 `agents/` 下新增、改名 Agent 目录 | 重启后生效 |
+| 修改 `agents/<name>/mcp/` | 重启后生效 |
+| 文件同步拉取后的重启提示 | Agent 目录新增或删除、`agents/<name>/mcp` 下任何变更、`agent.md` 的任何变更（新增、修改、删除）时提示需要重启；`skills/` 下的变更不提示 |
 
 #### 2.21.6 init 行为
 
-| 操作 | 期望 |
-|------|------|
-| `groot init` 全新目录 | 创建 `subagents/` 子目录 |
-| `groot init` 全新目录 | 创建空的 `GROOT.md`（不写调度引导内容） |
-| `groot init` 已有 `GROOT.md` | 跳过不覆盖用户内容 |
+| 用例编号 | 操作 | 期望 |
+|---------|------|------|
+| TC-MA-060 | `groot init` 全新目录 | 创建 `agents/groot/`（`agent.md`、`mcp/`、`skills/`）、`logs/`、`bootstrap.yaml`；home 根下不生成 `GROOT.md`、`skills/`、`mcp/`、`subagents/` |
+| TC-MA-061 | `groot init` 全新目录 | `agents/groot/agent.md` 为空文件；「下一步」提示指向 `agents/groot/agent.md` |
+| TC-MA-062 | `groot init` 已有 `agents/groot/agent.md` | 跳过不覆盖用户内容 |
+| — | `groot init` 时 home 根下已有 `GROOT.md`、`skills/`、`mcp/`、`subagents/` | 原样保留，不搬移、不删除 |
 
 ### 2.22 Web 认证测试
 
@@ -1057,7 +1348,7 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 
 | 用例编号 | 测试文件 | 测试内容 |
 |---------|---------|---------|
-| TC-CLI-101 | test_cli_commands.py | `groot init` 生成 bootstrap.yaml（权限 0600、全注释模板、不含密钥）、GROOT.md 与 skills/mcp/subagents/logs 目录，不生成 config.yaml/env.yaml |
+| TC-CLI-101 | test_cli_commands.py | `groot init` 生成 bootstrap.yaml（权限 0600、全注释模板、不含密钥）、空的 `agents/groot/agent.md`、`agents/groot/skills`、`agents/groot/mcp` 与 `logs` 目录；home 根下不生成 `GROOT.md`、`skills/`、`mcp/`、`subagents/`，不生成 config.yaml/env.yaml |
 | TC-CLI-102 | test_cli_commands.py | 重复 init 跳过已有文件，bootstrap.yaml 内容不被覆盖；未知 flag 报错退出 |
 | TC-CLI-103 | test_cli_commands.py | `groot --help` 含 init/status/tail/user，不含已移除的 chat/schedule/push/pull/diff 子命令 |
 | TC-CLI-104 | test_cli_commands.py | `groot status` 目标端口无实例：打印「未检测到运行中的 Groot 实例」，退出码 0 |
@@ -1071,24 +1362,25 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 
 - 认证：未登录 401
 - 安全：groot.db* 列表隐藏 + 直接访问 404；穿越归一化；config.yaml（迁移遗留文件）只读 403
-- CRUD 全流程：scaffold → 新建 → 保存 → 读取 → 改名 → 删除（含非空目录 409）
-- 上传：mcp/ 允许、logs/ 403
+- 未登录保存 `agents/groot/agent.md` 返回 401
+- 全流程（沙箱 `agents/groot/skills/pytest-sandbox-skill`）：scaffold（`agent` 省略时创建到 groot 下，重名 409）→ 上传新文件 → 读取 → 保存 → 同名再次上传 409、保存不存在的文件 404 → 改名 → 删除（含非空目录 409）。面板没有「新建空文件」接口，新文件经 scaffold 或上传产生
+- 上传：`agents/groot/mcp/`、`logs/` 允许（home 内除根以外的已存在目录都可上传）；home 根 403
 
 ### 2.27 会话租户与用户隔离（待运行）
 
 系统测试统一以租户 `pytest`、用户 `pytest-user` 调用会话类接口（`conftest.py` 的
-`bootstrap_api_key` 创建 Key 时携带 `tenant_id`，`api_headers` fixture 携带 `X-User-ID`）。
-以下覆盖点由用户在真实服务上运行验证（用两把不同租户的 Key、或同一把 Key 换 `X-User-ID`）：
+`bootstrap_api_key` 创建 Key 时携带 `tenant_id`，`api_headers` fixture 携带请求头 `user`）。
+以下覆盖点由用户在真实服务上运行验证（用两把不同租户的 Key、或同一把 Key 换请求头 `user`）：
 
 | 用例编号 | 测试内容 |
 |---------|---------|
 | TC-TENANT-001 | 续聊归属不符：用户 A 创建会话，用户 B 携带该 sid 调 `POST /chat` → 响应头 `X-Session-ID` 为新 sid，A 的会话轮次不变 |
 | TC-TENANT-002 | 归属不符的运行中会话：A 的会话正在执行时，B 携带该 sid 调 `POST /chat` → 不返回 409，直接开启新会话 |
 | TC-TENANT-003 | `GET /chat/status/{sid}`：B 查询 A 正在运行的会话 → 200 `idle`、`round_count=0`、`chat=null` |
-| TC-TENANT-004 | 跨租户同名用户互不可见：两把不同租户的 Key 使用相同 `X-User-ID`，各自的 `/sess/history`、`/sess/search`、`/sess/{sid}` 互不可见（`/sess/{sid}` 返回 404） |
+| TC-TENANT-004 | 跨租户同名用户互不可见：两把不同租户的 Key 使用相同请求头 `user`，各自的 `/sess/history`、`/sess/search`、`/sess/{sid}` 互不可见（`/sess/{sid}` 返回 404） |
 | TC-TENANT-005 | 无租户 Key 调用会话类接口 → 403 `forbidden`"API Key 未绑定租户"（需直接向 `api_keys` 表写入 `tenant_id=''` 的 Key 构造） |
-| TC-TENANT-006 | 缺少或非法 `X-User-ID`（空、含空格、超 64 字符）调用 `/chat`、`/chat/status/x`、`/sess/history`、`/sess/search?q=a` → 400 `invalid_request`；`/audio/transcriptions`、`/schedule` 不受影响 |
-| TC-TENANT-007 | Web 登录 Cookie 调用 `/sess/history`、`/sess/{sid}` 不带 `X-User-ID` → 200，且可见全部租户的会话 |
+| TC-TENANT-006 | 缺少或非法请求头 `user`（空、含空格、超 64 字符）调用 `/chat`、`/chat/status/x`、`/sess/history`、`/sess/search?q=a` → 400 `invalid_request`；`/audio/transcriptions`、`/schedule` 不受影响 |
+| TC-TENANT-007 | Web 登录 Cookie 调用 `/sess/history`、`/sess/{sid}` 不带请求头 `user` → 200，且可见全部租户的会话 |
 | TC-TENANT-008 | `POST /web/apikeys` 缺 `tenant_id` / 纯空白 / 含非法字符 → 400 `invalid_tenant`；创建响应与列表含 `tenant_id` |
 
 ---
@@ -1101,11 +1393,11 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 |---------|---------|
 | TC-STOP-001 | 中止运行中对话：发起 `POST /chat`（长任务），读取响应头 `X-Session-ID`/`X-Chat-ID` 后调 `POST /chat/{sid}/{cid}/stop` → 200 `success`；SSE 流以 `[DONE]` 正常收尾；`GET /chat/{sid}/{cid}` 的 `chat.status` 为 `cancelled`；`GET /chat/status/{sid}` 回到 `idle` 且 `last_message.status` 为 `cancelled` |
 | TC-STOP-002 | 中止已结束对话（集群中没有其他存活节点时）：对已完成的 `cid` 调 stop → 409 `chat_not_running`；`cid` 与活跃对话不匹配同样 409 |
-| TC-STOP-003 | 中止归属不符或不存在的会话 → 404 `session_not_found`，响应体与 `GET /sess/{sid}` 的 404 一致；缺 `X-User-ID` → 400；无租户 Key → 403 |
+| TC-STOP-003 | 中止归属不符或不存在的会话 → 404 `session_not_found`，响应体与 `GET /sess/{sid}` 的 404 一致；缺请求头 `user` → 400；无租户 Key → 403 |
 | TC-STOP-004 | 集群两节点：对话在节点 A 执行，向节点 B 发送 stop → 202 `accepted`；数秒内节点 A 的 SSE 流收尾，记录状态为 `cancelled` |
 | TC-DEL-001 | 删除空闲会话：`DELETE /sess/{sid}` → 200 `{"status":"success","session_id":...}`；随后 `GET /sess/{sid}`、`GET /chat/{sid}` → 404；`GET /chat/status/{sid}` → `idle`、`round_count=0`；`/sess/history` 不含该会话 |
 | TC-DEL-002 | 删除运行中会话：会话正在执行对话时调 DELETE → 对话被中止，SSE 流收尾后接口返回 200；会话与对话记录全部清空 |
-| TC-DEL-003 | 删除归属不符或不存在的会话 → 404 `session_not_found`；缺 `X-User-ID` → 400；无租户 Key → 403 |
+| TC-DEL-003 | 删除归属不符或不存在的会话 → 404 `session_not_found`；缺请求头 `user` → 400；无租户 Key → 403 |
 | TC-DEL-004 | 权限点隔离：仅含 `delete` 权限的 Key 可 `DELETE /sess/{sid}` → 200，但 `GET /sess/{sid}` → 403 `forbidden`；仅含 `session` 权限的 Key 调 DELETE → 403 |
 | TC-DEL-005 | Web 登录 Cookie 删除定时任务产生的会话（归属为空）→ 200 |
 | TC-DEL-006 | `POST /web/apikeys` 以 `permissions: ["delete"]` 创建 Key → 200，列表中回显 `delete` |
@@ -1121,7 +1413,7 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | TC-TITLE-001 | 新建会话标题：以 150 字符的指令调 `POST /chat` 新建会话，`GET /sess/history` 中该会话的 `title` 为指令去首尾空白后的前 100 个字符（按 Unicode 字符计数，无省略号）；`GET /sess/{sid}` 的 `session.title` 与之相同 |
 | TC-TITLE-002 | 重命名生效：`PATCH /sess/{sid}` 携带 `{"title": "新标题"}` → 200 `{"status":"success","session_id":...,"title":"新标题"}`；随后 `GET /sess/history`、`GET /sess/{sid}`、`GET /sess/search?q=<该会话指令关键词>` 返回的 `title` 均为 `新标题` |
 | TC-TITLE-003 | 标题校验：`title` 为空串 / 纯空白 / 101 个字符 → 400 `invalid_request`"标题不能为空，且长度不能超过 100 个字符"；请求体非 JSON 或 `title` 为数字 → 400 "请求参数错误"；失败后 `GET /sess/{sid}` 的 `title` 不变 |
-| TC-TITLE-004 | 跨租户重命名：租户 B 的 Key（或同租户不同 `X-User-ID`）对租户 A 的 sid 调 PATCH → 404 `session_not_found`，响应体与 `GET /sess/{sid}` 的 404 一致；A 的标题不变；缺 `X-User-ID` → 400；无租户 Key → 403 |
+| TC-TITLE-004 | 跨租户重命名：租户 B 的 Key（或同租户不同请求头 `user`）对租户 A 的 sid 调 PATCH → 404 `session_not_found`，响应体与 `GET /sess/{sid}` 的 404 一致；A 的标题不变；缺请求头 `user` → 400；无租户 Key → 403 |
 | TC-TITLE-005 | 不改变排序：创建两个会话后对较早的会话调 PATCH，`GET /sess/history` 的顺序与 `last_active_at` 均不变 |
 | TC-TITLE-006 | 权限点：仅含 `session` 权限的 Key 调 PATCH → 200；仅含 `history` 或 `delete` 权限的 Key 调 PATCH → 403 `forbidden` |
 
@@ -1189,7 +1481,7 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | 历史会话 | 侧栏列出历史会话，点击可载入完整消息流，支持翻页加载 |
 | 新建会话 | 清空当前消息流，URL 回到 `/ui/` |
 | 主题切换 | 浅色 / 深色 / 跟随系统三种模式生效并持久化（刷新后保持） |
-| 设置弹窗 | 六个分类均可打开：通用（主题）、模型、Skills、MCP 工具（按服务分组）、子 Agents、修改密码 |
+| 设置弹窗 | 六个分类均可打开：通用（主题）、模型、Skills、MCP 工具（按服务分组）、Agents、修改密码 |
 | 仪表盘 | 服务状态、运行时长、LLM 连通、版本、会话总数、Skills 数、MCP 工具数、MCP 服务列表均有数据 |
 | 首次初始化 | 用户表为空时自动进入创建用户页；密码不足 8 位 / 两次不一致被拦截；创建成功跳转登录页 |
 | 登录流程 | 未登录访问任意页面跳转登录页，登录成功进入聊天页，登出回到登录页 |
@@ -1197,6 +1489,12 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | 用户重置 | `groot user reset` 后（重启服务）重新进入创建用户流程 |
 | 话筒可见性 | 设置 → 通用 → 语音中选择识别模型后，聊天输入框立即显示话筒；清空识别模型后话筒消失，「识别后自动发送」开关置灰 |
 | 识别模型失效 | 将所选识别模型禁用（需先取消其默认标记）后，话筒显示警告态，点击提示「所选识别模型不可用，请在设置中重新选择」且不录音 |
+| 删除 Agent 的确认与结果 | 文件面板中删除 `agents/<name>/`（非 groot）时弹出二次确认，写明 Agent 名、「将删除其全部 skill 与 MCP 配置，且不可恢复」与「重启服务后生效，重启前该 Agent 仍可使用」；取消后目录原样保留；确认后目录连同 `agent.md`、`mcp/`、`skills/` 及其中全部内容一并消失；重启服务前该 Agent 仍按启动时加载的定义可用（对话面板的 Agent 列表与设置 → Agents 中仍出现，其他 Agent 仍能委派给它），重启服务后不再出现 |
+| Agent 相关操作的重启提示 | 文件面板中保存任一 Agent（含 groot）的 `agent.md` 或 `agents/<name>/mcp/` 下的 `.json` 配置文件，成功提示为「已保存，重启服务后生效」，保存其他文件为「已保存」；Agent 目录改名成功、通过创建向导创建 Agent 或 MCP 配置成功后提示「重启服务后生效」；创建 Skill 成功后没有该提示；切换到英文界面后对应文案为 "Saved. Takes effect after the service restarts" / "Takes effect after the service restarts" |
+| groot 的删除与改名被禁用 | 文件面板中 `agents/`、`agents/groot/`、`agents/groot/agent.md` 以及任一 Agent 的 `mcp/`、`skills/` 目录的删除与改名入口不可用；非 groot 的 `agent.md` 可删除但不可改名；`agents/groot/agent.md` 的内容可以编辑并保存 |
+| 「跟随 Agent」下各 Agent 使用自己定义的模型 | 对话面板模型下拉框首项为「跟随 Agent」且默认选中；分别选择两个在 `agent.md` 中写了不同 `model` 的 Agent（定义在服务启动前写好，或修改后重启服务）发起对话，各自的回答使用自己定义的模型（响应的 `model` 与记录详情一致）；未写 `model` 的 Agent 使用系统默认模型；选中具体模型后以该模型为准；已选模型被禁用后回到「跟随 Agent」 |
+| 多层委派时步骤显示不串 | 准备 `groot → a → b` 的委派（含同一个 Agent 被并行委派两次的情况），对话面板的步骤列表按 `chat_id` 归属到各自的执行：每个步骤带正确的 Agent 徽章，同名 Agent 两次执行的步骤不混在一起，被委派执行的正文不出现在最终回答中 |
+| 设置面板的委派层数上限 | 设置 → 配置 → 子 Agent 分组中「委派层数上限」默认 3；可保存 1～10 的值，超出范围被拦截；保存后对下一次请求生效（设为 1 时被委派的 Agent 不再持有 `call_agent`） |
 
 ---
 
@@ -1225,11 +1523,17 @@ cd tests/python && pytest test_api_endpoints.py -v
 
 | 测试类型 | 测试类/函数数 | 测试文件数 |
 |---------|-------------|-----------|
-| Go 单元测试 | 1257 个函数 | 136 |
-| Python 系统测试 | 419 个测试（pytest --collect-only） | 34 |
+| Go 单元测试 | 1390 个函数 | 145 |
+| Python 系统测试 | 427 个测试函数 | 34 |
 | Python 插件与 SDK 单元测试 | 51 个测试（pytest --collect-only，其中 1 个需 MLX 模型会 skip） | 7 |
 
-**总计**: 约 1727 个测试点覆盖核心功能。
+**总计**: 约 1868 个测试点覆盖核心功能。
+
+统计方法：
+
+- Go：`grep -rhE '^func Test[A-Za-z0-9_]*\(' --include='*_test.go' internal cmd pkg | wc -l` 得函数数，`find internal cmd pkg -name '*_test.go' | wc -l` 得文件数（子测试不单独计数）。
+- Python 系统测试：`grep -rhE '^\s*(async )?def test_' tests/python --include='*.py' | wc -l` 得测试函数数（参数化用例按一个函数计，因此与 `pytest --collect-only` 的结果可能不同），`ls tests/python/test_*.py | wc -l` 得文件数。
+- Python 插件与 SDK 单元测试：沿用此前 `pytest --collect-only` 的结果，本次未重新收集。
 
 ---
 
@@ -1478,7 +1782,7 @@ MCP 进程需要跨多个请求持久运行，不应绑定到单个请求的 con
 | TestLoadHistory_TopLevelOnly | 成功后 Solo 与主 Agent 历史按时间正常排列，内部/失败/取消排除 |
 | TestGetLatestChat_SQLLimitOneAndSkipsInternal | latest 取顶层 Solo，不让内部子任务抢占，使用 SQL limit |
 | TestManager_TopLevelHistoryAndContext | 共享上下文与历史包覆盖相同顶层记录，显式内部详情仍可查 |
-| TestCallAgentTool_PersistsOriginalParentChatID | 内部委派原始父 ID（含长 ID）完整保存、不占轮次 |
+| TestSaveChatTree_RootAndChildrenOneRound | 被委派记录保存直接发起方的原始 `chat_id`（`parent_chat_id`），沿用顶层记录的轮次 |
 | TestGetSession_ReturnsDirectSoloButNotDelegatedChat | 会话历史 HTTP 直接 Solo 可见，执行者/顶层关系正确 |
 | TestDetail_GetLatestReturnsDirectSolo | latest HTTP 返回顶层 Solo，不被子任务抢占 |
 | TestSearchSessions_FindsDirectSolo | 搜索可命中 Solo，排除内部委派 |

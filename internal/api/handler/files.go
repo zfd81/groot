@@ -201,7 +201,7 @@ func (h *FilesHandler) Scaffold(ctx context.Context, rc *app.RequestContext) {
 	var req struct {
 		Kind  string `json:"kind"`
 		Name  string `json:"name"`
-		Agent string `json:"agent"` // 可选：非空时 skill/mcp 创建到 subagents/<agent>/ 下
+		Agent string `json:"agent"` // 可选：skill/mcp 所属的 Agent，创建到 agents/<agent>/ 下；省略时取默认 Agent groot
 	}
 	if err := rc.BindJSON(&req); err != nil {
 		errbody.Write(rc, 400, "请求体解析失败", errbody.TypeInvalidRequest, "", errbody.CodeInvalidRequest)

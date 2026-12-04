@@ -47,15 +47,15 @@ func TestComputeDiff_Added(t *testing.T) {
 	localDir := t.TempDir()
 	remoteDir := t.TempDir()
 
-	makeFile(t, localDir, "GROOT.md", "# GROOT\n")
+	makeFile(t, localDir, "agents/groot/agent.md", "# GROOT\n")
 
 	r := resourcelocal.New(remoteDir)
-	result, err := ComputeDiff(r, localDir, []string{"GROOT.md"})
+	result, err := ComputeDiff(r, localDir, []string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
-	if len(result.Added) != 1 || result.Added[0] != "GROOT.md" {
-		t.Errorf("expected Added=[GROOT.md], got %+v", result)
+	if len(result.Added) != 1 || result.Added[0] != "agents/groot/agent.md" {
+		t.Errorf("expected Added=[agents/groot/agent.md], got %+v", result)
 	}
 	if len(result.Modified) != 0 || len(result.Removed) != 0 {
 		t.Errorf("unexpected changes: %+v", result)
@@ -67,15 +67,15 @@ func TestComputeDiff_Removed(t *testing.T) {
 	remoteDir := t.TempDir()
 
 	// 只在远端有文件
-	makeFile(t, remoteDir, "GROOT.md", "# GROOT\n")
+	makeFile(t, remoteDir, "agents/groot/agent.md", "# GROOT\n")
 
 	r := resourcelocal.New(remoteDir)
-	result, err := ComputeDiff(r, localDir, []string{"GROOT.md"})
+	result, err := ComputeDiff(r, localDir, []string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
-	if len(result.Removed) != 1 || result.Removed[0] != "GROOT.md" {
-		t.Errorf("expected Removed=[GROOT.md], got %+v", result)
+	if len(result.Removed) != 1 || result.Removed[0] != "agents/groot/agent.md" {
+		t.Errorf("expected Removed=[agents/groot/agent.md], got %+v", result)
 	}
 }
 
@@ -84,16 +84,16 @@ func TestComputeDiff_Same(t *testing.T) {
 	remoteDir := t.TempDir()
 
 	content := "# GROOT\n"
-	makeFile(t, localDir, "GROOT.md", content)
-	makeFile(t, remoteDir, "GROOT.md", content)
+	makeFile(t, localDir, "agents/groot/agent.md", content)
+	makeFile(t, remoteDir, "agents/groot/agent.md", content)
 
 	r := resourcelocal.New(remoteDir)
-	result, err := ComputeDiff(r, localDir, []string{"GROOT.md"})
+	result, err := ComputeDiff(r, localDir, []string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
 	if len(result.Same) != 1 {
-		t.Errorf("expected Same=[GROOT.md], got %+v", result)
+		t.Errorf("expected Same=[agents/groot/agent.md], got %+v", result)
 	}
 }
 
@@ -101,16 +101,16 @@ func TestComputeDiff_Modified_SizeDiff(t *testing.T) {
 	localDir := t.TempDir()
 	remoteDir := t.TempDir()
 
-	makeFile(t, localDir, "GROOT.md", "# v2\n")
-	makeFile(t, remoteDir, "GROOT.md", "# v1 (longer content)\n")
+	makeFile(t, localDir, "agents/groot/agent.md", "# v2\n")
+	makeFile(t, remoteDir, "agents/groot/agent.md", "# v1 (longer content)\n")
 
 	r := resourcelocal.New(remoteDir)
-	result, err := ComputeDiff(r, localDir, []string{"GROOT.md"})
+	result, err := ComputeDiff(r, localDir, []string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
 	if len(result.Modified) != 1 {
-		t.Errorf("expected Modified=[GROOT.md], got %+v", result)
+		t.Errorf("expected Modified=[agents/groot/agent.md], got %+v", result)
 	}
 }
 
@@ -121,16 +121,16 @@ func TestComputeDiff_Modified_SameSizeDiffContent(t *testing.T) {
 	remoteDir := t.TempDir()
 
 	// 相同长度,不同内容 → hash 不同 → Modified
-	makeFile(t, localDir, "GROOT.md", "aaaa\n")
-	makeFile(t, remoteDir, "GROOT.md", "bbbb\n")
+	makeFile(t, localDir, "agents/groot/agent.md", "aaaa\n")
+	makeFile(t, remoteDir, "agents/groot/agent.md", "bbbb\n")
 
 	r := resourcelocal.New(remoteDir)
-	result, err := ComputeDiff(r, localDir, []string{"GROOT.md"})
+	result, err := ComputeDiff(r, localDir, []string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
 	if len(result.Modified) != 1 {
-		t.Errorf("expected Modified=[GROOT.md] (same size, diff hash), got %+v", result)
+		t.Errorf("expected Modified=[agents/groot/agent.md] (same size, diff hash), got %+v", result)
 	}
 }
 
@@ -138,11 +138,11 @@ func TestComputeDiff_RecursiveDir(t *testing.T) {
 	localDir := t.TempDir()
 	remoteDir := t.TempDir()
 
-	makeFile(t, localDir, "skills/weather/SKILL.md", "weather skill\n")
-	makeFile(t, localDir, "skills/weather/handler.go", "package main\n")
+	makeFile(t, localDir, "agents/groot/skills/weather/SKILL.md", "weather skill\n")
+	makeFile(t, localDir, "agents/groot/skills/weather/handler.go", "package main\n")
 
 	r := resourcelocal.New(remoteDir)
-	result, err := ComputeDiff(r, localDir, []string{"skills/weather"})
+	result, err := ComputeDiff(r, localDir, []string{"agents/groot/skills/weather"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestComputeDiff_RecursiveDir(t *testing.T) {
 		t.Errorf("expected 2 Added files, got %d: %v", len(result.Added), result.Added)
 	}
 	for _, f := range result.Added {
-		if !strings.HasPrefix(f, "skills/weather/") {
+		if !strings.HasPrefix(f, "agents/groot/skills/weather/") {
 			t.Errorf("unexpected path: %s", f)
 		}
 	}
@@ -163,16 +163,16 @@ func TestComputeDiff_SkipsTmpFiles(t *testing.T) {
 	localDir := t.TempDir()
 	remoteDir := t.TempDir()
 
-	makeFile(t, localDir, "skills/weather/SKILL.md", "weather\n")
-	makeFile(t, localDir, "skills/weather/SKILL.md.tmp", "stale residue\n")
-	makeFile(t, localDir, "skills/weather/probe.tmp", "another residue\n")
+	makeFile(t, localDir, "agents/groot/skills/weather/SKILL.md", "weather\n")
+	makeFile(t, localDir, "agents/groot/skills/weather/SKILL.md.tmp", "stale residue\n")
+	makeFile(t, localDir, "agents/groot/skills/weather/probe.tmp", "another residue\n")
 
 	r := resourcelocal.New(remoteDir)
-	result, err := ComputeDiff(r, localDir, []string{"skills"})
+	result, err := ComputeDiff(r, localDir, []string{"agents/groot/skills"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
-	if len(result.Added) != 1 || result.Added[0] != "skills/weather/SKILL.md" {
+	if len(result.Added) != 1 || result.Added[0] != "agents/groot/skills/weather/SKILL.md" {
 		t.Errorf("expected Added=[skills/weather/SKILL.md] (no .tmp), got %+v", result.Added)
 	}
 }
@@ -184,19 +184,19 @@ func TestComputeDiff_SkipsSystemFiles(t *testing.T) {
 	localDir := t.TempDir()
 	remoteDir := t.TempDir()
 
-	makeFile(t, localDir, "subagents/weather/agent.md", "weather\n")
-	makeFile(t, localDir, "subagents/.DS_Store", "\x00finder\n")
-	makeFile(t, localDir, "subagents/weather/.DS_Store", "\x00finder\n")
-	makeFile(t, localDir, "subagents/weather/skills/.DS_Store", "\x00finder\n")
-	makeFile(t, localDir, "subagents/weather/._agent.md", "\x00appledouble\n")
+	makeFile(t, localDir, "agents/weather/agent.md", "weather\n")
+	makeFile(t, localDir, "agents/.DS_Store", "\x00finder\n")
+	makeFile(t, localDir, "agents/weather/.DS_Store", "\x00finder\n")
+	makeFile(t, localDir, "agents/weather/skills/.DS_Store", "\x00finder\n")
+	makeFile(t, localDir, "agents/weather/._agent.md", "\x00appledouble\n")
 
 	r := resourcelocal.New(remoteDir)
-	result, err := ComputeDiff(r, localDir, []string{"subagents"})
+	result, err := ComputeDiff(r, localDir, []string{"agents"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
-	if len(result.Added) != 1 || result.Added[0] != "subagents/weather/agent.md" {
-		t.Errorf("expected Added=[subagents/weather/agent.md] only, got %+v", result.Added)
+	if len(result.Added) != 1 || result.Added[0] != "agents/weather/agent.md" {
+		t.Errorf("expected Added=[agents/weather/agent.md] only, got %+v", result.Added)
 	}
 }
 
@@ -209,20 +209,20 @@ func TestComputeDiff_SkipsSystemFilesOnRemote(t *testing.T) {
 	ctx := context.Background()
 
 	// 远端有一条正常记录和两条系统文件脏记录,本地目录为空。
-	for _, p := range []string{"subagents/weather/agent.md", "subagents/.DS_Store", "subagents/weather/.DS_Store"} {
+	for _, p := range []string{"agents/weather/agent.md", "agents/.DS_Store", "agents/weather/.DS_Store"} {
 		if err := r.Put(ctx, &repo.Resource{Path: p, Content: []byte("x"), Size: 1}); err != nil {
 			t.Fatalf("Put %s: %v", p, err)
 		}
 	}
 
-	result, err := ComputeDiff(r, home, []string{"subagents"})
+	result, err := ComputeDiff(r, home, []string{"agents"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
-	if len(result.Removed) != 1 || result.Removed[0] != "subagents/weather/agent.md" {
-		t.Errorf("expected Removed=[subagents/weather/agent.md] only, got %+v", result.Removed)
+	if len(result.Removed) != 1 || result.Removed[0] != "agents/weather/agent.md" {
+		t.Errorf("expected Removed=[agents/weather/agent.md] only, got %+v", result.Removed)
 	}
-	if _, ok := result.Remote["subagents/.DS_Store"]; ok {
+	if _, ok := result.Remote["agents/.DS_Store"]; ok {
 		t.Error("被忽略的远端路径不应出现在 result.Remote 中")
 	}
 }
@@ -236,29 +236,29 @@ func TestComputeDiff_RemoteDeletedLocalPresentIsAdded(t *testing.T) {
 	ctx := context.Background()
 
 	content := "local content"
-	makeFile(t, home, "skills/weather/SKILL.md", content)
+	makeFile(t, home, "agents/groot/skills/weather/SKILL.md", content)
 	if err := r.Put(ctx, &repo.Resource{
-		Path: "skills/weather/SKILL.md", Content: []byte(content),
+		Path: "agents/groot/skills/weather/SKILL.md", Content: []byte(content),
 		Size: int64(len(content)), ContentHash: resourcedb.SHA1Hex([]byte(content)),
 		UpdatedAt: time.UnixMilli(1757734800000),
 	}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if err := r.Delete(ctx, "skills/weather/SKILL.md"); err != nil {
+	if err := r.Delete(ctx, "agents/groot/skills/weather/SKILL.md"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 
-	d, err := ComputeDiff(r, home, []string{"skills"})
+	d, err := ComputeDiff(r, home, []string{"agents/groot/skills"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
-	if len(d.Added) != 1 || d.Added[0] != "skills/weather/SKILL.md" {
+	if len(d.Added) != 1 || d.Added[0] != "agents/groot/skills/weather/SKILL.md" {
 		t.Fatalf("Added = %v, want [skills/weather/SKILL.md]", d.Added)
 	}
 	if len(d.Modified) != 0 || len(d.Removed) != 0 {
 		t.Fatalf("want only Added; got Modified=%v Removed=%v", d.Modified, d.Removed)
 	}
-	meta, ok := d.Remote["skills/weather/SKILL.md"]
+	meta, ok := d.Remote["agents/groot/skills/weather/SKILL.md"]
 	if !ok {
 		t.Fatal("Remote metadata missing for tombstoned path")
 	}
@@ -275,16 +275,16 @@ func TestComputeDiff_RemoteDeletedLocalAbsentIsInSync(t *testing.T) {
 	ctx := context.Background()
 
 	if err := r.Put(ctx, &repo.Resource{
-		Path: "skills/old/SKILL.md", Content: []byte("gone"), Size: 4,
+		Path: "agents/groot/skills/old/SKILL.md", Content: []byte("gone"), Size: 4,
 		ContentHash: resourcedb.SHA1Hex([]byte("gone")), UpdatedAt: time.UnixMilli(1757734800000),
 	}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if err := r.Delete(ctx, "skills/old/SKILL.md"); err != nil {
+	if err := r.Delete(ctx, "agents/groot/skills/old/SKILL.md"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 
-	d, err := ComputeDiff(r, home, []string{"skills"})
+	d, err := ComputeDiff(r, home, []string{"agents/groot/skills"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
@@ -300,16 +300,16 @@ func TestComputeDiff_LocalOnlyHasNoRemoteMetadata(t *testing.T) {
 	home := t.TempDir()
 	r := newDiffTestRepo(t)
 
-	makeFile(t, home, "subagents/db-agent/agent.md", "fresh")
+	makeFile(t, home, "agents/db-agent/agent.md", "fresh")
 
-	d, err := ComputeDiff(r, home, []string{"subagents"})
+	d, err := ComputeDiff(r, home, []string{"agents"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}
 	if len(d.Added) != 1 {
 		t.Fatalf("Added = %v, want 1 entry", d.Added)
 	}
-	if _, ok := d.Remote["subagents/db-agent/agent.md"]; ok {
+	if _, ok := d.Remote["agents/db-agent/agent.md"]; ok {
 		t.Fatal("locally-created file must not appear in Remote")
 	}
 	if len(d.Remote) != 0 {
@@ -325,11 +325,11 @@ func TestComputeDiff_MultiPathRemoteMetaAccumulates(t *testing.T) {
 	r := newDiffTestRepo(t)
 	ctx := context.Background()
 
-	const tombstoned = "skills/weather/SKILL.md"
-	const live = "subagents/db-agent/agent.md"
+	const tombstoned = "agents/groot/skills/weather/SKILL.md"
+	const live = "agents/db-agent/agent.md"
 	putAt := time.UnixMilli(1757734800000)
 
-	// skills/ 下:远端墓碑 + 本地保留文件
+	// agents/groot/skills/ 下:远端墓碑 + 本地保留文件
 	makeFile(t, home, tombstoned, "local content")
 	if err := r.Put(ctx, &repo.Resource{
 		Path: tombstoned, Content: []byte("remote content"), Size: 14,
@@ -341,7 +341,7 @@ func TestComputeDiff_MultiPathRemoteMetaAccumulates(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 
-	// subagents/ 下:远端活记录 + 本地内容不同
+	// agents/db-agent/ 下:远端活记录 + 本地内容不同
 	makeFile(t, home, live, "local version")
 	if err := r.Put(ctx, &repo.Resource{
 		Path: live, Content: []byte("remote version"), Size: 14,
@@ -351,7 +351,7 @@ func TestComputeDiff_MultiPathRemoteMetaAccumulates(t *testing.T) {
 	}
 
 	// 墓碑的 UpdatedAt 由 Delete 内部生成,无法预知,先读出来作为期望值。
-	entries, err := r.ListWithDeleted(ctx, "skills")
+	entries, err := r.ListWithDeleted(ctx, "agents/groot/skills")
 	if err != nil {
 		t.Fatalf("ListWithDeleted: %v", err)
 	}
@@ -365,7 +365,7 @@ func TestComputeDiff_MultiPathRemoteMetaAccumulates(t *testing.T) {
 		t.Fatalf("tombstone entry not found in %v", entries)
 	}
 
-	d, err := ComputeDiff(r, home, []string{"skills", "subagents"})
+	d, err := ComputeDiff(r, home, []string{"agents/groot/skills", "agents/db-agent"})
 	if err != nil {
 		t.Fatalf("ComputeDiff: %v", err)
 	}

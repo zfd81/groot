@@ -116,7 +116,7 @@ func TestSetRuntime_RoundTrip(t *testing.T) {
 	in := RuntimeSettings{
 		Memory:   config.MemoryConfig{HistoryWindow: -1},
 		React:    config.ReactConfig{MaxIterations: 30, StepTimeout: 120, ErrorRetry: 0},
-		SubAgent: config.SubAgentConfig{MaxConcurrency: 8, ExecTimeout: "10m", MaxTaskLength: 100, MaxResultLength: 200},
+		SubAgent: config.SubAgentConfig{MaxConcurrency: 8, ExecTimeout: "10m", MaxTaskLength: 100, MaxResultLength: 200, MaxDepth: 4},
 		Attachment: config.AttachmentConfig{
 			MaxSize: 20, MaxTotalSize: 60, MaxCount: 5, AllowedTypes: nil,
 		},
@@ -147,6 +147,12 @@ func TestSetRuntime_RoundTrip(t *testing.T) {
 	}
 	if got.SubAgent.MaxConcurrency != 8 {
 		t.Errorf("MaxConcurrency = %d, want 8", got.SubAgent.MaxConcurrency)
+	}
+	if got.SubAgent.MaxDepth != 4 {
+		t.Errorf("MaxDepth = %d, want 4", got.SubAgent.MaxDepth)
+	}
+	if v := f.data[key("global", "", "subagent.max_depth")]; v != "4" {
+		t.Errorf("表内 subagent.max_depth = %q, want \"4\"", v)
 	}
 	if v := f.data[key("global", "", "subagent.max_concurrency")]; v != "8" {
 		t.Errorf("表内 subagent.max_concurrency = %q, want \"8\"", v)
@@ -181,7 +187,7 @@ func validCfg() RuntimeSettings {
 	return RuntimeSettings{
 		Memory:     config.MemoryConfig{HistoryWindow: 10},
 		React:      config.ReactConfig{MaxIterations: 20, StepTimeout: 300, ErrorRetry: 2},
-		SubAgent:   config.SubAgentConfig{MaxConcurrency: 3, ExecTimeout: "5m", MaxTaskLength: 5000, MaxResultLength: 8000},
+		SubAgent:   config.SubAgentConfig{MaxConcurrency: 3, ExecTimeout: "5m", MaxTaskLength: 5000, MaxResultLength: 8000, MaxDepth: 3},
 		Attachment: config.AttachmentConfig{MaxSize: 50, MaxTotalSize: 100, MaxCount: 10},
 		RateLimit:  config.RateLimitConfig{Enabled: true, DefaultQPS: 100, DefaultConcurrency: 10},
 		Schedule:   config.ScheduleConfig{Enabled: false},
@@ -483,5 +489,43 @@ func TestNormalizeAllowedTypes_Dedup(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("第 %d 项 = %q, want %q（应保持首次出现的顺序）", i, got[i], want[i])
 		}
+	}
+}
+
+// 委派层数只接受 1..10：0 会让顶层执行无法委派，过大则失去限制意义。
+func TestRuntimeValidate_MaxDepthRange(t *testing.T) {
+	for _, n := range []int{0, 11} {
+		r := validCfg()
+		r.SubAgent.MaxDepth = n
+		err := r.Validate()
+		if err == nil {
+			t.Errorf("max_depth=%d 应当被拒绝，却通过了校验", n)
+			continue
+		}
+		if !errors.Is(err, ErrInvalidSetting) {
+			t.Errorf("max_depth=%d 的错误未包装 ErrInvalidSetting: %v", n, err)
+		}
+	}
+	for _, n := range []int{1, 10} {
+		r := validCfg()
+		r.SubAgent.MaxDepth = n
+		if err := r.Validate(); err != nil {
+			t.Errorf("max_depth=%d 应被接受: %v", n, err)
+		}
+	}
+}
+
+// 表中的 subagent.max_depth 覆盖基准值；脏数据退回基准值。
+func TestSubAgentFrom_MaxDepth(t *testing.T) {
+	base := config.SubAgentConfig{MaxDepth: 3}
+
+	got := subAgentFrom(base, map[string]string{"subagent.max_depth": "5"})
+	if got.MaxDepth != 5 {
+		t.Errorf("MaxDepth = %d, want 5", got.MaxDepth)
+	}
+
+	got = subAgentFrom(base, map[string]string{"subagent.max_depth": "abc"})
+	if got.MaxDepth != 3 {
+		t.Errorf("MaxDepth = %d, want 保留 base 的 3", got.MaxDepth)
 	}
 }

@@ -15,10 +15,9 @@ func seedSoloHistory(t *testing.T, mem *memory.Manager, sid string) {
 	if err := mem.CreateSession(sid, "crm", "u1", "weather history"); err != nil {
 		t.Fatal(err)
 	}
-	if err := mem.SaveChatRecord(sid, &memory.ChatRecord{ChatID: "direct-solo", AgentName: "weather", Instruction: "Will it rain?", Result: "yes", Status: "completed", StartedAt: base}); err != nil {
-		t.Fatal(err)
-	}
-	if err := mem.SaveChildChatRecord(sid, &memory.ChatRecord{ChatID: "direct-solo_154701123_abcd_weather", ParentChatID: "direct-solo", AgentName: "weather", Round: 1, Instruction: "private forecast", Result: "internal", Status: "completed", StartedAt: base.Add(time.Second)}); err != nil {
+	root := &memory.ChatRecord{ChatID: "direct-solo", AgentName: "weather", Instruction: "Will it rain?", Result: "yes", Status: "completed", StartedAt: base}
+	delegated := &memory.ChatRecord{ChatID: "direct-solo_154701123_abcd_weather", ParentChatID: "direct-solo", AgentName: "weather", Instruction: "private forecast", Result: "internal", Status: "completed", StartedAt: base.Add(time.Second)}
+	if err := mem.SaveChatTree(sid, root, []*memory.ChatRecord{delegated}); err != nil {
 		t.Fatal(err)
 	}
 }

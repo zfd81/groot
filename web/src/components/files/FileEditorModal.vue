@@ -6,6 +6,7 @@ import { View, Hide, Loading } from '@element-plus/icons-vue'
 import MarkdownView from '../chat/MarkdownView.vue'
 import { filesApi } from '../../api/files'
 import { useFilesStore } from '../../stores/files'
+import { savedNeedsRestart } from './agentPath'
 
 const { t } = useI18n()
 const files = useFilesStore()
@@ -126,7 +127,10 @@ async function save() {
   try {
     await filesApi.save(files.editorPath, draft.value)
     dirty.value = false
-    ElMessage.success(t('files.saved'))
+    // agent.md 与 MCP 配置在服务启动时加载：保存成功时一并说明生效时机
+    ElMessage.success(
+      t(savedNeedsRestart(files.editorPath) ? 'files.savedNeedsRestart' : 'files.saved')
+    )
     files.refresh() // 树上的 size/mtime 变了
   } catch (e: any) {
     ElMessage.error(e?.message || t('files.opFailed'))

@@ -21,6 +21,9 @@ export interface ToolInvocation {
   result?: string
   isError?: boolean
   agentName?: string
+  // 发起这次调用的执行的 chat_id：被委派的执行才有，顶层执行为空。
+  // 委派可多层嵌套并行，工具调用的归属按它区分，而不是按 agentName。
+  chatId?: string
   // 计时：调用开始时间戳（ms）与结果回填后计算出的耗时（ms）。
   startedAt?: number
   durationMs?: number
@@ -29,9 +32,10 @@ export interface ToolInvocation {
 // 转录流中的一步：思考片段或一次工具调用。
 // 按到达顺序记录，使思考与工具调用能像终端转录那样交错呈现。
 // 思考步同样记录起止时间：startedAt 在新建时打点，durationMs 在该步结束
-//（有后续步骤开始、正文开始输出或整条消息流结束）时计算。
+//（同一次执行开始调用工具、开始输出正文或结束，或整条消息流结束）时计算。
+// 思考步的 chatId 与 ToolInvocation.chatId 同义：产生它的执行的 chat_id，顶层执行为空。
 export type ChatStep =
-  | { kind: 'reasoning'; text: string; startedAt?: number; durationMs?: number }
+  | { kind: 'reasoning'; text: string; chatId?: string; startedAt?: number; durationMs?: number }
   | { kind: 'tool'; tool: ToolInvocation }
 
 // 一条消息：用户输入或一次助手回复。
@@ -46,7 +50,7 @@ export interface ChatMessage {
   // 有序时间线：流式展示思考/工具用它，历史消息为空。
   steps: ChatStep[]
   streaming: boolean
-  // 回复的实际执行者：编排主 Agent 为空，直接 Solo 为子 Agent 名。
+  // 回复的执行者：默认 Agent groot 为空，其余为所选 Agent 的名字。
   agentName?: string
   // 该消息所属的数据库轮次号（历史加载时透传，用于搜索结果定位）；流式新消息为空。
   round?: number
@@ -86,44 +90,67 @@ function now(): number {
 // send 是串行的（sending 锁），单条流独占，用模块级变量即可。
 let stepClockAt = 0
 
-// 结算末尾未完成的思考步：正文开始、工具调用开始或出错时调用，
-// 让思考步也能显示自己的耗时，并把时钟推进到当前时刻。
-function finalizeReasoning(msg: ChatMessage) {
-  const last = msg.steps[msg.steps.length - 1]
-  if (
-    last &&
-    last.kind === 'reasoning' &&
-    last.startedAt !== undefined &&
-    last.durationMs === undefined
-  ) {
-    last.durationMs = now() - last.startedAt
-    stepClockAt = now()
+type ReasoningStep = Extract<ChatStep, { kind: 'reasoning' }>
+
+// 查找某次执行（chatId，顶层执行为 undefined）尚未结算的思考步。
+// 委派可并行，其他执行的步骤会插在中间，所以不能只看列表末尾；
+// 每次执行同一时刻至多有一个未结算的思考步，从后向前找到的第一个即是。
+function findOpenReasoning(msg: ChatMessage, chatId: string | undefined): ReasoningStep | undefined {
+  for (let i = msg.steps.length - 1; i >= 0; i--) {
+    const s = msg.steps[i]
+    if (s.kind === 'reasoning' && s.chatId === chatId && s.durationMs === undefined) return s
+  }
+  return undefined
+}
+
+// 结算一个思考步：记录耗时并把时钟推进到当前时刻。
+function closeReasoning(step: ReasoningStep) {
+  step.durationMs = step.startedAt !== undefined ? now() - step.startedAt : 0
+  stepClockAt = now()
+}
+
+// 结算某次执行未完成的思考步：该执行开始输出正文、开始调用工具或结束时调用，
+// 让思考步也能显示自己的耗时。只结算 chatId 对应的执行，并行的其他执行不受影响。
+function finalizeReasoning(msg: ChatMessage, chatId: string | undefined) {
+  const open = findOpenReasoning(msg, chatId)
+  if (open) closeReasoning(open)
+}
+
+// 结算全部未完成的思考步：出错或整条消息流结束（含中止）时调用，
+// 保证不留下没有结束时间的思考步。
+function finalizeAllReasoning(msg: ChatMessage) {
+  for (const s of msg.steps) {
+    if (s.kind === 'reasoning' && s.durationMs === undefined) closeReasoning(s)
   }
 }
 
-// 在当前助手消息里查找一次工具调用增量归属的已存在调用（对齐 TUI 的匹配顺序）：
+// 在当前助手消息里查找一次工具调用增量归属的已存在调用（对齐 TUI 的匹配顺序）。
+// 只在 chatId 相同（同一次执行）的调用中匹配：不同执行的 id / index / 名称互不相干，
+// 并行委派时各自的 index 都从 0 起算。
 // 1) 按 id 精确匹配（最可靠）；有 id 但没找到，说明是新调用，直接返回，
 //    不再退回 index/名称匹配，避免误并入 index 相同的另一次调用。
 // 2) 按 index 匹配（需名称一致或增量未带名称），区分共享 index 的不同调用。
 // 3) 兜底按名称匹配最后一次同名调用。
 function findToolDelta(
   msg: ChatMessage,
+  chatId: string | undefined,
   id: string,
   name: string | undefined,
   index: number | undefined
 ): ToolInvocation | undefined {
+  const tools = msg.tools.filter((t) => t.chatId === chatId)
   if (id) {
-    return msg.tools.find((t) => t.id === id)
+    return tools.find((t) => t.id === id)
   }
   if (index !== undefined) {
-    for (let i = msg.tools.length - 1; i >= 0; i--) {
-      const t = msg.tools[i]
+    for (let i = tools.length - 1; i >= 0; i--) {
+      const t = tools[i]
       if (t.toolIndex === index && (!name || t.name === name)) return t
     }
   }
   if (name) {
-    for (let i = msg.tools.length - 1; i >= 0; i--) {
-      if (msg.tools[i].name === name) return msg.tools[i]
+    for (let i = tools.length - 1; i >= 0; i--) {
+      if (tools[i].name === name) return tools[i]
     }
   }
   return undefined
@@ -231,7 +258,9 @@ export const useChatStore = defineStore('chat', () => {
         steps: [],
         streaming: false,
         round: m.round,
-        agentName: m.agent_name || undefined,
+        // 历史记录中 groot 顶层记录的 agent_name 是空串；这里同时排除 'groot'，
+        // 与 send 一致：执行者是 groot 时不显示执行者徽章
+        agentName: m.agent_name && m.agent_name !== 'groot' ? m.agent_name : undefined,
         error: m.error?.message || undefined,
         durationMs:
           typeof m.duration_ms === 'number' && m.duration_ms > 0
@@ -296,7 +325,8 @@ export const useChatStore = defineStore('chat', () => {
       await streamChat({
         instruction,
         sessionId: sessionId.value || undefined,
-        modelName,
+        // 未选择具体模型（跟随 Agent）时为空串，请求体不带 model 字段
+        modelName: modelName || undefined,
         agentName,
         attachments,
         signal: abortCtrl.signal,
@@ -319,7 +349,7 @@ export const useChatStore = defineStore('chat', () => {
         live.error = e instanceof Error ? e.message : i18n.global.t('error.connectionLost')
       }
     } finally {
-      finalizeReasoning(live)
+      finalizeAllReasoning(live)
       live.streaming = false
       // 结算整条回复：总用时与完成时刻，供底部操作栏展示。
       live.finishedAt = Date.now()
@@ -349,26 +379,31 @@ export const useChatStore = defineStore('chat', () => {
   // 应用单条 SSE 事件到当前助手消息。
   function applyEvent(msg: ChatMessage, ev: SseEvent) {
     // 注意：不再用 ev.agent_name 覆盖 msg.agentName。顶部徽章只表示用户本次选定的
-    // Agent（在 send 时确定）；编排过程中委派的子 Agent 由内联「调用 Agent」步骤呈现，
-    // 否则子 Agent 的流式 chunk 会把顶部徽章改成子 Agent，且徽章渲染在时间线顶端，
+    // Agent（在 send 时确定）；执行过程中被委派的 Agent 由内联「调用 Agent」步骤呈现，
+    // 否则被委派 Agent 的流式 chunk 会把顶部徽章改成它的名字，且徽章渲染在时间线顶端，
     // 看起来像「调用发生在思考之前」，与真实顺序矛盾。
+    // 带 chat_id 的事件来自被委派的执行：思考与工具事件照常进入步骤列表，
+    // 正文不进入消息正文（见下方 content 分支）。
 
     if (ev.event === 'error') {
-      finalizeReasoning(msg)
+      finalizeAllReasoning(msg)
       msg.error = ev.message || i18n.global.t('error.generic')
       return
     }
     if (ev.reasoning_content) {
       msg.reasoning += ev.reasoning_content
-      // 连续的思考片段合并到同一步；工具调用之后的思考另起一步，
+      // 思考片段只并入同一次执行（chat_id 相同）尚未结算的思考步；该执行没有
+      // 未结算的思考步（首次思考，或上一段已因工具调用、正文而结算）时另起一步，
       // 使转录流能像终端那样按到达顺序交错呈现 Think / 工具行。
-      const last = msg.steps[msg.steps.length - 1]
-      if (last && last.kind === 'reasoning') {
-        last.text += ev.reasoning_content
+      // 并行委派时各执行的思考片段交替到达，分别累加到各自的那一步，互不混入。
+      const open = findOpenReasoning(msg, ev.chat_id)
+      if (open) {
+        open.text += ev.reasoning_content
       } else {
         msg.steps.push({
           kind: 'reasoning',
           text: ev.reasoning_content,
+          chatId: ev.chat_id,
           startedAt: stepClockAt,
         })
       }
@@ -379,19 +414,20 @@ export const useChatStore = defineStore('chat', () => {
       // 因此每个事件要先尝试匹配已存在的调用做累加，匹配不到才新建一条，
       // 保证「一次工具调用 = 一条记录」，与 TUI 的 UpdateToolCall 行为一致。
       for (const tc of ev.tool_calls) {
-        const existing = findToolDelta(msg, tc.id, tc.function?.name, tc.index)
+        const existing = findToolDelta(msg, ev.chat_id, tc.id, tc.function?.name, tc.index)
         if (existing) {
           existing.arguments += tc.function?.arguments || ''
         } else {
           // 首个增量到达即视为该步开始：立刻入列并打点计时，
-          // 子 Agent（call_agent）调用因此能在流式过程中第一时间显示。
-          finalizeReasoning(msg)
+          // 委派（call_agent）调用因此能在流式过程中第一时间显示。
+          finalizeReasoning(msg, ev.chat_id)
           const inv: ToolInvocation = {
             id: tc.id,
             name: tc.function?.name || '',
             arguments: tc.function?.arguments || '',
             toolIndex: tc.index,
             agentName: ev.agent_name,
+            chatId: ev.chat_id,
             startedAt: stepClockAt,
           }
           msg.tools.push(inv)
@@ -403,9 +439,10 @@ export const useChatStore = defineStore('chat', () => {
     // 工具结果：role=tool。带 tool_call_id 时回填到对应调用并结算耗时；
     // tool_call_id 缺失或匹配不到时新建一条工具步（例如 MCP 工具错误），
     // 避免错误文本落入下方正文分支被当作助手回复追加。
+    // 结果与调用出自同一次执行，同样只在 chatId 相同的调用中匹配。
     if (ev.role === 'tool') {
       const inv = ev.tool_call_id
-        ? msg.tools.find((t) => t.id === ev.tool_call_id)
+        ? msg.tools.find((t) => t.chatId === ev.chat_id && t.id === ev.tool_call_id)
         : undefined
       if (inv) {
         inv.result = ev.content || ''
@@ -421,15 +458,22 @@ export const useChatStore = defineStore('chat', () => {
           result: ev.content || '',
           isError: ev.error,
           agentName: ev.agent_name,
+          chatId: ev.chat_id,
         }
         msg.tools.push(created)
         msg.steps.push({ kind: 'tool', tool: created })
       }
       return
     }
+    // 一次执行的一轮模型输出结束（finish_reason）：结算它未完成的思考步。
+    // 只有思考、没有正文也没有工具调用的一轮由此收尾。
+    if (ev.finish_reason) finalizeReasoning(msg, ev.chat_id)
     if (ev.content) {
-      // 正文开始输出意味着思考阶段结束，结算其耗时。
-      finalizeReasoning(msg)
+      // 正文开始输出意味着该执行的思考阶段结束，结算其耗时。
+      finalizeReasoning(msg, ev.chat_id)
+      // 被委派 Agent 的输出已经作为 call_agent 步骤的结果显示，
+      // 不追加到消息正文，也不送入朗读。
+      if (ev.chat_id) return
       msg.content += ev.content
       try {
         speech.feedStreaming(msg.id, msg.content, false)

@@ -27,9 +27,8 @@ type SSEWriter struct {
 
 	includeUsage bool // 请求是否带 stream_options.include_usage=true，决定是否下发 usage chunk
 
-	mu          sync.RWMutex
-	model       string            // 主模型名，作为 chunk.model 的默认值；受 mu 保护（SetModel 可覆盖）
-	agentModels map[string]string // 子 Agent 名 → 其实际使用的模型名；由 CallAgentTool 登记，保留至请求结束
+	mu    sync.RWMutex
+	model string // 顶层执行者的模型名，作为 chunk.model 的默认值；受 mu 保护（SetModel 可覆盖）
 }
 
 // NewSSEWriter creates a new SSE writer.
@@ -44,13 +43,11 @@ func NewSSEWriter(w flushWriter, sessionID, chatID string, round int, model stri
 		model:        model,
 		created:      created,
 		includeUsage: includeUsage,
-		agentModels:  make(map[string]string),
 	}
 }
 
-// SetModel 覆盖主模型名（chunk.model 的默认值）。用于 Solo 模式：agent.md 钉死的模型
-// 在 Executor 中覆盖 task.ModelName 后，须同步到 SSEWriter 以保证 chunk.model 反映实际模型。
-// model 为空时不做任何修改。
+// SetModel 覆盖顶层执行者的模型名（chunk.model 的默认值）。执行器在装配出执行者后调用，
+// 使 chunk.model 反映实际使用的模型。model 为空时不做任何修改。
 func (s *SSEWriter) SetModel(model string) {
 	if model == "" {
 		return
@@ -58,27 +55,6 @@ func (s *SSEWriter) SetModel(model string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.model = model
-}
-
-// SetAgentModel 登记 agentName 对应的模型名；model 为空时等价于 ClearAgentModel。
-func (s *SSEWriter) SetAgentModel(agentName, model string) {
-	if model == "" {
-		s.ClearAgentModel(agentName)
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.agentModels == nil {
-		s.agentModels = make(map[string]string)
-	}
-	s.agentModels[agentName] = model
-}
-
-// ClearAgentModel 移除 agentName 的模型登记，后续事件回退到主模型名。
-func (s *SSEWriter) ClearAgentModel(agentName string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.agentModels, agentName)
 }
 
 // chatChunk 是 OpenAI chat.completion.chunk 的外层结构。
@@ -108,33 +84,34 @@ type chunkChoice struct {
 	FinishReason *string        `json:"finish_reason"`
 }
 
-// modelFor 返回 agentName 对应的模型名；agentName 为空、未登记或登记值为空时回退主模型名。
-func (s *SSEWriter) modelFor(agentName string) string {
+// topLevelModel 返回顶层执行者的模型名。
+func (s *SSEWriter) topLevelModel() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if agentName == "" {
-		return s.model
-	}
-	if m := s.agentModels[agentName]; m != "" {
-		return m
-	}
 	return s.model
 }
 
-// writeChunk 以 chat.completion.chunk 结构写出一条事件。
-// agentName 非空时写入 delta["agent_name"]；delta 为 nil 时写入空对象 {}。
-func (s *SSEWriter) writeChunk(agentName string, delta map[string]any, finishReason *string) error {
+// writeChunk 以 chat.completion.chunk 结构写出一条事件；delta 为 nil 时写入空对象 {}。
+// 被委派执行的事件（src.ChatID 非空）在 delta 中带上 agent_name、chat_id、parent_chat_id，
+// chunk.model 取该次执行的模型；顶层执行者的事件不带这些字段，chunk.model 取顶层模型。
+func (s *SSEWriter) writeChunk(src EventSource, delta map[string]any, finishReason *string) error {
 	if delta == nil {
 		delta = map[string]any{}
 	}
-	if agentName != "" {
-		delta["agent_name"] = agentName
+	model := s.topLevelModel()
+	if src.ChatID != "" {
+		delta["agent_name"] = src.AgentName
+		delta["chat_id"] = src.ChatID
+		delta["parent_chat_id"] = src.ParentChatID
+		if src.Model != "" {
+			model = src.Model
+		}
 	}
 	return s.WriteData(chatChunk{
 		ID:        s.chatID,
 		Object:    "chat.completion.chunk",
 		Created:   s.created,
-		Model:     s.modelFor(agentName),
+		Model:     model,
 		SessionID: s.sessionID,
 		Choices: []chunkChoice{{
 			Index:        0,
@@ -157,41 +134,40 @@ func (s *SSEWriter) WriteData(data interface{}) error {
 	return s.w.Flush()
 }
 
-// WriteThinking writes thinking chunk (delta.reasoning_content); agentName 非空时注入 delta.agent_name。
-func (s *SSEWriter) WriteThinking(agentName, content string) error {
-	return s.writeChunk(agentName, map[string]any{
+// WriteThinking writes thinking chunk (delta.reasoning_content).
+func (s *SSEWriter) WriteThinking(src EventSource, content string) error {
+	return s.writeChunk(src, map[string]any{
 		"role":              "assistant",
 		"reasoning_content": content,
 	}, nil)
 }
 
-// WriteMessage writes message chunk (delta.content); agentName 非空时注入 delta.agent_name。
-func (s *SSEWriter) WriteMessage(agentName, content string) error {
-	return s.writeChunk(agentName, map[string]any{
+// WriteMessage writes message chunk (delta.content).
+func (s *SSEWriter) WriteMessage(src EventSource, content string) error {
+	return s.writeChunk(src, map[string]any{
 		"role":    "assistant",
 		"content": content,
 	}, nil)
 }
 
-// WriteToolCalls writes tool_calls chunk (delta.tool_calls); agentName 非空时注入 delta.agent_name。
-func (s *SSEWriter) WriteToolCalls(agentName string, toolCalls []ToolCall) error {
-	return s.writeChunk(agentName, map[string]any{
+// WriteToolCalls writes tool_calls chunk (delta.tool_calls).
+func (s *SSEWriter) WriteToolCalls(src EventSource, toolCalls []ToolCall) error {
+	return s.writeChunk(src, map[string]any{
 		"role":       "assistant",
 		"tool_calls": toolCalls,
 	}, nil)
 }
 
-// WriteFinish writes finish chunk：finish_reason 位于 choices[0]，delta 为空对象；
-// agentName 非空时注入 delta.agent_name。
-func (s *SSEWriter) WriteFinish(agentName, reason string) error {
-	return s.writeChunk(agentName, nil, &reason)
+// WriteFinish writes finish chunk：finish_reason 位于 choices[0]，delta 只带事件来源。
+func (s *SSEWriter) WriteFinish(src EventSource, reason string) error {
+	return s.writeChunk(src, nil, &reason)
 }
 
 // WriteToolResult writes tool result chunk (delta.role == "tool"). Set isError to true
 // for MCP tool errors so the TUI can render them with error styling instead of silently
-// dropping them. agentName 非空时注入 delta.agent_name。
-func (s *SSEWriter) WriteToolResult(agentName, toolCallID, toolName, content string, isError bool) error {
-	return s.writeChunk(agentName, map[string]any{
+// dropping them.
+func (s *SSEWriter) WriteToolResult(src EventSource, toolCallID, toolName, content string, isError bool) error {
+	return s.writeChunk(src, map[string]any{
 		"role":         "tool",
 		"tool_call_id": toolCallID,
 		"tool_name":    toolName,
@@ -201,7 +177,7 @@ func (s *SSEWriter) WriteToolResult(agentName, toolCallID, toolName, content str
 }
 
 // WriteUsage writes OpenAI 风格的最终 usage chunk：choices 为空数组 []，顶层 usage 为
-// 本次请求的 token 用量汇总；model 取主模型名（受 SetModel 覆盖，与主 Agent 事件一致）。
+// 本次请求的 token 用量汇总；model 取顶层执行者的模型名。
 // 仅在请求带 stream_options.include_usage=true 时下发；否则不写任何 chunk。
 func (s *SSEWriter) WriteUsage(u TokenUsage) error {
 	if !s.includeUsage {
@@ -211,7 +187,7 @@ func (s *SSEWriter) WriteUsage(u TokenUsage) error {
 		ID:        s.chatID,
 		Object:    "chat.completion.chunk",
 		Created:   s.created,
-		Model:     s.modelFor(""),
+		Model:     s.topLevelModel(),
 		SessionID: s.sessionID,
 		Choices:   []chunkChoice{},
 		Usage: &chunkUsage{
@@ -224,9 +200,8 @@ func (s *SSEWriter) WriteUsage(u TokenUsage) error {
 
 // WriteError writes an OpenAI 风格的 error 事件（无 choices），data 负载为
 // errbody 错误信封 {"error":{"message":...,"type":"api_error","param":null,"code":null}}。
-// agentName 保留参数形状，信封内不再携带（调用点不变）。
-func (s *SSEWriter) WriteError(agentName, message string) error {
-	_ = agentName
+// 信封内不携带事件来源。
+func (s *SSEWriter) WriteError(_ EventSource, message string) error {
 	// Bytes() 已是完整信封 JSON，作为 data 负载原样写出，不再二次编码
 	return s.WriteData(json.RawMessage(errbody.New(message, errbody.TypeAPI, "", "").Bytes()))
 }

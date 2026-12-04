@@ -255,7 +255,8 @@ func (r *RuntimeState) AddSubAgent(sessionID, name string) {
 	chat.Progress.SubAgents = next
 }
 
-// RemoveSubAgent 把对应条目从 list 中删除（按 name 全部匹配）。
+// RemoveSubAgent 从 list 中删除一个名为 name 的条目（最早加入的那个）。
+// 同名 Agent 并行运行时每次结束只移除一条，其余仍显示为运行中。
 // 不存在 active chat 或 Progress 为 nil 时是 no-op。
 //
 // 实现：分配新 slice，不复用底层数组——并发场景下其它 goroutine 可能正在通过
@@ -273,10 +274,13 @@ func (r *RuntimeState) RemoveSubAgent(sessionID, name string) {
 	}
 	old := chat.Progress.SubAgents
 	filtered := make([]SubAgentProgress, 0, len(old))
+	removed := false
 	for _, sp := range old {
-		if sp.Name != name {
-			filtered = append(filtered, sp)
+		if !removed && sp.Name == name {
+			removed = true
+			continue
 		}
+		filtered = append(filtered, sp)
 	}
 	chat.Progress.SubAgents = filtered
 }

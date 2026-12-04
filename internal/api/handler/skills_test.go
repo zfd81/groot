@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,8 +24,8 @@ import (
 
 // TestSkillsHandler_UnknownAgent 验证 X-Agent-Name 指向未注册子 Agent 时返 400。
 func TestSkillsHandler_UnknownAgent(t *testing.T) {
-	reg := agent.NewRegistryForTest(1)
-	h := NewSkillsHandler(nil, reg, logger.NewNop())
+	reg := newTestRegistry(t, 1, nil)
+	h := NewSkillsHandler(reg, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	rc.Request.Header.Set("X-Agent-Name", "nope")
@@ -37,7 +39,7 @@ func TestSkillsHandler_UnknownAgent(t *testing.T) {
 // TestSkillsHandler_NilRegistryReturns400 验证 registry 为 nil 时同样返 400。
 // 这是配置异常，但用户视角仍为 unknown_agent；运维通过日志区分。
 func TestSkillsHandler_NilRegistryReturns400(t *testing.T) {
-	h := NewSkillsHandler(nil, nil, logger.NewNop())
+	h := NewSkillsHandler(nil, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	rc.Request.Header.Set("X-Agent-Name", "any")
@@ -51,8 +53,9 @@ func TestSkillsHandler_MainAgentDelegatesToBackend(t *testing.T) {
 	matters := []skill.FrontMatter{
 		{Name: "echo", Description: "回显"},
 	}
-	backend := &fakeSkillBackend{matters: matters}
-	h := NewSkillsHandler(backend, agent.NewRegistryForTest(1), logger.NewNop())
+	reg := newTestRegistry(t, 1, nil)
+	setSkillBackend(t, reg, agent.MainAgentName, &fakeSkillBackend{matters: matters})
+	h := NewSkillsHandler(reg, logger.NewNop())
 
 	cases := []struct{ name, header string }{
 		{"omit", ""},
@@ -83,13 +86,12 @@ func TestSkillsHandler_MainAgentDelegatesToBackend(t *testing.T) {
 // TestSkillsHandler_SubAgentBackend 验证子 Agent 路径正确从 entry.SkillBK 取数据，
 // 且不污染到主 Agent backend。
 func TestSkillsHandler_SubAgentBackend(t *testing.T) {
-	reg := agent.NewRegistryForTest(1)
-	sub := &fakeSkillBackend{matters: []skill.FrontMatter{{Name: "sub-skill", Description: "子"}}}
-	reg.SetEntryForTest("db-agent", &agent.SubAgentEntry{Name: "db-agent", SkillBK: sub})
+	reg := newTestRegistry(t, 1, map[string]string{"db-agent": "数据库专家"})
+	setSkillBackend(t, reg, "db-agent", &fakeSkillBackend{matters: []skill.FrontMatter{{Name: "sub-skill", Description: "子"}}})
 
-	// 主 backend 给一个不同的值，确认不会被错误返回
-	mainBackend := &fakeSkillBackend{matters: []skill.FrontMatter{{Name: "main-skill", Description: "主"}}}
-	h := NewSkillsHandler(mainBackend, reg, logger.NewNop())
+	// groot 的 backend 给一个不同的值，确认不会被错误返回
+	setSkillBackend(t, reg, agent.MainAgentName, &fakeSkillBackend{matters: []skill.FrontMatter{{Name: "main-skill", Description: "主"}}})
+	h := NewSkillsHandler(reg, logger.NewNop())
 
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
@@ -110,8 +112,9 @@ func TestSkillsHandler_SubAgentBackend(t *testing.T) {
 // TestSkillsHandler_BackendListErrorDegrades 验证 backend.List 失败时降级为 200 + 空数组。
 // 与 SkillsResponse 的 200 + 空数组形态保持一致；故障细节通过日志暴露。
 func TestSkillsHandler_BackendListErrorDegrades(t *testing.T) {
-	backend := &fakeSkillBackend{err: errors.New("boom")}
-	h := NewSkillsHandler(backend, nil, logger.NewNop())
+	reg := newTestRegistry(t, 1, nil)
+	setSkillBackend(t, reg, agent.MainAgentName, &fakeSkillBackend{err: errors.New("boom")})
+	h := NewSkillsHandler(reg, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	h.Serve(context.Background(), rc)
@@ -124,5 +127,68 @@ func TestSkillsHandler_BackendListErrorDegrades(t *testing.T) {
 	}
 	if len(resp.Skills) != 0 {
 		t.Fatalf("expected empty skills, got %+v", resp.Skills)
+	}
+}
+
+// TestSkills_DefaultsToGroot 验证 X-Agent-Name 省略时取 groot：数据来自注册表中
+// groot 条目的 skill 后端，与显式传 groot 的结果相同。
+func TestSkills_DefaultsToGroot(t *testing.T) {
+	reg := newTestRegistry(t, 1, map[string]string{"db-agent": "数据库专家"})
+	setSkillBackend(t, reg, agent.MainAgentName, &fakeSkillBackend{matters: []skill.FrontMatter{{Name: "groot-skill", Description: "默认"}}})
+	setSkillBackend(t, reg, "db-agent", &fakeSkillBackend{matters: []skill.FrontMatter{{Name: "sub-skill", Description: "子"}}})
+	h := NewSkillsHandler(reg, logger.NewNop())
+
+	for _, header := range []string{"", agent.MainAgentName} {
+		rc := app.NewContext(0)
+		rc.Request.Header.SetMethod(consts.MethodGet)
+		if header != "" {
+			rc.Request.Header.Set("X-Agent-Name", header)
+		}
+		h.Serve(context.Background(), rc)
+		if got := rc.Response.StatusCode(); got != 200 {
+			t.Fatalf("header=%q: expected 200, got %d body=%s", header, got, rc.Response.Body())
+		}
+		var resp types.SkillsResponse
+		if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Total != 1 || len(resp.Skills) != 1 || resp.Skills[0].Name != "groot-skill" {
+			t.Errorf("header=%q: 期望 groot 的 skill，实际 %+v", header, resp)
+		}
+	}
+}
+
+// TestSkillsHandler_MissingSkillsDirReturnsEmptyList 验证 Agent 的 skills/ 目录不存在时
+// skills 列表接口返回 200 与空数组，走的是注册表构建出的真实 skill 后端。
+func TestSkillsHandler_MissingSkillsDirReturnsEmptyList(t *testing.T) {
+	reg := newTestRegistry(t, 1, map[string]string{"db-agent": "数据库专家"})
+	h := NewSkillsHandler(reg, logger.NewNop())
+
+	for _, name := range []string{agent.MainAgentName, "db-agent"} {
+		entry, _, ok := reg.Get(name)
+		if !ok {
+			t.Fatalf("agent %q is not registered", name)
+		}
+		if err := os.Remove(filepath.Join(entry.Dir, "skills")); err != nil {
+			t.Fatalf("remove %s/skills: %v", name, err)
+		}
+		if _, err := entry.SkillBK.List(context.Background()); err != nil {
+			t.Errorf("%s: SkillBK.List with skills/ absent: error = %v, want nil", name, err)
+		}
+
+		rc := app.NewContext(0)
+		rc.Request.Header.SetMethod(consts.MethodGet)
+		rc.Request.Header.Set("X-Agent-Name", name)
+		h.Serve(context.Background(), rc)
+		if got := rc.Response.StatusCode(); got != 200 {
+			t.Fatalf("%s: status = %d, want 200, body=%s", name, got, rc.Response.Body())
+		}
+		var resp types.SkillsResponse
+		if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Total != 0 || resp.Skills == nil || len(resp.Skills) != 0 {
+			t.Errorf("%s: response = %+v, want an empty list", name, resp)
+		}
 	}
 }

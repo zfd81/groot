@@ -97,7 +97,7 @@ func TestResolver_ReadOnly(t *testing.T) {
 			t.Errorf("ReadOnly(%q) = false, want true", n)
 		}
 	}
-	for _, n := range []string{"skills/bootstrap.yaml", "GROOT.md"} {
+	for _, n := range []string{"agents/groot/bootstrap.yaml", "agents/groot/agent.md"} {
 		if r.ReadOnly(n) {
 			t.Errorf("ReadOnly(%q) = true, want false", n)
 		}
@@ -108,9 +108,9 @@ func TestResolver_ReadOnly(t *testing.T) {
 func TestResolver_CanUpload(t *testing.T) {
 	r, _ := newResolverForTest(t)
 	for _, dir := range []string{
-		"skills", "mcp", "subagents", "logs", "api", "exports",
-		"skills/my-skill", "skills/my-skill/scripts",
-		"subagents/weather", "subagents/weather/skills/get-weather",
+		"agents", "logs", "api", "exports",
+		"agents/groot", "agents/groot/mcp", "agents/groot/skills/my-skill/scripts",
+		"agents/weather", "agents/weather/skills/get-weather",
 	} {
 		if !r.CanUpload(dir) {
 			t.Errorf("CanUpload(%q) = false, want true", dir)

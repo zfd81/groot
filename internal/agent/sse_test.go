@@ -3,7 +3,6 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -15,10 +14,13 @@ type bufFlusher struct{ bytes.Buffer }
 
 func (b *bufFlusher) Flush() error { return nil }
 
+// delegatedSrc 是一次被委派执行的事件来源（Model 留空，沿用顶层模型）。
+var delegatedSrc = EventSource{AgentName: "db-agent", ChatID: "chat_154701123_abcd_db-agent", ParentChatID: "chat"}
+
 func TestSSEWriter_WriteThinkingWithAgentName(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteThinking("db-agent", "thinking..."); err != nil {
+	if err := w.WriteThinking(delegatedSrc, "thinking..."); err != nil {
 		t.Fatal(err)
 	}
 	s := buf.String()
@@ -33,7 +35,7 @@ func TestSSEWriter_WriteThinkingWithAgentName(t *testing.T) {
 func TestSSEWriter_WriteThinkingWithoutAgentName(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteThinking("", "x"); err != nil {
+	if err := w.WriteThinking(EventSource{}, "x"); err != nil {
 		t.Fatal(err)
 	}
 	s := buf.String()
@@ -80,7 +82,7 @@ func chunkDelta(t *testing.T, chunk map[string]any) map[string]any {
 func TestSSEWriter_ChunkEnvelope(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteMessage("", "hi"); err != nil {
+	if err := w.WriteMessage(EventSource{}, "hi"); err != nil {
 		t.Fatal(err)
 	}
 	chunk := decodeChunk(t, buf.String())
@@ -115,7 +117,7 @@ func TestSSEWriter_ChunkEnvelope(t *testing.T) {
 func TestSSEWriter_FinishMovesToChoice(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteFinish("", "stop"); err != nil {
+	if err := w.WriteFinish(EventSource{}, "stop"); err != nil {
 		t.Fatal(err)
 	}
 	s := buf.String()
@@ -138,7 +140,7 @@ func TestSSEWriter_FinishMovesToChoice(t *testing.T) {
 func TestSSEWriter_FinishWithAgentName(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteFinish("coder", "tool_calls"); err != nil {
+	if err := w.WriteFinish(delegatedSrc, "tool_calls"); err != nil {
 		t.Fatal(err)
 	}
 	chunk := decodeChunk(t, buf.String())
@@ -146,15 +148,15 @@ func TestSSEWriter_FinishWithAgentName(t *testing.T) {
 		t.Errorf("finish_reason = %v", firstChoice(t, chunk)["finish_reason"])
 	}
 	delta := chunkDelta(t, chunk)
-	if len(delta) != 1 || delta["agent_name"] != "coder" {
-		t.Errorf("delta = %v, want {agent_name: coder}", delta)
+	if len(delta) != 3 || delta["agent_name"] != "db-agent" || delta["chat_id"] != delegatedSrc.ChatID || delta["parent_chat_id"] != "chat" {
+		t.Errorf("delta = %v, want only agent_name, chat_id and parent_chat_id", delta)
 	}
 }
 
 func TestSSEWriter_ToolResultInDelta(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteToolResult("", "tc_1", "fs.read", "ok", true); err != nil {
+	if err := w.WriteToolResult(EventSource{}, "tc_1", "fs.read", "ok", true); err != nil {
 		t.Fatal(err)
 	}
 	delta := chunkDelta(t, decodeChunk(t, buf.String()))
@@ -171,7 +173,7 @@ func TestSSEWriter_ToolResultInDelta(t *testing.T) {
 func TestSSEWriter_ErrorEnvelope(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteError("", "boom"); err != nil {
+	if err := w.WriteError(EventSource{}, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	chunk := decodeChunk(t, buf.String())
@@ -192,9 +194,9 @@ func TestSSEWriter_ErrorEnvelope(t *testing.T) {
 		t.Errorf("param should be null: %v", e)
 	}
 
-	// agentName 参数保留形状，但信封内不再携带 agent_name
+	// 来源参数保留形状，但信封内不携带 agent_name
 	buf.Reset()
-	if err := w.WriteError("coder", "boom"); err != nil {
+	if err := w.WriteError(delegatedSrc, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	raw := buf.String()
@@ -218,42 +220,42 @@ func TestSSEWriter_DoneUnchanged(t *testing.T) {
 }
 
 // TestSSEWriter_AgentNameInjection 表驱动覆盖各 Write* 方法的 agent_name 注入逻辑：
-//   - agentName 非空时 JSON 必含 "agent_name":"..."
-//   - agentName 为空时 JSON 必无 agent_name 键（向后兼容主 Agent 事件）
+//   - 来源带 ChatID（被委派执行）时 JSON 必含 "agent_name":"..."
+//   - 来源为零值（顶层执行者）时 JSON 必无 agent_name 键
 //   - 同时验证各方法特有的 payload 关键字段（避免笔误漏测）
 //
 // WriteError 不在表内：其 data 负载是 errbody 错误信封，不再携带 agent_name。
 func TestSSEWriter_AgentNameInjection(t *testing.T) {
 	cases := []struct {
 		name     string
-		write    func(w *SSEWriter, agent string) error
+		write    func(w *SSEWriter, src EventSource) error
 		mustHave string // 该方法 payload 必含的关键字段（非 agent_name）
 	}{
 		{
 			name:     "thinking",
-			write:    func(w *SSEWriter, a string) error { return w.WriteThinking(a, "x") },
+			write:    func(w *SSEWriter, a EventSource) error { return w.WriteThinking(a, "x") },
 			mustHave: `"reasoning_content":"x"`,
 		},
 		{
 			name:     "message",
-			write:    func(w *SSEWriter, a string) error { return w.WriteMessage(a, "hi") },
+			write:    func(w *SSEWriter, a EventSource) error { return w.WriteMessage(a, "hi") },
 			mustHave: `"content":"hi"`,
 		},
 		{
 			name: "tool_calls",
-			write: func(w *SSEWriter, a string) error {
+			write: func(w *SSEWriter, a EventSource) error {
 				return w.WriteToolCalls(a, []ToolCall{{ID: "tc_1", Type: "function"}})
 			},
 			mustHave: `"tool_calls"`,
 		},
 		{
 			name:     "finish",
-			write:    func(w *SSEWriter, a string) error { return w.WriteFinish(a, "stop") },
+			write:    func(w *SSEWriter, a EventSource) error { return w.WriteFinish(a, "stop") },
 			mustHave: `"finish_reason":"stop"`,
 		},
 		{
 			name: "tool_result",
-			write: func(w *SSEWriter, a string) error {
+			write: func(w *SSEWriter, a EventSource) error {
 				return w.WriteToolResult(a, "tc_1", "fs.read", "ok", false)
 			},
 			mustHave: `"tool_call_id":"tc_1"`,
@@ -264,7 +266,7 @@ func TestSSEWriter_AgentNameInjection(t *testing.T) {
 		t.Run(c.name+"/with_agent", func(t *testing.T) {
 			buf := &bufFlusher{}
 			w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-			if err := c.write(w, "db-agent"); err != nil {
+			if err := c.write(w, delegatedSrc); err != nil {
 				t.Fatal(err)
 			}
 			s := buf.String()
@@ -283,7 +285,7 @@ func TestSSEWriter_AgentNameInjection(t *testing.T) {
 		t.Run(c.name+"/without_agent", func(t *testing.T) {
 			buf := &bufFlusher{}
 			w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-			if err := c.write(w, ""); err != nil {
+			if err := c.write(w, EventSource{}); err != nil {
 				t.Fatal(err)
 			}
 			s := buf.String()
@@ -297,95 +299,14 @@ func TestSSEWriter_AgentNameInjection(t *testing.T) {
 	}
 }
 
-// TestSSEWriter_ModelForSubAgent 登记子 Agent 模型后，其事件的 model 反映子模型，
-// 主 Agent（agentName 为空）事件仍为主模型。
-func TestSSEWriter_ModelForSubAgent(t *testing.T) {
-	buf := &bufFlusher{}
-	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	w.SetAgentModel("coder", "deepseek-r1")
-
-	if err := w.WriteMessage("coder", "x"); err != nil {
-		t.Fatal(err)
-	}
-	if got := decodeChunk(t, buf.String())["model"]; got != "deepseek-r1" {
-		t.Errorf("sub-agent chunk model = %v, want deepseek-r1", got)
-	}
-
-	buf.Reset()
-	if err := w.WriteMessage("", "x"); err != nil {
-		t.Fatal(err)
-	}
-	if got := decodeChunk(t, buf.String())["model"]; got != "qwen-max" {
-		t.Errorf("main chunk model = %v, want qwen-max", got)
-	}
-}
-
-// TestSSEWriter_ModelFallbackWhenUnregistered 未登记、已清除、登记为空串三种情况均回退主模型。
-func TestSSEWriter_ModelFallbackWhenUnregistered(t *testing.T) {
-	buf := &bufFlusher{}
-	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-
-	// 未登记
-	if err := w.WriteMessage("other", "x"); err != nil {
-		t.Fatal(err)
-	}
-	if got := decodeChunk(t, buf.String())["model"]; got != "qwen-max" {
-		t.Errorf("unregistered model = %v, want qwen-max", got)
-	}
-
-	// 登记后清除
-	w.SetAgentModel("coder", "deepseek-r1")
-	w.ClearAgentModel("coder")
-	buf.Reset()
-	if err := w.WriteMessage("coder", "x"); err != nil {
-		t.Fatal(err)
-	}
-	if got := decodeChunk(t, buf.String())["model"]; got != "qwen-max" {
-		t.Errorf("cleared model = %v, want qwen-max", got)
-	}
-
-	// 登记为空串视为未登记
-	w.SetAgentModel("coder", "deepseek-r1")
-	w.SetAgentModel("coder", "")
-	buf.Reset()
-	if err := w.WriteMessage("coder", "x"); err != nil {
-		t.Fatal(err)
-	}
-	if got := decodeChunk(t, buf.String())["model"]; got != "qwen-max" {
-		t.Errorf("empty-registered model = %v, want qwen-max", got)
-	}
-}
-
-// TestSSEWriter_ModelMapConcurrent 并发 Set/Write/Clear 不 panic、无数据竞争（需 -race）。
-func TestSSEWriter_ModelMapConcurrent(t *testing.T) {
-	w := NewSSEWriter(&bufFlusher{}, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	var wg sync.WaitGroup
-	for i := 0; i < 10; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			name := fmt.Sprintf("agent-%d", i)
-			for j := 0; j < 50; j++ {
-				w.SetAgentModel(name, "m")
-				_ = w.modelFor(name)
-				w.ClearAgentModel(name)
-			}
-		}(i)
-	}
-	wg.Wait()
-	if got := w.modelFor("agent-0"); got != "qwen-max" {
-		t.Errorf("after clear model = %q, want qwen-max", got)
-	}
-}
-
-// TestSSEWriter_SetModel SetModel 覆盖主模型名（Solo 模式下由 agent.md 钉死的模型），
-// 之后主 Agent（agentName 为空）事件的 model 反映新值；空串为 no-op。
+// TestSSEWriter_SetModel SetModel 设定顶层执行实际使用的模型，
+// 之后顶层事件的 model 反映新值；空串为 no-op。
 func TestSSEWriter_SetModel(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
 
 	w.SetModel("deepseek-r1")
-	if err := w.WriteMessage("", "x"); err != nil {
+	if err := w.WriteMessage(EventSource{}, "x"); err != nil {
 		t.Fatal(err)
 	}
 	if got := decodeChunk(t, buf.String())["model"]; got != "deepseek-r1" {
@@ -395,7 +316,7 @@ func TestSSEWriter_SetModel(t *testing.T) {
 	// 空串为 no-op，保持上一次设置
 	buf.Reset()
 	w.SetModel("")
-	if err := w.WriteMessage("", "x"); err != nil {
+	if err := w.WriteMessage(EventSource{}, "x"); err != nil {
 		t.Fatal(err)
 	}
 	if got := decodeChunk(t, buf.String())["model"]; got != "deepseek-r1" {
@@ -406,7 +327,7 @@ func TestSSEWriter_SetModel(t *testing.T) {
 func TestSSEWriter_OrdinaryChunkHasNullUsage(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteMessage("", "hi"); err != nil {
+	if err := w.WriteMessage(EventSource{}, "hi"); err != nil {
 		t.Fatal(err)
 	}
 	chunk := decodeChunk(t, buf.String())
@@ -442,7 +363,6 @@ func TestSSEWriter_WriteUsage(t *testing.T) {
 func TestSSEWriter_WriteUsageModelFollowsSetModel(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 0, true)
-	w.SetAgentModel("coder", "deepseek-r1")
 	w.SetModel("solo-model")
 	if err := w.WriteUsage(TokenUsage{1, 1, 2}); err != nil {
 		t.Fatal(err)
@@ -455,7 +375,7 @@ func TestSSEWriter_WriteUsageModelFollowsSetModel(t *testing.T) {
 func TestSSEWriter_ErrorHasNoUsage(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "m", 0, false)
-	if err := w.WriteError("", "boom"); err != nil {
+	if err := w.WriteError(EventSource{}, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	chunk := decodeChunk(t, buf.String())
@@ -468,7 +388,7 @@ func TestSSEWriter_ErrorHasNoUsage(t *testing.T) {
 func TestSSEWriter_ChunkHasTopLevelSessionID(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "s1", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteMessage("", "hi"); err != nil {
+	if err := w.WriteMessage(EventSource{}, "hi"); err != nil {
 		t.Fatal(err)
 	}
 	chunk := decodeChunk(t, buf.String())
@@ -514,12 +434,85 @@ func TestSSEWriter_UsageOnlyWhenIncludeUsage(t *testing.T) {
 func TestSSEWriter_ErrorUsesAPIErrorAndEnvelope(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteError("", "boom"); err != nil {
+	if err := w.WriteError(EventSource{}, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	raw := buf.String()
 	want := `data: {"error":{"message":"boom","type":"api_error","param":null,"code":null}}` + "\n\n"
 	if raw != want {
 		t.Errorf("WriteError output = %q, want %q", raw, want)
+	}
+}
+
+// 来源带 ChatID 时 delta 携带执行者与两级执行 ID，chunk.model 取来源的模型。
+func TestSSEWriter_DelegatedChunkCarriesIDs(t *testing.T) {
+	buf := &bufFlusher{}
+	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
+	src := EventSource{AgentName: "coder", ChatID: "chat_1_aaaa_coder", ParentChatID: "chat", Model: "deepseek-r1"}
+	if err := w.WriteMessage(src, "x"); err != nil {
+		t.Fatal(err)
+	}
+	chunk := decodeChunk(t, buf.String())
+	if chunk["model"] != "deepseek-r1" {
+		t.Errorf("chunk.model = %v, want deepseek-r1", chunk["model"])
+	}
+	if chunk["id"] != "chat" {
+		t.Errorf("chunk.id = %v, want the top-level chat", chunk["id"])
+	}
+	delta := chunkDelta(t, chunk)
+	for k, want := range map[string]any{"agent_name": "coder", "chat_id": "chat_1_aaaa_coder", "parent_chat_id": "chat", "content": "x"} {
+		if delta[k] != want {
+			t.Errorf("delta[%s] = %v, want %v", k, delta[k], want)
+		}
+	}
+}
+
+// 顶层执行者的事件不带 agent_name、chat_id、parent_chat_id，即使来源写了 AgentName。
+func TestSSEWriter_TopLevelChunkHasNoIDs(t *testing.T) {
+	for _, src := range []EventSource{{}, {AgentName: "coder", Model: "other"}} {
+		buf := &bufFlusher{}
+		w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
+		if err := w.WriteMessage(src, "x"); err != nil {
+			t.Fatal(err)
+		}
+		delta := chunkDelta(t, decodeChunk(t, buf.String()))
+		for _, k := range []string{"agent_name", "chat_id", "parent_chat_id"} {
+			if _, ok := delta[k]; ok {
+				t.Errorf("src %+v: delta carries %s: %v", src, k, delta)
+			}
+		}
+	}
+}
+
+// 被委派来源未带模型时回落到 SetModel 设定的顶层模型。
+func TestSSEWriter_DelegatedChunkModelFallsBackToTopLevel(t *testing.T) {
+	buf := &bufFlusher{}
+	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
+	w.SetModel("top-model")
+	if err := w.WriteMessage(delegatedSrc, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeChunk(t, buf.String())["model"]; got != "top-model" {
+		t.Errorf("chunk.model = %v, want top-model", got)
+	}
+}
+
+// SetModel 与写出并发进行时无数据竞争（需 -race）。
+func TestSSEWriter_SetModelConcurrent(t *testing.T) {
+	w := NewSSEWriter(&bufFlusher{}, "sess", "chat", 1, "qwen-max", 1760947200, true)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				w.SetModel("m")
+				_ = w.topLevelModel()
+			}
+		}()
+	}
+	wg.Wait()
+	if got := w.topLevelModel(); got != "m" {
+		t.Errorf("top-level model = %q, want m", got)
 	}
 }

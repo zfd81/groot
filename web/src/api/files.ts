@@ -15,7 +15,8 @@ export const filesApi = {
   rename: (from: string, to: string) =>
     api.post<{ status: string }>('/web/files/rename', { from, to }),
   remove: (path: string) => api.delete<{ status: string }>(`/web/files?path=${enc(path)}`),
-  // agent 非空时 skill/mcp 创建到 subagents/<agent>/ 下；缺省或为空创建到主 Agent 目录。
+  // skill / mcp 创建到 agents/<agent>/ 下，调用方始终传 agent；
+  // kind=agent 创建 agents/<name>/，不接受 agent（后端对此返回 400），故不传。
   scaffold: (kind: 'skill' | 'mcp' | 'agent', name: string, agent?: string) =>
     api.post<FileScaffoldResp>('/web/files/scaffold', agent ? { kind, name, agent } : { kind, name }),
   downloadUrl: (path: string) => `/web/files/download?path=${enc(path)}`,

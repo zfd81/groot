@@ -217,8 +217,8 @@ func TestListWithDeleted_EmptyPrefixReturnsAll(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
 	put(t, r, "config.yaml", "a")
-	put(t, r, "GROOT.md", "b")
-	if err := r.Delete(ctx, "GROOT.md"); err != nil {
+	put(t, r, "agents/groot/agent.md", "b")
+	if err := r.Delete(ctx, "agents/groot/agent.md"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 

@@ -16,17 +16,13 @@ import (
 
 	"github.com/go-co-op/gocron/v2"
 
-	"github.com/cloudwego/eino-ext/adk/backend/local"
-	"github.com/cloudwego/eino/adk"
-	einoskill "github.com/cloudwego/eino/adk/middlewares/skill"
-
 	"github.com/zfd81/groot/internal/agent"
+	"github.com/zfd81/groot/internal/agentdir"
 	"github.com/zfd81/groot/internal/api"
 	"github.com/zfd81/groot/internal/cluster"
 	"github.com/zfd81/groot/internal/cmd"
 	"github.com/zfd81/groot/internal/config"
 	"github.com/zfd81/groot/internal/db"
-	"github.com/zfd81/groot/internal/filesystem"
 	"github.com/zfd81/groot/internal/lifecycle"
 	"github.com/zfd81/groot/internal/llm"
 	"github.com/zfd81/groot/internal/logger"
@@ -266,55 +262,6 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 	startedAt := time.Now()
 	ctrl := lifecycle.NewController()
 
-	// Initialize skills via eino skill middleware
-	skillsDir := filepath.Join(homeDir, "skills")
-	if err := os.MkdirAll(skillsDir, 0755); err != nil {
-		log.Error("无法创建 Skills 目录", zap.Error(err))
-	}
-
-	// Create local filesystem backend
-	localBackend, err := local.NewBackend(context.Background(), &local.Config{})
-	if err != nil {
-		log.Error("无法创建文件系统后端", zap.Error(err))
-	}
-
-	// Create skill backend (scans {skillsDir}/*/SKILL.md)
-	// Wrap local backend with symlink support for skill directories
-	symlinkBackend := filesystem.NewSymlinkBackend(localBackend)
-	skillBackend, err := einoskill.NewBackendFromFilesystem(context.Background(), &einoskill.BackendFromFilesystemConfig{
-		Backend: symlinkBackend,
-		BaseDir: skillsDir,
-	})
-	if err != nil {
-		log.Error("无法创建Skill后端", zap.Error(err))
-	}
-
-	// Create skill middleware. Skill metadata (name + description) is injected into the
-	// system prompt so the LLM always sees available skills. Full skill content is still
-	// loaded on demand via the skill tool, preserving progressive disclosure.
-	skillMiddleware, err := agent.BuildSkillMiddleware(context.Background(), skillBackend)
-	if err != nil {
-		log.Error("无法创建Skill中间件", zap.Error(err))
-	}
-
-	// Log skill count
-	if skillBackend != nil {
-		matters, listErr := skillBackend.List(context.Background())
-		if listErr == nil {
-			log.Info("Skills 加载完成", zap.Int("count", len(matters)), zap.String("dir", skillsDir))
-		}
-	}
-
-	// Initialize MCP manager
-	mcpMgr := mcp.NewManager(log)
-
-	// Load MCP configs (fixed directory: {GROOT_HOME}/mcp)
-	mcpDir := filepath.Join(homeDir, "mcp")
-	if err := mcpMgr.LoadAll(mcpDir); err != nil {
-		log.Error("无法加载MCP配置", zap.Error(err))
-	}
-	log.Info("MCP 加载完成", zap.Int("count", mcpMgr.Count()), zap.String("dir", mcpDir))
-
 	// Initialize database and repositories
 	sqlxDB, dbDialect, err := db.Open(boot.Database, homeDir)
 	if err != nil {
@@ -364,17 +311,13 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 	// Initialize runtime state
 	runtimeState := agent.NewRuntimeState()
 
-	// Load sub-agents (fixed directory: {GROOT_HOME}/subagents)
-	subAgentDir := filepath.Join(homeDir, "subagents")
-	subAgentReg := agent.BuildSubAgentRegistry(context.Background(), subAgentDir, cfg.SubAgent, modelService, log)
-	log.Info("SubAgents 加载完成", zap.Strings("agents", subAgentReg.Names()))
+	// 加载全部 Agent（固定目录 {GROOT_HOME}/agents），各自带自己的 skills 与 MCP
+	agentsDir := filepath.Join(homeDir, agentdir.AgentsDir)
+	reg := agent.BuildAgentRegistry(context.Background(), agentsDir, cfg.SubAgent, modelService, log)
+	log.Info("Agents 加载完成", zap.Strings("agents", reg.Names()), zap.String("dir", agentsDir))
 
 	// Create executor (used by both API server and schedule runner)
-	var skillMiddlewares []adk.ChatModelAgentMiddleware
-	if skillMiddleware != nil {
-		skillMiddlewares = []adk.ChatModelAgentMiddleware{skillMiddleware}
-	}
-	exec := agent.NewExecutor(homeDir, memMgr, skillMiddlewares, mcpMgr, subAgentReg, runtimeState, modelService, settings, log)
+	exec := agent.NewExecutor(memMgr, reg, runtimeState, settings, log)
 
 	// Declare schedule module variables (used by leader callbacks and API server)
 	var sched *scheduler.Scheduler
@@ -428,7 +371,7 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 		// 开关是「是否允许在对话中创建定时任务」的策略判断，改完下一次对话即生效，
 		// 不必重启。注册与否若跟着开关走，就又变成了启动期决定。
 		scheduleMgr = schedule.NewManager(scheduleStorage, scheduleEngine, scheduleRunner, log)
-		mcpMgr.SetBuiltinGate(mcp.BuiltinGroupSchedule, func() bool {
+		reg.Main().MCPManager.SetBuiltinGate(mcp.BuiltinGroupSchedule, func() bool {
 			// 读表加超时：DB 挂起时不能让取工具无限等待，超时同样走默认值回退
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -441,7 +384,7 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 			return sc.Enabled
 		})
 		scheduleTools := schedule.NewScheduleTools(scheduleMgr)
-		mcpMgr.RegisterBuiltinTools(scheduleTools)
+		reg.Main().MCPManager.RegisterBuiltinTools(scheduleTools)
 		log.Info("调度工具已注册", zap.Int("count", len(scheduleTools)))
 
 		sched.Start()
@@ -458,7 +401,7 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 			sched = nil
 		}
 		if scheduleMgr != nil {
-			mcpMgr.UnregisterBuiltinTools()
+			reg.Main().MCPManager.UnregisterBuiltinTools()
 			scheduleMgr = nil
 		}
 	}
@@ -504,7 +447,7 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 	pluginMgr := plugin.NewManager(plugin.Options{HomeDir: homeDir, Log: log, LogLevel: cfg.Logging.Level})
 
 	// Create API server
-	srv := api.NewServer(*cfg, homeDir, log, memMgr, runtimeState, skillBackend, skillMiddleware, mcpMgr, exec, subAgentReg, &scheduleMgr, repos.User, modelService, repos.APIKey, repos.Member, repos.SyncResource, settings, clusterInst, role, pluginMgr)
+	srv := api.NewServer(*cfg, homeDir, log, memMgr, runtimeState, exec, reg, &scheduleMgr, repos.User, modelService, repos.APIKey, repos.Member, repos.SyncResource, settings, clusterInst, role, pluginMgr)
 
 	// 停止来源 1：操作系统信号
 	sigCh := make(chan os.Signal, 1)
@@ -555,13 +498,8 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 		// Stop Python 插件进程（ctx 已带 30s 超时）
 		pluginMgr.Stop(ctx)
 
-		// Close MCP clients
-		mcpMgr.Close()
-
-		// Close sub-agent registry (closes per-agent MCP managers)
-		if subAgentReg != nil {
-			subAgentReg.Close()
-		}
+		// 关闭注册表：释放全部 Agent 的 MCP 连接
+		reg.Close()
 
 		log.Info("Groot Agent 已关闭")
 	}()

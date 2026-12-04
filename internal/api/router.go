@@ -147,9 +147,10 @@ func RegisterRoutes(h *server.Hertz,
 	// Chat endpoints - 多轮对话
 	apiGroup.POST("/chat/completions", chatH.Serve)
 	apiGroup.GET("/chat/status/:sid", statusH.Serve)
-	apiGroup.GET("/chat/:sid", detailH.GetLatest)      // 获取最近一次对话详情
-	apiGroup.GET("/chat/:sid/:cid", detailH.Serve)     // 获取指定对话详情
-	apiGroup.POST("/chat/:sid/:cid/stop", stopH.Serve) // 中止正在生成的对话
+	apiGroup.GET("/chat/:sid", detailH.GetLatest)                  // 获取最近一次对话详情
+	apiGroup.GET("/chat/:sid/:cid", detailH.Serve)                 // 获取指定对话详情
+	apiGroup.GET("/chat/:sid/:cid/executions", detailH.Executions) // 获取一次请求的整棵委派树
+	apiGroup.POST("/chat/:sid/:cid/stop", stopH.Serve)             // 中止正在生成的对话
 
 	// 对外转录接口：与 /chat 同组，API Key 鉴权并计入限流
 	apiGroup.POST("/audio/transcriptions", transcriptionH.Serve)

@@ -190,56 +190,6 @@ func TestSaveChatIncreasesRound(t *testing.T) {
 	}
 }
 
-func TestSaveChat_SubAgentDoesNotAdvanceRound(t *testing.T) {
-	r := newMemRepo(t)
-	ctx := context.Background()
-	r.CreateSession(ctx, &repo.Session{SessionID: "s-sub", CreatedAt: time.Now(), UpdatedAt: time.Now()})
-
-	// 主 Agent 第 1 轮
-	if err := r.SaveChat(ctx, &repo.ChatRecord{
-		ChatID: "20260610143022100", SessionID: "s-sub", Status: "completed", StartedAt: time.Now(),
-	}); err != nil {
-		t.Fatalf("main SaveChat: %v", err)
-	}
-	// Explicit child API preserves parent identity and parent round.
-	if err := r.SaveChildChatRecord(ctx, &repo.ChatRecord{
-		ChatID:       "20260610143022100_143022500_aaaa_db-agent",
-		SessionID:    "s-sub",
-		AgentName:    "db-agent",
-		ParentChatID: "20260610143022100",
-		Round:        1,
-		Status:       "completed",
-		StartedAt:    time.Now(),
-	}); err != nil {
-		t.Fatalf("child SaveChildChatRecord: %v", err)
-	}
-	// 主 Agent 第 2 轮
-	if err := r.SaveChat(ctx, &repo.ChatRecord{
-		ChatID:    "20260610143023000",
-		SessionID: "s-sub",
-		Status:    "completed",
-		StartedAt: time.Now(),
-	}); err != nil {
-		t.Fatalf("main SaveChat 2: %v", err)
-	}
-
-	sess, err := r.GetSession(ctx, "s-sub")
-	if err != nil {
-		t.Fatalf("GetSession: %v", err)
-	}
-	if sess.Round != 2 {
-		t.Errorf("expected session round=2 (sub-agent should not advance), got %d", sess.Round)
-	}
-	// 子 Agent 行 round 应回写父轮次（1）
-	got, err := r.GetChat(ctx, "20260610143022100_143022500_aaaa_db-agent")
-	if err != nil {
-		t.Fatalf("GetChat sub: %v", err)
-	}
-	if got.Round != 1 {
-		t.Errorf("expected child round=1, got %d", got.Round)
-	}
-}
-
 func TestSaveChat_ModelRoundTrip(t *testing.T) {
 	r := newMemRepo(t)
 	ctx := context.Background()
@@ -600,4 +550,186 @@ func ids(ss []*repo.Session) []string {
 		out[i] = s.SessionID
 	}
 	return out
+}
+
+// treeRecords 构造一棵委派树的记录：root 之下 child-a，child-a 之下 child-b。
+func treeRecords(sessionID, rootID string, base time.Time) (*repo.ChatRecord, []*repo.ChatRecord) {
+	root := &repo.ChatRecord{ChatID: rootID, SessionID: sessionID, Instruction: "q", Status: "completed", StartedAt: base,
+		PromptTokens: 10, CompletionTokens: 1, TotalTokens: 11}
+	children := []*repo.ChatRecord{
+		{ChatID: rootID + "-a", SessionID: sessionID, ParentChatID: rootID, AgentName: "a", Status: "completed",
+			StartedAt: base.Add(2 * time.Second), PromptTokens: 20, CompletionTokens: 2, TotalTokens: 22},
+		{ChatID: rootID + "-b", SessionID: sessionID, ParentChatID: rootID + "-a", AgentName: "b", Status: "completed",
+			StartedAt: base.Add(time.Second), PromptTokens: 30, CompletionTokens: 3, TotalTokens: 33},
+	}
+	return root, children
+}
+
+func TestSaveChatTree_RootAndChildrenOneRound(t *testing.T) {
+	r := newMemRepo(t)
+	ctx := context.Background()
+	r.CreateSession(ctx, &repo.Session{SessionID: "s-tree", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	if err := r.SaveChat(ctx, &repo.ChatRecord{ChatID: "earlier", SessionID: "s-tree", Status: "completed", StartedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveChat: %v", err)
+	}
+
+	root, children := treeRecords("s-tree", "root", time.UnixMilli(1700000000000))
+	if err := r.SaveChatTree(ctx, root, children); err != nil {
+		t.Fatalf("SaveChatTree: %v", err)
+	}
+
+	for id, wantParent := range map[string]string{"root": "", "root-a": "root", "root-b": "root-a"} {
+		got, err := r.GetChat(ctx, id)
+		if err != nil {
+			t.Fatalf("GetChat %s: %v", id, err)
+		}
+		if got.Round != 2 {
+			t.Errorf("%s round = %d, want 2", id, got.Round)
+		}
+		if got.RootChatID != "root" {
+			t.Errorf("%s root_chat_id = %q, want root", id, got.RootChatID)
+		}
+		if got.ParentChatID != wantParent {
+			t.Errorf("%s parent_chat_id = %q, want %q", id, got.ParentChatID, wantParent)
+		}
+	}
+	sess, err := r.GetSession(ctx, "s-tree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Round != 2 {
+		t.Errorf("session round = %d, want 2 (advanced once)", sess.Round)
+	}
+}
+
+func TestSaveChatTree_ChildWithoutParentRejected(t *testing.T) {
+	r := newMemRepo(t)
+	ctx := context.Background()
+	r.CreateSession(ctx, &repo.Session{SessionID: "s-tree", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+
+	root, children := treeRecords("s-tree", "root", time.UnixMilli(1700000000000))
+	children[1].ParentChatID = ""
+	if err := r.SaveChatTree(ctx, root, children); err == nil {
+		t.Fatal("expected error for child without parent_chat_id")
+	}
+	for _, id := range []string{"root", "root-a", "root-b"} {
+		if _, err := r.GetChat(ctx, id); !errors.Is(err, repo.ErrNotFound) {
+			t.Errorf("%s must not be written, GetChat err = %v", id, err)
+		}
+	}
+	sess, _ := r.GetSession(ctx, "s-tree")
+	if sess.Round != 0 {
+		t.Errorf("session round = %d, want 0", sess.Round)
+	}
+}
+
+func TestSaveChatTree_ConflictRollsBackAll(t *testing.T) {
+	r := newMemRepo(t)
+	ctx := context.Background()
+	r.CreateSession(ctx, &repo.Session{SessionID: "s-tree", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	if err := r.SaveChat(ctx, &repo.ChatRecord{ChatID: "root-b", SessionID: "s-tree", Status: "completed", StartedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveChat: %v", err)
+	}
+
+	root, children := treeRecords("s-tree", "root", time.UnixMilli(1700000000000))
+	err := r.SaveChatTree(ctx, root, children)
+	if !errors.Is(err, repo.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+	for _, id := range []string{"root", "root-a"} {
+		if _, err := r.GetChat(ctx, id); !errors.Is(err, repo.ErrNotFound) {
+			t.Errorf("%s must be rolled back, GetChat err = %v", id, err)
+		}
+	}
+	sess, _ := r.GetSession(ctx, "s-tree")
+	if sess.Round != 1 {
+		t.Errorf("session round = %d, want 1 (unchanged)", sess.Round)
+	}
+}
+
+func TestSaveChatTree_SessionNotFound(t *testing.T) {
+	r := newMemRepo(t)
+	root, children := treeRecords("missing", "root", time.UnixMilli(1700000000000))
+	if err := r.SaveChatTree(context.Background(), root, children); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSaveChat_RootChatIDIsOwnChatID(t *testing.T) {
+	r := newMemRepo(t)
+	ctx := context.Background()
+	r.CreateSession(ctx, &repo.Session{SessionID: "s1", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	// 顶层记录忽略调用方带来的父 ID 与根 ID。
+	if err := r.SaveChat(ctx, &repo.ChatRecord{ChatID: "top", SessionID: "s1", ParentChatID: "ignored", RootChatID: "ignored",
+		Status: "completed", StartedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveChat: %v", err)
+	}
+	got, err := r.GetChat(ctx, "top")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RootChatID != "top" || got.ParentChatID != "" || got.Round != 1 {
+		t.Errorf("got root=%q parent=%q round=%d, want root=top parent='' round=1", got.RootChatID, got.ParentChatID, got.Round)
+	}
+}
+
+func TestListExecutions_OrderAndSum(t *testing.T) {
+	r := newMemRepo(t)
+	ctx := context.Background()
+	r.CreateSession(ctx, &repo.Session{SessionID: "s-tree", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	base := time.UnixMilli(1700000000000)
+	root, children := treeRecords("s-tree", "root", base)
+	if err := r.SaveChatTree(ctx, root, children); err != nil {
+		t.Fatalf("SaveChatTree: %v", err)
+	}
+	// 另一棵树不得混入结果与合计。
+	other, otherChildren := treeRecords("s-tree", "other", base.Add(time.Minute))
+	if err := r.SaveChatTree(ctx, other, otherChildren); err != nil {
+		t.Fatalf("SaveChatTree other: %v", err)
+	}
+
+	recs, err := r.ListExecutions(ctx, "root")
+	if err != nil {
+		t.Fatalf("ListExecutions: %v", err)
+	}
+	var got []string
+	for _, rec := range recs {
+		got = append(got, rec.ChatID)
+	}
+	if want := []string{"root", "root-b", "root-a"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("order = %v, want %v (started_at ascending)", got, want)
+	}
+
+	sum, err := r.SumExecutionTokens(ctx, "root")
+	if err != nil {
+		t.Fatalf("SumExecutionTokens: %v", err)
+	}
+	if want := (repo.TokenSum{Prompt: 60, Completion: 6, Total: 66}); sum != want {
+		t.Errorf("sum = %+v, want %+v", sum, want)
+	}
+
+	empty, err := r.SumExecutionTokens(ctx, "no-such-root")
+	if err != nil {
+		t.Fatalf("SumExecutionTokens unknown root: %v", err)
+	}
+	if empty != (repo.TokenSum{}) {
+		t.Errorf("unknown root sum = %+v, want zero", empty)
+	}
+}
+
+func TestLoadHistory_ExcludesChildrenOfTree(t *testing.T) {
+	r := newMemRepo(t)
+	ctx := context.Background()
+	r.CreateSession(ctx, &repo.Session{SessionID: "s-tree", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	root, children := treeRecords("s-tree", "root", time.UnixMilli(1700000000000))
+	if err := r.SaveChatTree(ctx, root, children); err != nil {
+		t.Fatalf("SaveChatTree: %v", err)
+	}
+	history, err := r.LoadHistory(ctx, "s-tree")
+	if err != nil {
+		t.Fatalf("LoadHistory: %v", err)
+	}
+	if len(history) != 1 || history[0].ChatID != "root" {
+		t.Fatalf("history = %+v, want only the root record", history)
+	}
 }

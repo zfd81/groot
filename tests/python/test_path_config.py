@@ -2,7 +2,8 @@
 目录路径配置测试
 
 当前路径规则：
-- 固定目录（不可配置，位于 GROOT_HOME 下）：skills/、mcp/、subagents/、logs（默认）
+- 固定目录（不可配置，位于 GROOT_HOME 下）：agents/（每个 Agent 一个子目录，含 agent.md、skills/、mcp/）、logs（默认）
+- 默认 Agent 的目录 agents/groot/（含 agent.md、skills/、mcp/）缺失时由服务启动自动创建
 - 可配置目录：logging.file.directory（支持相对/绝对路径；相对路径相对于 GROOT_HOME）
 - 业务数据（模型/记忆/调度/集群等）全部存数据库 {GROOT_HOME}/groot.db，无目录配置
 
@@ -45,9 +46,9 @@ def abs_path_server():
     # 创建 GROOT_HOME 目录（固定目录在此下）
     home_dir = os.path.join(ABS_PATH_TEST_DIR, "groot_home")
     os.makedirs(home_dir, exist_ok=True)
-    # 固定目录
-    os.makedirs(f"{home_dir}/skills", exist_ok=True)
-    os.makedirs(f"{home_dir}/mcp", exist_ok=True)
+    # 固定目录：默认 Agent 的资源目录
+    os.makedirs(f"{home_dir}/agents/groot/skills", exist_ok=True)
+    os.makedirs(f"{home_dir}/agents/groot/mcp", exist_ok=True)
 
     # 使用不同端口避免冲突
     abs_port = str(int(TEST_PORT) + 100)  # 例如 8180
@@ -132,15 +133,15 @@ class TestFixedDirectoryConfig:
     """固定目录配置测试（不可配置）"""
 
     def test_skills_directory_fixed(self, server):
-        """TC-PATH-001: skills 目录固定位置"""
-        # 固定位置: {GROOT_HOME}/skills
-        expected_path = os.path.join(TEST_HOME, "skills")
+        """TC-PATH-001: 默认 Agent 的 skills 目录固定位置"""
+        # 固定位置: {GROOT_HOME}/agents/groot/skills
+        expected_path = os.path.join(TEST_HOME, "agents", "groot", "skills")
         assert os.path.exists(expected_path), f"Skills directory should be at fixed path {expected_path}"
 
     def test_mcp_directory_fixed(self, server):
-        """TC-PATH-002: mcp 目录固定位置"""
-        # 固定位置: {GROOT_HOME}/mcp
-        expected_path = os.path.join(TEST_HOME, "mcp")
+        """TC-PATH-002: 默认 Agent 的 mcp 目录固定位置"""
+        # 固定位置: {GROOT_HOME}/agents/groot/mcp
+        expected_path = os.path.join(TEST_HOME, "agents", "groot", "mcp")
         assert os.path.exists(expected_path), f"MCP directory should be at fixed path {expected_path}"
 
 
@@ -185,13 +186,15 @@ class TestAbsolutePathConfig:
     def test_fixed_dirs_under_home(self, abs_path_server):
         """TC-PATH-010: 固定目录仍在 GROOT_HOME 下
 
-        验证: skills/mcp 使用固定位置，即使 logs 使用绝对路径
+        验证: agents/groot 下的 skills/mcp 使用固定位置，即使 logs 使用绝对路径
         """
         home_dir = os.path.join(ABS_PATH_TEST_DIR, "groot_home")
 
         # 固定目录应在 home_dir 下
-        assert os.path.exists(os.path.join(home_dir, "skills")), "Skills should be under GROOT_HOME"
-        assert os.path.exists(os.path.join(home_dir, "mcp")), "MCP should be under GROOT_HOME"
+        groot_dir = os.path.join(home_dir, "agents", "groot")
+        assert os.path.exists(os.path.join(groot_dir, "skills")), "Skills should be under GROOT_HOME/agents/groot"
+        assert os.path.exists(os.path.join(groot_dir, "mcp")), "MCP should be under GROOT_HOME/agents/groot"
+        assert os.path.isfile(os.path.join(groot_dir, "agent.md")), "agents/groot/agent.md should be created at startup"
 
     def test_absolute_path_not_under_home(self, abs_path_server):
         """TC-PATH-011: 绝对路径不在 GROOT_HOME 下
@@ -225,7 +228,7 @@ class TestPathConfigIntegration:
     def test_fixed_dirs_always_under_home(self, server):
         """TC-PATH-016: 固定目录始终在 GROOT_HOME 下"""
         # 固定目录
-        fixed_dirs = ["skills", "mcp"]
+        fixed_dirs = ["agents", "agents/groot", "agents/groot/skills", "agents/groot/mcp"]
 
         for dir_name in fixed_dirs:
             expected_path = os.path.join(TEST_HOME, dir_name)
@@ -238,9 +241,9 @@ class TestPathConfigIntegration:
 
 # 固定目录配置（不可配置）
 FIXED_DIRECTORY_CONFIG = {
-    "skills": "{GROOT_HOME}/skills",
-    "mcp": "{GROOT_HOME}/mcp",
-    "subagents": "{GROOT_HOME}/subagents",
+    "agents": "{GROOT_HOME}/agents",
+    "skills": "{GROOT_HOME}/agents/{agent_name}/skills",
+    "mcp": "{GROOT_HOME}/agents/{agent_name}/mcp",
 }
 
 # 可配置目录（支持相对/绝对路径）
@@ -253,9 +256,9 @@ PATH_RESOLUTION_RULES = """
 路径解析规则（当前版本）：
 
 1. 固定目录（不可配置）：
-   - skills: {GROOT_HOME}/skills
-   - mcp: {GROOT_HOME}/mcp
-   - subagents: {GROOT_HOME}/subagents
+   - agents: {GROOT_HOME}/agents（每个 Agent 一个子目录，默认 Agent 为 agents/groot）
+   - skills: {GROOT_HOME}/agents/{agent_name}/skills
+   - mcp: {GROOT_HOME}/agents/{agent_name}/mcp
 
 2. 可配置目录（支持相对/绝对路径）：
    - logging.file.directory: 默认 "logs"
@@ -266,6 +269,6 @@ PATH_RESOLUTION_RULES = """
    - SQLite 文件位置固定为 {GROOT_HOME}/groot.db
 
 测试示例：
-- 固定目录测试：验证 skills/mcp 在 GROOT_HOME 下
+- 固定目录测试：验证 agents/groot 下的 skills/mcp 在 GROOT_HOME 下
 - 绝对路径测试：logs 使用 tests/abs_path_test/ 目录
 """

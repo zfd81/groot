@@ -50,7 +50,7 @@ def _create_cluster_config(home: str, port: int) -> None:
     不发 /chat，无需创建模型。memory.directory / skills.hot_reload 配置已删除。
     """
     os.makedirs(home, exist_ok=True)
-    for d in ["skills", "mcp", "logs"]:
+    for d in ["agents/groot/skills", "agents/groot/mcp", "logs"]:
         os.makedirs(os.path.join(home, d), exist_ok=True)
 
     import yaml

@@ -4,17 +4,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/zfd81/groot/internal/agentdir"
 )
 
 // ResolveLocalPaths 把用户输入的 paths(相对于 homeDir)展开为资源对象相对路径列表。
 //
 //   - paths 为 nil 时默认展开白名单内所有已存在的资源对象
-//   - "skills" → 展开为 ["skills/weather", "skills/translator", ...]
-//   - "skills/weather" → 直接返回 ["skills/weather"](目录资源对象)
-//   - "GROOT.md" → 直接返回 ["GROOT.md"](文件资源对象)
-//   - "subagents/db-agent" → 直接返回 ["subagents/db-agent"](递归目录)
-//   - "subagents/db-agent/agent.md" → 直接返回 ["subagents/db-agent/agent.md"](文件)
-//   - 直接操作 skill 目录内单文件 → 返回错误(如 "skills/weather/SKILL.md")
+//   - "agents" → 展开为 ["agents/groot", "agents/db-agent", ...]
+//   - "agents/db-agent" → 直接返回 ["agents/db-agent"](递归目录)
+//   - "agents/db-agent/agent.md" → 直接返回 ["agents/db-agent/agent.md"](文件)
+//   - "agents/db-agent/skills/sql" → 直接返回 ["agents/db-agent/skills/sql"](目录资源对象)
+//   - 直接操作 skill 目录内单文件 → 返回错误(如 "agents/db-agent/skills/sql/SKILL.md")
 func ResolveLocalPaths(homeDir string, paths []string) ([]string, error) {
 	if len(paths) == 0 {
 		return resolveAll(homeDir)
@@ -47,7 +48,7 @@ func resolveAll(homeDir string) ([]string, error) {
 }
 
 // expandPath 展开单个相对路径为一个或多个资源对象路径。
-// 对于类别目录(skills / mcp / subagents),列出其下直接子项作为资源对象。
+// 对于类别目录(agents),列出其下直接子项作为资源对象。
 // 对于其他目录/文件,直接返回该路径(若存在)。
 func expandPath(homeDir, rel string) ([]string, error) {
 	abs := filepath.Join(homeDir, filepath.FromSlash(rel))
@@ -60,7 +61,7 @@ func expandPath(homeDir, rel string) ([]string, error) {
 		return nil, fmt.Errorf("sync resolver: stat %s: %w", rel, err)
 	}
 
-	// 类别目录展开:skills / mcp / subagents 列一级子项
+	// 类别目录展开:agents 列一级子项(agents/<name>)
 	if info.IsDir() && isCategoryDir(rel) {
 		return listCategoryChildren(abs, rel)
 	}
@@ -70,7 +71,7 @@ func expandPath(homeDir, rel string) ([]string, error) {
 
 // isCategoryDir 判断是否是需要"展开一级子项"的类别目录。
 func isCategoryDir(rel string) bool {
-	return rel == "skills" || rel == "mcp" || rel == "subagents"
+	return rel == agentdir.AgentsDir
 }
 
 // listCategoryChildren 列出 abs 下直接子项的相对路径。

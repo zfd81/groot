@@ -1,212 +1,166 @@
 """
-GROOT.md 热加载测试
-测试 GROOT.md 文件的动态加载、修改、删除
+默认 Agent 定义文件（agents/groot/agent.md）运行期间改动测试
+测试服务运行期间写入、修改、删除 agents/groot/agent.md 后，对话请求照常可用
 
-注意: GROOT.md 热加载没有防抖延迟，修改后立即生效
-建议等待时间: 1秒（文件系统事件处理时间）
+注意: agent.md 只在服务启动时读取并解析一次，运行期间不读取；本文件使用 session 级
+server，这里对文件的任何改动都不会进入正在运行的服务的系统提示词（重启后才生效），
+groot 始终按启动时加载的定义执行。因此各用例只断言对话返回 200 并能读完 SSE 流。
+启动时的加载与解析规则由 Go 单元测试（internal/agent/agent_registry_test.go）与
+test_multi_agent.py（先写定义再启动服务）覆盖。agents/groot/ 目录由服务启动时创建。
 """
 
 import pytest
 import requests
-import json
 import os
 import time
-import shutil
 from conftest import BASE_URL, TEST_HOME
 
 
-class TestGrootMdHotReload:
-    """GROOT.md 热加载测试"""
+GROOT_AGENT_DIR = f"{TEST_HOME}/agents/groot"
+GROOT_AGENT_MD = f"{GROOT_AGENT_DIR}/agent.md"
 
-    def test_create_groot_md_loads_content(self, server, api_headers):
-        """TC-GROOTMD-001: 创建 GROOT.md 后内容加载"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
 
-        # 确保 GROOT.md 不存在
-        if os.path.exists(groot_md_file):
-            os.remove(groot_md_file)
+def _write_agent_md(content: str) -> None:
+    """写入默认 Agent 的定义文件。"""
+    os.makedirs(GROOT_AGENT_DIR, exist_ok=True)
+    with open(GROOT_AGENT_MD, "w") as f:
+        f.write(content)
 
-        # 创建 GROOT.md
-        content = """# 测试规范
+
+def _remove_agent_md() -> None:
+    """删除默认 Agent 的定义文件（不存在时忽略）。"""
+    if os.path.exists(GROOT_AGENT_MD):
+        os.remove(GROOT_AGENT_MD)
+
+
+def _reset_agent_md() -> None:
+    """恢复为空的定义文件（与 groot init 及启动补建的初始状态一致）。"""
+    _write_agent_md("")
+
+
+def _chat_ok(api_headers, text: str) -> None:
+    """发送一次流式对话并消费完整 SSE 流，断言 HTTP 200。"""
+    response = requests.post(
+        f"{BASE_URL}/chat/completions",
+        headers=api_headers,
+        json={"messages": [{"role": "user", "content": text}], "stream": True},
+        stream=True
+    )
+
+    assert response.status_code == 200
+    # SSE 响应需要消费完整内容
+    for line in response.iter_lines():
+        if line:
+            pass  # 消费 SSE 流
+
+
+class TestGrootMdRuntimeEdits:
+    """运行期间改动 agents/groot/agent.md 不影响对话可用"""
+
+    def test_create_groot_md_keeps_service_available(self, server, api_headers):
+        """TC-GROOTMD-001: 运行期间写入 agents/groot/agent.md 后对话照常可用"""
+        # 确保定义文件不存在
+        _remove_agent_md()
+
+        # 写入定义文件
+        _write_agent_md("""# 测试规范
 
 - 使用中文回答
 - 代码使用 Go 语言风格
-"""
-        with open(groot_md_file, "w") as f:
-            f.write(content)
+""")
 
-        # 等待热加载生效（无防抖，1秒足够）
+        # 等待文件落盘
         time.sleep(1)
 
-        # 发送 chat 请求验证内容是否注入
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "你好，请用一句话介绍自己"}], "stream": True},
-            stream=True
-        )
-
-        assert response.status_code == 200
-        # SSE 响应需要消费完整内容
-        for line in response.iter_lines():
-            if line:
-                pass  # 消费 SSE 流
+        # 发送 chat 请求验证服务可用（写入的内容重启后才生效）
+        _chat_ok(api_headers, "你好，请用一句话介绍自己")
 
         # 清理
-        os.remove(groot_md_file)
+        _reset_agent_md()
 
-    def test_modify_groot_md_updates_content(self, server, api_headers):
-        """TC-GROOTMD-002: 修改 GROOT.md 后内容更新"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
-
-        # 创建初始 GROOT.md
-        content_v1 = """# 规范V1
+    def test_modify_groot_md_keeps_service_available(self, server, api_headers):
+        """TC-GROOTMD-002: 运行期间修改 agents/groot/agent.md 后对话照常可用"""
+        # 写入初始内容
+        _write_agent_md("""# 规范V1
 
 - 版本1的规范
-"""
-        with open(groot_md_file, "w") as f:
-            f.write(content_v1)
+""")
 
         time.sleep(1)
 
-        # 修改 GROOT.md
-        content_v2 = """# 规范V2
+        # 修改内容
+        _write_agent_md("""# 规范V2
 
 - 版本2的规范
 - 这是更新后的内容
-"""
-        with open(groot_md_file, "w") as f:
-            f.write(content_v2)
+""")
 
-        # 等待更新生效
+        # 等待文件落盘
         time.sleep(1)
 
-        # 发送请求验证
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "测试"}], "stream": True},
-            stream=True
-        )
-
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
+        # 发送请求验证服务可用
+        _chat_ok(api_headers, "测试")
 
         # 清理
-        os.remove(groot_md_file)
+        _reset_agent_md()
 
-    def test_delete_groot_md_clears_cache(self, server, api_headers):
-        """TC-GROOTMD-003: 删除 GROOT.md 后缓存清空"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
-
-        # 创建 GROOT.md
-        content = """# 测试规范
+    def test_delete_groot_md_keeps_service_available(self, server, api_headers):
+        """TC-GROOTMD-003: 运行期间删除 agents/groot/agent.md 后 groot 仍按启动时加载的定义执行"""
+        _write_agent_md("""# 测试规范
 
 - 特定规范内容
-"""
-        with open(groot_md_file, "w") as f:
-            f.write(content)
+""")
 
         time.sleep(1)
 
-        # 验证已加载
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "你好"}], "stream": True},
-            stream=True
-        )
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
+        # 删除前对话可用
+        _chat_ok(api_headers, "你好")
 
-        # 删除 GROOT.md
-        os.remove(groot_md_file)
+        # 删除定义文件
+        _remove_agent_md()
 
-        # 等待缓存清空
         time.sleep(1)
 
-        # 验证删除后仍可正常工作
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "你好"}], "stream": True},
-            stream=True
-        )
+        # 验证删除后仍可正常工作（groot 不会因文件缺失而不可用）
+        _chat_ok(api_headers, "你好")
 
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
+        # 清理：恢复空的定义文件
+        _reset_agent_md()
 
     def test_groot_md_not_exists_works_normal(self, server, api_headers):
-        """TC-GROOTMD-004: GROOT.md 不存在时正常工作"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
-
-        # 确保 GROOT.md 不存在
-        if os.path.exists(groot_md_file):
-            os.remove(groot_md_file)
+        """TC-GROOTMD-004: 运行期间 agents/groot/agent.md 不存在时正常工作"""
+        # 确保定义文件不存在
+        _remove_agent_md()
 
         time.sleep(1)
 
         # 发送请求，验证服务正常
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "你好，请介绍自己"}], "stream": True},
-            stream=True
-        )
+        _chat_ok(api_headers, "你好，请介绍自己")
 
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
+        # 清理：恢复空的定义文件
+        _reset_agent_md()
 
-    def test_groot_md_empty_file_clears_cache(self, server, api_headers):
-        """TC-GROOTMD-005: GROOT.md 为空文件时缓存清空"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
-
-        # 先创建有内容的文件
-        content = """# 规范
+    def test_groot_md_emptied_keeps_service_available(self, server, api_headers):
+        """TC-GROOTMD-005: 运行期间把 agents/groot/agent.md 清空后对话照常可用"""
+        # 先写入有内容的文件
+        _write_agent_md("""# 规范
 
 - 测试内容
-"""
-        with open(groot_md_file, "w") as f:
-            f.write(content)
+""")
 
         time.sleep(1)
 
         # 清空文件（写入空内容）
-        with open(groot_md_file, "w") as f:
-            f.write("")
+        _write_agent_md("")
 
         time.sleep(1)
 
         # 验证服务正常
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "测试"}], "stream": True},
-            stream=True
-        )
-
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
-
-        # 清理
-        os.remove(groot_md_file)
+        _chat_ok(api_headers, "测试")
 
     def test_groot_md_large_content(self, server, api_headers):
-        """TC-GROOTMD-006: GROOT.md 大内容加载"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
-
-        # 创建较大内容的 GROOT.md
-        content = """# 项目规范
+        """TC-GROOTMD-006: 运行期间写入大内容的 agents/groot/agent.md 后对话照常可用"""
+        _write_agent_md("""# 项目规范
 
 ## 代码规范
 
@@ -231,111 +185,69 @@ class TestGrootMdHotReload:
 1. 验证输入参数
 2. 处理边界情况
 3. 防止注入攻击
-"""
-
-        with open(groot_md_file, "w") as f:
-            f.write(content)
+""")
 
         time.sleep(1)
 
-        # 验证加载
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "你好"}], "stream": True},
-            stream=True
-        )
-
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
+        # 验证服务可用
+        _chat_ok(api_headers, "你好")
 
         # 清理
-        os.remove(groot_md_file)
+        _reset_agent_md()
 
 
 class TestGrootMdPosition:
-    """GROOT.md 系统指令位置测试"""
+    """带请求内容的对话在定义文件被改写后照常可用"""
 
-    def test_groot_md_before_prompt(self, server, api_headers):
-        """TC-GROOTMD-007: GROOT.md 位于 prompt 之前"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
+    def test_groot_md_with_marker_keeps_service_available(self, server, api_headers):
+        """TC-GROOTMD-007: 运行期间写入含特征标记的 agent.md 后，带请求内容的对话照常可用
 
-        # 创建具有明显特征的 GROOT.md
-        content = """# 测试
+        正文与请求 prompt 的先后顺序由 Go 单元测试 TestBuild_SystemPromptOrder 覆盖。
+        """
+        # 写入具有明显特征的正文（重启后才进入系统提示词）
+        _write_agent_md("""# 测试
 
 IMPORTANT_START_MARKER
-"""
-        with open(groot_md_file, "w") as f:
-            f.write(content)
+""")
 
         time.sleep(1)
 
         # 发送请求
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "测试 prompt 内容"}], "stream": True},
-            stream=True
-        )
-
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
+        _chat_ok(api_headers, "测试 prompt 内容")
 
         # 清理
-        os.remove(groot_md_file)
+        _reset_agent_md()
 
 
 class TestGrootMdMultipleChanges:
-    """GROOT.md 多次修改测试"""
+    """agents/groot/agent.md 多次修改测试"""
 
     def test_rapid_modifications(self, server, api_headers):
         """TC-GROOTMD-008: 快速多次修改"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
-
-        # 快速多次修改（无防抖，每次都应生效）
+        # 快速多次修改（运行期间不读取该文件，服务不受影响）
         for i in range(5):
-            content = f"""# 版本{i}
+            _write_agent_md(f"""# 版本{i}
 
 - 规范版本{i}
-"""
-            with open(groot_md_file, "w") as f:
-                f.write(content)
+""")
             time.sleep(0.5)  # 500ms 间隔
 
-        # 等待最后一次生效
+        # 等待最后一次落盘
         time.sleep(1)
 
         # 验证
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "测试"}], "stream": True},
-            stream=True
-        )
-
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
+        _chat_ok(api_headers, "测试")
 
         # 清理
-        if os.path.exists(groot_md_file):
-            os.remove(groot_md_file)
+        _reset_agent_md()
 
 
 class TestGrootMdSpecialCases:
-    """GROOT.md 特殊情况测试"""
+    """agents/groot/agent.md 特殊情况测试"""
 
     def test_groot_md_with_yaml_frontmatter(self, server, api_headers):
-        """TC-GROOTMD-009: GROOT.md 包含 YAML frontmatter"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
-
-        # 创建包含 YAML frontmatter 的内容
-        content = """---
+        """TC-GROOTMD-009: 运行期间写入带 YAML frontmatter 的 agents/groot/agent.md 后对话照常可用"""
+        _write_agent_md("""---
 project: groot
 version: 1.0
 ---
@@ -343,33 +255,19 @@ version: 1.0
 # 项目规范
 
 - 使用中文
-"""
-        with open(groot_md_file, "w") as f:
-            f.write(content)
+""")
 
         time.sleep(1)
 
-        # 验证加载
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "你好"}], "stream": True},
-            stream=True
-        )
-
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
+        # 验证服务可用
+        _chat_ok(api_headers, "你好")
 
         # 清理
-        os.remove(groot_md_file)
+        _reset_agent_md()
 
     def test_groot_md_with_code_blocks(self, server, api_headers):
-        """TC-GROOTMD-010: GROOT.md 包含代码块"""
-        groot_md_file = f"{TEST_HOME}/GROOT.md"
-
-        content = """# 代码规范
+        """TC-GROOTMD-010: 运行期间写入含代码块的 agents/groot/agent.md 后对话照常可用"""
+        _write_agent_md("""# 代码规范
 
 示例代码：
 
@@ -380,24 +278,12 @@ func main() {
 ```
 
 - 使用 Go 语言
-"""
-        with open(groot_md_file, "w") as f:
-            f.write(content)
+""")
 
         time.sleep(1)
 
-        # 验证加载
-        response = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers=api_headers,
-            json={"messages": [{"role": "user", "content": "测试代码"}], "stream": True},
-            stream=True
-        )
-
-        assert response.status_code == 200
-        for line in response.iter_lines():
-            if line:
-                pass
+        # 验证服务可用
+        _chat_ok(api_headers, "测试代码")
 
         # 清理
-        os.remove(groot_md_file)
+        _reset_agent_md()

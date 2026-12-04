@@ -36,11 +36,10 @@ export interface SyncTree {
 }
 
 // 镜像后端 internal/sync/resource.go 的 parentSkillDir：
-// skill 目录是原子单元，其内部文件归并到 skill 目录路径。
+// skill 目录是原子单元，其内部文件归并到 skill 目录路径（agents/<a>/skills/<s>）。
 export function atomicUnitOf(path: string): string {
   const parts = path.split('/')
-  if (parts.length >= 3 && parts[0] === 'skills') return parts.slice(0, 2).join('/')
-  if (parts.length >= 5 && parts[0] === 'subagents' && parts[2] === 'skills') {
+  if (parts.length >= 5 && parts[0] === 'agents' && parts[2] === 'skills') {
     return parts.slice(0, 4).join('/')
   }
   return path

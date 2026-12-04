@@ -2,6 +2,8 @@ package filesystem
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,7 +51,12 @@ func (b *SymlinkBackend) GlobInfo(ctx context.Context, req *filesystem.GlobInfoR
 }
 
 // walkWithSymlinks is like filepath.WalkDir but follows directory symlinks.
+// A root that does not exist holds no entries: the walk visits nothing and
+// returns nil. Any other error on root (not a directory, I/O) is returned.
 func walkWithSymlinks(root string, fn func(relPath string) error) error {
+	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	return walkDir(root, root, fn)
 }
 

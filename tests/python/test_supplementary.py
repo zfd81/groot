@@ -38,7 +38,7 @@ class TestMCPConnectionTypes:
         import os
         from conftest import TEST_HOME
 
-        mcp_file = f"{TEST_HOME}/mcp/stdio_test.json"
+        mcp_file = f"{TEST_HOME}/agents/groot/mcp/stdio_test.json"
 
         mcp_config = {
             "name": "stdio_test",
@@ -66,7 +66,7 @@ class TestMCPConnectionTypes:
         import os
         from conftest import TEST_HOME
 
-        mcp_file = f"{TEST_HOME}/mcp/sse_test.json"
+        mcp_file = f"{TEST_HOME}/agents/groot/mcp/sse_test.json"
 
         mcp_config = {
             "name": "sse_test",
@@ -93,7 +93,7 @@ class TestMCPConnectionTypes:
         import os
         from conftest import TEST_HOME
 
-        mcp_file = f"{TEST_HOME}/mcp/streamable_http_test.json"
+        mcp_file = f"{TEST_HOME}/agents/groot/mcp/streamable_http_test.json"
 
         mcp_config = {
             "name": "streamable_http_test",
@@ -123,7 +123,7 @@ class TestMCPConnectionTypes:
         # 设置测试环境变量
         os.environ["TEST_MCP_KEY"] = "test-key-value"
 
-        mcp_file = f"{TEST_HOME}/mcp/env_var_test.json"
+        mcp_file = f"{TEST_HOME}/agents/groot/mcp/env_var_test.json"
 
         mcp_config = {
             "name": "env_var_test",
@@ -157,7 +157,7 @@ class TestSkillsDependencies:
         from conftest import TEST_HOME
 
         # 创建主 Skill
-        main_skill_dir = f"{TEST_HOME}/skills/main_skill"
+        main_skill_dir = f"{TEST_HOME}/agents/groot/skills/main_skill"
         os.makedirs(main_skill_dir, exist_ok=True)
 
         main_skill_content = """---
@@ -175,7 +175,7 @@ dependencies: [sub_skill]
             f.write(main_skill_content)
 
         # 创建子 Skill
-        sub_skill_dir = f"{TEST_HOME}/skills/sub_skill"
+        sub_skill_dir = f"{TEST_HOME}/agents/groot/skills/sub_skill"
         os.makedirs(sub_skill_dir, exist_ok=True)
 
         sub_skill_content = """---

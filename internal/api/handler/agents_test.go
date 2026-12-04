@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/cloudwego/eino/adk/middlewares/skill"
@@ -16,6 +17,7 @@ import (
 	"github.com/zfd81/groot/internal/agent"
 	"github.com/zfd81/groot/internal/api/errbody"
 	"github.com/zfd81/groot/internal/api/types"
+	"github.com/zfd81/groot/internal/config"
 	"github.com/zfd81/groot/internal/logger"
 )
 
@@ -36,17 +38,59 @@ func (f *fakeSkillBackend) Get(ctx context.Context, name string) (skill.Skill, e
 	return skill.Skill{}, errors.New("not implemented")
 }
 
+// newTestRegistry 在 t.TempDir() 下按 defs（Agent 名 → description）建 agents 目录并构建注册表。
+// groot 的条目始终存在；defs 为空时注册表里只有 groot。
+func newTestRegistry(t *testing.T, maxConcurrency int, defs map[string]string) *agent.AgentRegistry {
+	t.Helper()
+	files := make(map[string]string, len(defs))
+	for name, description := range defs {
+		files[name] = testAgentMD(description)
+	}
+	return newTestRegistryFromFiles(t, maxConcurrency, files)
+}
+
+// newTestRegistryFromFiles 按 files（Agent 名 → agent.md 原文）建 agents 目录并构建注册表。
+// 键为 groot 时写的是默认 Agent 的定义。
+func newTestRegistryFromFiles(t *testing.T, maxConcurrency int, files map[string]string) *agent.AgentRegistry {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "agents")
+	for name, content := range files {
+		agentDir := filepath.Join(dir, name)
+		if err := os.MkdirAll(agentDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agentDir, "agent.md"), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := agent.BuildAgentRegistry(context.Background(), dir, config.SubAgentConfig{MaxConcurrency: maxConcurrency}, nil, logger.NewNop())
+	t.Cleanup(func() { reg.Close() })
+	return reg
+}
+
+// testAgentMD 生成只带 description 的 agent.md。
+func testAgentMD(description string) string {
+	return "---\ndescription: " + description + "\n---\n\n# 指令\n"
+}
+
+// setSkillBackend 把已注册 Agent 的 skill 后端换成替身。
+func setSkillBackend(t *testing.T, reg *agent.AgentRegistry, name string, be skill.Backend) {
+	t.Helper()
+	entry, _, ok := reg.Get(name)
+	if !ok {
+		t.Fatalf("agent %q is not registered", name)
+	}
+	entry.SkillBK = be
+}
+
 // TestAgentsHandler_ListsGrootFirst 验证 /agents 响应：
 //   - 主 Agent groot 永远是 Agents[0]
 //   - 子 Agent 按 Names() 字典序
-//   - 没有 SubAgentRegistry（nil）时只返回主 Agent
 //   - skills 字段总是非 nil（即使为空 []）
 func TestAgentsHandler_ListsGrootFirst(t *testing.T) {
-	reg := agent.NewRegistryForTest(1)
-	reg.SetEntryForTest("db-agent", &agent.SubAgentEntry{Name: "db-agent", Description: "数据库专家"})
-	reg.SetEntryForTest("weather-agent", &agent.SubAgentEntry{Name: "weather-agent", Description: "天气查询"})
+	reg := newTestRegistry(t, 1, map[string]string{"db-agent": "数据库专家", "weather-agent": "天气查询"})
 
-	h := NewAgentsHandler(reg, nil, "", logger.NewNop())
+	h := NewAgentsHandler(reg, logger.NewNop())
 
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
@@ -70,6 +114,9 @@ func TestAgentsHandler_ListsGrootFirst(t *testing.T) {
 	if resp.Agents[1].Name != "db-agent" || resp.Agents[2].Name != "weather-agent" {
 		t.Errorf("子 Agent 排序错误: %s, %s", resp.Agents[1].Name, resp.Agents[2].Name)
 	}
+	if resp.Agents[1].Description != "数据库专家" || resp.Agents[2].Description != "天气查询" {
+		t.Errorf("description 应取自各自的 agent.md: %+v", resp.Agents)
+	}
 	// skills 字段非 nil
 	for i, a := range resp.Agents {
 		if a.Skills == nil {
@@ -78,9 +125,9 @@ func TestAgentsHandler_ListsGrootFirst(t *testing.T) {
 	}
 }
 
-// TestAgentsHandler_NilRegistryReturnsOnlyGroot 验证 registry 为 nil 时只返回主 Agent。
-func TestAgentsHandler_NilRegistryReturnsOnlyGroot(t *testing.T) {
-	h := NewAgentsHandler(nil, nil, "", logger.NewNop())
+// TestAgentsHandler_NilRegistryReturnsEmptyList 验证注册表缺失时返回空列表（[] 而不是 null）。
+func TestAgentsHandler_NilRegistryReturnsEmptyList(t *testing.T) {
+	h := NewAgentsHandler(nil, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	h.Serve(context.Background(), rc)
@@ -88,12 +135,8 @@ func TestAgentsHandler_NilRegistryReturnsOnlyGroot(t *testing.T) {
 	if got := rc.Response.StatusCode(); got != 200 {
 		t.Fatalf("expected 200, got %d", got)
 	}
-	var resp types.AgentsResponse
-	if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if len(resp.Agents) != 1 || resp.Agents[0].Name != agent.MainAgentName {
-		t.Fatalf("expected [groot], got %+v", resp.Agents)
+	if got := string(rc.Response.Body()); got != `{"agents":[]}` {
+		t.Fatalf("body = %s, want {\"agents\":[]}", got)
 	}
 }
 
@@ -103,13 +146,9 @@ func TestAgentsHandler_NilRegistryReturnsOnlyGroot(t *testing.T) {
 // 这是修复后的契约：失败已被显式 Info 出来（通过 logger.NewNop() 吞掉日志），
 // 但响应结构保持稳定——空数组而非 nil，前端可解析。
 func TestAgentsHandler_BackendListError(t *testing.T) {
-	reg := agent.NewRegistryForTest(1)
-	reg.SetEntryForTest("flaky-agent", &agent.SubAgentEntry{
-		Name:        "flaky-agent",
-		Description: "skill backend 不稳",
-		SkillBK:     &fakeSkillBackend{err: errors.New("boom")},
-	})
-	h := NewAgentsHandler(reg, nil, "", logger.NewNop())
+	reg := newTestRegistry(t, 1, map[string]string{"flaky-agent": "skill backend 不稳"})
+	setSkillBackend(t, reg, "flaky-agent", &fakeSkillBackend{err: errors.New("boom")})
+	h := NewAgentsHandler(reg, logger.NewNop())
 
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
@@ -146,13 +185,9 @@ func TestAgentsHandler_BackendListSuccess(t *testing.T) {
 		{Name: "echo", Description: "回显工具"},
 		{Name: "sql", Description: "查 SQL"},
 	}
-	reg := agent.NewRegistryForTest(1)
-	reg.SetEntryForTest("data-agent", &agent.SubAgentEntry{
-		Name:        "data-agent",
-		Description: "数据查询",
-		SkillBK:     &fakeSkillBackend{matters: matters},
-	})
-	h := NewAgentsHandler(reg, nil, "", logger.NewNop())
+	reg := newTestRegistry(t, 1, map[string]string{"data-agent": "数据查询"})
+	setSkillBackend(t, reg, "data-agent", &fakeSkillBackend{matters: matters})
+	h := NewAgentsHandler(reg, logger.NewNop())
 
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
@@ -186,92 +221,171 @@ func defRequest(h *AgentsHandler, name string) *app.RequestContext {
 	return rc
 }
 
-// TestAgentsHandler_DefinitionMainAgent 验证主 Agent 定义读取 {homeDir}/GROOT.md，
-// 响应携带 name/file/content 三字段。
-func TestAgentsHandler_DefinitionMainAgent(t *testing.T) {
-	home := t.TempDir()
-	want := "# GROOT.md\n\n主 Agent 定义"
-	if err := os.WriteFile(filepath.Join(home, "GROOT.md"), []byte(want), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	h := NewAgentsHandler(nil, nil, home, logger.NewNop())
-	rc := defRequest(h, agent.MainAgentName)
-
-	if got := rc.Response.StatusCode(); got != 200 {
-		t.Fatalf("expected 200, got %d body=%s", got, rc.Response.Body())
-	}
-	var resp types.AgentDefinitionResponse
-	if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Name != agent.MainAgentName || resp.File != "GROOT.md" || resp.Content != want {
-		t.Errorf("unexpected resp: %+v", resp)
-	}
-}
-
-// TestAgentsHandler_DefinitionSubAgent 验证已注册子 Agent 定义读取
-// {homeDir}/subagents/{name}/agent.md。
-func TestAgentsHandler_DefinitionSubAgent(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "subagents", "db-agent")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	want := "---\ndescription: 数据库专家\n---\n\n# 指令"
-	if err := os.WriteFile(filepath.Join(dir, "agent.md"), []byte(want), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	reg := agent.NewRegistryForTest(1)
-	reg.SetEntryForTest("db-agent", &agent.SubAgentEntry{Name: "db-agent", Description: "数据库专家"})
-	h := NewAgentsHandler(reg, nil, home, logger.NewNop())
-	rc := defRequest(h, "db-agent")
-
-	if got := rc.Response.StatusCode(); got != 200 {
-		t.Fatalf("expected 200, got %d body=%s", got, rc.Response.Body())
-	}
-	var resp types.AgentDefinitionResponse
-	if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Name != "db-agent" || resp.File != "agent.md" || resp.Content != want {
-		t.Errorf("unexpected resp: %+v", resp)
-	}
-}
-
-// TestAgentsHandler_DefinitionUnknownAgent 验证未注册 name 一律 404：
-//   - registry 非 nil 但未命中
-//   - registry 为 nil
-//
-// 该约束同时兜住路径穿越（如 name="../../etc"）——不查文件系统直接拒绝。
-func TestAgentsHandler_DefinitionUnknownAgent(t *testing.T) {
-	home := t.TempDir()
-	reg := agent.NewRegistryForTest(1)
-	h := NewAgentsHandler(reg, nil, home, logger.NewNop())
-
-	for _, name := range []string{"nonexistent", "../../etc"} {
-		rc := defRequest(h, name)
-		assertEnvelopeError(t, rc, 404, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
-	}
-
-	hNil := NewAgentsHandler(nil, nil, home, logger.NewNop())
-	rc := defRequest(hNil, "any-agent")
-	assertEnvelopeError(t, rc, 404, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
-}
-
-// TestAgentsHandler_DefinitionFileMissing 验证注册表命中但磁盘文件缺失时返回 404，
-// 不泄漏磁盘路径细节（message 为固定文案）。
+// TestAgentsHandler_DefinitionFileMissing 验证定义查看接口实时读盘：已注册 Agent 的定义文件
+// 被删除后返回 404，不泄漏磁盘路径细节（message 为固定文案）。
 func TestAgentsHandler_DefinitionFileMissing(t *testing.T) {
-	home := t.TempDir()
-	reg := agent.NewRegistryForTest(1)
-	reg.SetEntryForTest("ghost-agent", &agent.SubAgentEntry{Name: "ghost-agent", Description: "文件已被删"})
-	h := NewAgentsHandler(reg, nil, home, logger.NewNop())
+	reg := newTestRegistry(t, 1, map[string]string{"ghost-agent": "文件已被删"})
+	entry, _, ok := reg.Get("ghost-agent")
+	if !ok {
+		t.Fatal("ghost-agent is not registered")
+	}
+	if err := os.Remove(filepath.Join(entry.Dir, "agent.md")); err != nil {
+		t.Fatal(err)
+	}
+	h := NewAgentsHandler(reg, logger.NewNop())
 
 	rc := defRequest(h, "ghost-agent")
 	assertEnvelopeError(t, rc, 404, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
 
-	// 主 Agent 的 GROOT.md 缺失同样 404
+	// groot 的 agent.md 缺失同样 404
+	if err := os.Remove(filepath.Join(reg.Main().Dir, "agent.md")); err != nil {
+		t.Fatal(err)
+	}
 	rc2 := defRequest(h, agent.MainAgentName)
 	assertEnvelopeError(t, rc2, 404, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
+}
+
+// TestAgentsHandler_ListUsesLoadedDefinitions 验证 /agents 取注册表启动时加载的定义：
+// 启动后改写、删除 agent.md 或删除整个 Agent 目录，列表内容不变。
+func TestAgentsHandler_ListUsesLoadedDefinitions(t *testing.T) {
+	reg := newTestRegistryFromFiles(t, 1, map[string]string{
+		"a": "---\ndescription: 启动时的 A\nagents: [b]\n---\n正文\n",
+		"b": testAgentMD("启动时的 B"),
+		"c": testAgentMD("启动时的 C"),
+	})
+	h := NewAgentsHandler(reg, logger.NewNop())
+	before := serveAgentsList(t, h)
+
+	agentsDir := filepath.Dir(reg.Main().Dir)
+	if err := os.WriteFile(filepath.Join(agentsDir, "a", "agent.md"),
+		[]byte("---\ndescription: 改写后的 A\nagents: [c]\n---\n正文\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(agentsDir, "b", "agent.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(agentsDir, "c")); err != nil {
+		t.Fatal(err)
+	}
+
+	after := serveAgentsList(t, h)
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("list changed after agent.md was edited or removed:\n before: %+v\n after:  %+v", before, after)
+	}
+	if len(after.Agents) != 4 {
+		t.Fatalf("expected groot, a, b and c, got %+v", after.Agents)
+	}
+	a := after.Agents[1]
+	if a.Name != "a" || a.Description != "启动时的 A" || string(a.Agents) != `["b"]` {
+		t.Errorf("a = %s / %s / %s, want the startup description and agents [b]", a.Name, a.Description, a.Agents)
+	}
+}
+
+// agentsListBody 是 GET /agents 响应的原始形态：agents 字段保留原始 JSON，
+// 以便区分 [] 与 null。
+type agentsListBody struct {
+	Agents []struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Skills      json.RawMessage `json:"skills"`
+		Agents      json.RawMessage `json:"agents"`
+	} `json:"agents"`
+}
+
+func serveAgentsList(t *testing.T, h *AgentsHandler) agentsListBody {
+	t.Helper()
+	rc := app.NewContext(0)
+	rc.Request.Header.SetMethod(consts.MethodGet)
+	h.Serve(context.Background(), rc)
+	if got := rc.Response.StatusCode(); got != 200 {
+		t.Fatalf("expected 200, got %d body=%s", got, rc.Response.Body())
+	}
+	var body agentsListBody
+	if err := json.Unmarshal(rc.Response.Body(), &body); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, rc.Response.Body())
+	}
+	return body
+}
+
+// TestAgents_ListsGrootFirstWithDelegates 验证 /agents：groot 在首位、其余按名称升序；
+// groot 未写 description 时返回固定文案，写了则原样返回；每项的 agents 是解析后的可委派名单。
+func TestAgents_ListsGrootFirstWithDelegates(t *testing.T) {
+	reg := newTestRegistryFromFiles(t, 1, map[string]string{
+		"coder":  "---\ndescription: 写代码\nagents: [tester]\n---\n",
+		"tester": "---\ndescription: 跑测试\nagents: []\n---\n",
+	})
+	body := serveAgentsList(t, NewAgentsHandler(reg, logger.NewNop()))
+
+	if len(body.Agents) != 3 {
+		t.Fatalf("expected 3 agents, got %+v", body.Agents)
+	}
+	want := []struct{ name, description, agents string }{
+		{agent.MainAgentName, "默认 Agent", `["coder","tester"]`},
+		{"coder", "写代码", `["tester"]`},
+		{"tester", "跑测试", `[]`},
+	}
+	for i, w := range want {
+		got := body.Agents[i]
+		if got.Name != w.name || got.Description != w.description || string(got.Agents) != w.agents {
+			t.Errorf("Agents[%d] = {%s %s %s}, want {%s %s %s}", i,
+				got.Name, got.Description, got.Agents, w.name, w.description, w.agents)
+		}
+	}
+
+	// groot 写了 description 时原样返回
+	reg2 := newTestRegistryFromFiles(t, 1, map[string]string{
+		agent.MainAgentName: "---\ndescription: 总管\n---\n",
+	})
+	body2 := serveAgentsList(t, NewAgentsHandler(reg2, logger.NewNop()))
+	if len(body2.Agents) != 1 || body2.Agents[0].Description != "总管" {
+		t.Errorf("groot 的 description 应取自 agent.md，实际 %+v", body2.Agents)
+	}
+}
+
+// TestAgents_EmptyDelegatesIsEmptyArray 验证没有可委派对象时 agents 序列化为 [] 而不是 null。
+func TestAgents_EmptyDelegatesIsEmptyArray(t *testing.T) {
+	body := serveAgentsList(t, NewAgentsHandler(newTestRegistry(t, 1, nil), logger.NewNop()))
+	if len(body.Agents) != 1 {
+		t.Fatalf("expected only groot, got %+v", body.Agents)
+	}
+	if got := string(body.Agents[0].Agents); got != "[]" {
+		t.Errorf("agents = %s, want []", got)
+	}
+}
+
+// TestAgentsDefinition_ReadsAgentMd 验证定义接口对 groot 与其他 Agent 一样读取
+// 各自目录下的 agent.md，file 恒为 agent.md。
+func TestAgentsDefinition_ReadsAgentMd(t *testing.T) {
+	files := map[string]string{
+		agent.MainAgentName: "---\ndescription: 总管\n---\n\n默认 Agent 的指令\n",
+		"db-agent":          testAgentMD("数据库专家"),
+	}
+	h := NewAgentsHandler(newTestRegistryFromFiles(t, 1, files), logger.NewNop())
+
+	for name, want := range files {
+		rc := defRequest(h, name)
+		if got := rc.Response.StatusCode(); got != 200 {
+			t.Fatalf("%s: expected 200, got %d body=%s", name, got, rc.Response.Body())
+		}
+		var resp types.AgentDefinitionResponse
+		if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
+			t.Fatalf("%s: unmarshal: %v", name, err)
+		}
+		if resp.Name != name || resp.File != "agent.md" || resp.Content != want {
+			t.Errorf("%s: unexpected resp: %+v", name, resp)
+		}
+	}
+}
+
+// TestAgentsDefinition_UnknownReturns404 验证未注册的名称（含路径穿越写法）一律 404，
+// 注册表缺失时同样 404。
+func TestAgentsDefinition_UnknownReturns404(t *testing.T) {
+	h := NewAgentsHandler(newTestRegistry(t, 1, nil), logger.NewNop())
+	for _, name := range []string{"nonexistent", "../../etc", "../groot"} {
+		rc := defRequest(h, name)
+		assertEnvelopeError(t, rc, 404, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
+	}
+
+	rc := defRequest(NewAgentsHandler(nil, logger.NewNop()), "any-agent")
+	assertEnvelopeError(t, rc, 404, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
 }

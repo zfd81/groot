@@ -385,3 +385,19 @@ func TestRunPluginsInit_UsesExplicitPython(t *testing.T) {
 		}
 	}
 }
+
+// TestRunPluginsInit_HomeCreatedHintNamesUnifiedLayout 验证工作目录由本命令新建时，
+// 提示文案列出 groot init 负责准备的统一布局条目。
+func TestRunPluginsInit_HomeCreatedHintNamesUnifiedLayout(t *testing.T) {
+	homeDir := filepath.Join(t.TempDir(), "groot")
+	var out bytes.Buffer
+
+	if err := RunPluginsInit(homeDir, PluginsInitOptions{Runner: newPluginsFakeRunner(), Out: &out}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	want := "工作目录其余内容由 groot init 准备（agents/、logs/、bootstrap.yaml）\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("输出缺少 %q，实际输出:\n%s", want, out.String())
+	}
+}

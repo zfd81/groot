@@ -40,6 +40,7 @@ func defaultSubAgent() config.SubAgentConfig {
 		ExecTimeout:     "5m",
 		MaxTaskLength:   16000,
 		MaxResultLength: 8000,
+		MaxDepth:        3,
 	}
 }
 

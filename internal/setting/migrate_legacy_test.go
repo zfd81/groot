@@ -126,6 +126,7 @@ subagent:
   exec_timeout: 9m
   max_task_length: 1234
   max_result_length: 5678
+  max_depth: 4
 attachment:
   max_size: 200
   max_total_size: 500
@@ -195,7 +196,7 @@ message:
 		t.Fatalf("SubAgent: %v", err)
 	}
 	if sa.MaxConcurrency != 7 || sa.ExecTimeout != "9m" ||
-		sa.MaxTaskLength != 1234 || sa.MaxResultLength != 5678 {
+		sa.MaxTaskLength != 1234 || sa.MaxResultLength != 5678 || sa.MaxDepth != 4 {
 		t.Errorf("subagent = %+v", sa)
 	}
 

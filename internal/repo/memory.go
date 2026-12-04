@@ -44,12 +44,14 @@ type ChatRecord struct {
 	Result      string    `json:"result"`
 	Status      string    `json:"status"`
 	// Deprecated: use DurationMs. Duration = DurationMs/1000 for API backward compat.
-	Duration         int    `json:"duration"`
-	DurationMs       int64  `json:"duration_ms"`
-	Caller           string `json:"caller"`
-	Steps            []Step `json:"steps"`
-	AgentName        string `json:"agent_name,omitempty"`
-	ParentChatID     string `json:"parent_chat_id,omitempty"`
+	Duration     int    `json:"duration"`
+	DurationMs   int64  `json:"duration_ms"`
+	Caller       string `json:"caller"`
+	Steps        []Step `json:"steps"`
+	AgentName    string `json:"agent_name,omitempty"`
+	ParentChatID string `json:"parent_chat_id,omitempty"`
+	// RootChatID 为所属委派树根记录的 chat_id；根记录自身等于 ChatID。
+	RootChatID       string `json:"root_chat_id,omitempty"`
 	Model            string `json:"model,omitempty"`
 	PromptTokens     int    `json:"prompt_tokens,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"`
@@ -74,6 +76,9 @@ type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
+
+// TokenSum 为一棵委派树内全部执行记录的 token 合计。
+type TokenSum struct{ Prompt, Completion, Total int }
 
 // SearchHit 为一条搜索命中的原始数据：命中的轮次及其全文字段。
 // 摘要（snippet）截取由上层 memory.Manager 完成，repo 只返回原文。
@@ -105,11 +110,20 @@ type MemoryRepo interface {
 	// CountSessions 返回与 ListSessions 相同过滤条件下的会话总数。
 	CountSessions(ctx context.Context, owner *SessionOwner) (int, error)
 	// SaveChat saves a top-level record (including direct Solo), persists an
-	// empty ParentChatID, and advances the session round.
+	// empty ParentChatID, and advances the session round. It is equivalent to
+	// SaveChatTree(rec, nil).
 	SaveChat(ctx context.Context, rec *ChatRecord) error
-	// SaveChildChatRecord preserves the supplied parent ID and round, without
-	// advancing the session round. ParentChatID is required.
-	SaveChildChatRecord(ctx context.Context, rec *ChatRecord) error
+	// SaveChatTree 在一个事务内保存一棵委派树：root 以会话当前轮次加一写入，
+	// parent_chat_id 为空，root_chat_id 为自身 ChatID；children 沿用根记录的轮次，
+	// root_chat_id 为 root.ChatID，parent_chat_id 取记录自带的值（必填）。
+	// 会话轮次只推进一次。任一插入冲突返回 ErrConflict 且整棵树都不写入；
+	// 会话不存在返回 ErrNotFound。
+	SaveChatTree(ctx context.Context, root *ChatRecord, children []*ChatRecord) error
+	// ListExecutions 返回 root_chat_id 等于 rootChatID 的全部记录（根记录与各级
+	// 委派记录），按 started_at、chat_id 升序。
+	ListExecutions(ctx context.Context, rootChatID string) ([]*ChatRecord, error)
+	// SumExecutionTokens 返回 ListExecutions 同一条件下的 token 合计（SQL SUM）。
+	SumExecutionTokens(ctx context.Context, rootChatID string) (TokenSum, error)
 	GetChat(ctx context.Context, chatID string) (*ChatRecord, error)
 	// GetLatestChat returns only the latest completed top-level record.
 	GetLatestChat(ctx context.Context, sessionID string) (*ChatRecord, error)

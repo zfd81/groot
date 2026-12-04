@@ -9,7 +9,8 @@
  *   3. 扩展字段 session_id / agent_name / user 出现在请求体顶层
  *   4. 非流式响应顶层的 session_id 能被客户端读到
  *   5. 流式每个 chunk 顶层的 session_id 能被客户端读到
- *   6. HTTP 400 错误体抛出 com.openai.errors.BadRequestException，且能取到 message
+ *   6. 流式只把顶层执行者的正文作为增量文本，工具结果与被委派 Agent 的输出不计入
+ *   7. HTTP 400 错误体抛出 com.openai.errors.BadRequestException，且能取到 message
  *
  * Usage:
  *   cd examples/java
@@ -53,6 +54,21 @@ class GrootClientTest {
         return "data: " + chunk("{\"role\":\"assistant\"}", null, sessionId) + "\n\n"
                 + "data: " + chunk("{\"content\":\"你好\"}", null, sessionId) + "\n\n"
                 + "data: " + chunk("{\"content\":\"，世界\"}", null, sessionId) + "\n\n"
+                + "data: " + chunk("{}", "stop", sessionId) + "\n\n"
+                + "data: [DONE]\n\n";
+    }
+
+    /** 含一次委派的流：被委派 Agent 的输出、call_agent 的工具结果、顶层执行者的最终回答。 */
+    private static String sseWithDelegation(String sessionId) {
+        String delegated = "\"agent_name\":\"weather\","
+                + "\"chat_id\":\"chatcmpl-test_103002118_k3f9_weather\","
+                + "\"parent_chat_id\":\"chatcmpl-test\"";
+        return "data: " + chunk("{\"role\":\"assistant\",\"content\":\"北京今天晴。\"," + delegated + "}", null, sessionId) + "\n\n"
+                + "data: " + chunk("{" + delegated + "}", "stop", sessionId) + "\n\n"
+                + "data: " + chunk("{\"role\":\"tool\",\"tool_call_id\":\"call_d1\",\"tool_name\":\"call_agent\","
+                        + "\"content\":\"北京今天晴。\",\"error\":false}", null, sessionId) + "\n\n"
+                + "data: " + chunk("{\"role\":\"assistant\",\"content\":\"北京今天\"}", null, sessionId) + "\n\n"
+                + "data: " + chunk("{\"role\":\"assistant\",\"content\":\"天气晴朗。\"}", null, sessionId) + "\n\n"
                 + "data: " + chunk("{}", "stop", sessionId) + "\n\n"
                 + "data: [DONE]\n\n";
     }
@@ -211,6 +227,33 @@ class GrootClientTest {
         JsonNode body = readBody(takeRequest());
         assertTrue(body.get("stream").asBoolean());
         assertEquals("alice", body.get("user").asText());
+    }
+
+    @Test
+    void testChatStreamExcludesToolResultsAndDelegatedOutput() {
+        server.enqueue(new MockResponse()
+                .setBody(sseWithDelegation("s1"))
+                .addHeader("Content-Type", "text/event-stream"));
+
+        final List<String> deltas = new ArrayList<>();
+        final List<String> sessionIds = new ArrayList<>();
+        final String[] full = new String[1];
+
+        client.chatStream("test-model", "北京天气", null, null, new GrootClient.StreamListener() {
+            @Override
+            public void onDelta(String delta) { deltas.add(delta); }
+
+            @Override
+            public void onSessionId(String sessionId) { sessionIds.add(sessionId); }
+
+            @Override
+            public void onComplete(String fullText) { full[0] = fullText; }
+        });
+
+        assertEquals("北京今天天气晴朗。", full[0]);
+        assertEquals("北京今天天气晴朗。", String.join("", deltas));
+        // 被排除的 chunk 照常回调 session_id
+        assertEquals("s1", sessionIds.get(0));
     }
 
     @Test

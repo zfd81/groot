@@ -2,41 +2,41 @@ package sync
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
-func TestSyncableRoots(t *testing.T) {
-	roots := SyncableResourceRoots
-	if len(roots) != 4 {
-		t.Fatalf("expected 4 roots, got %d", len(roots))
+// TestValidateSyncPath_AgentsRootOnly 锁定白名单根只有 agents：
+// 根级的 skills / mcp / subagents、根级定义文件与节点本地配置都不在同步范围内。
+func TestValidateSyncPath_AgentsRootOnly(t *testing.T) {
+	accepted := []string{
+		"agents",
+		"agents/a",
+		"agents/a/agent.md",
+		"agents/a/mcp/x.json",
+		"agents/a/skills",
 	}
-	for _, r := range []string{"skills", "subagents", "mcp", "GROOT.md"} {
-		found := false
-		for _, root := range roots {
-			if root == r {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("missing root: %s", r)
+	for _, p := range accepted {
+		if err := ValidateSyncPath(p); err != nil {
+			t.Errorf("ValidateSyncPath(%q) = %v, want nil", p, err)
 		}
 	}
-}
 
-func TestValidateSyncPath_WhitelistRoot(t *testing.T) {
-	// config.yaml 已退出同步白名单（配置改经数据库配置表共享），必须被拒绝
-	if err := ValidateSyncPath("config.yaml"); err == nil || !errors.Is(err, ErrInvalidPath) {
-		t.Errorf("expected ErrInvalidPath for config.yaml, got %v", err)
+	rejected := []string{
+		"skills/x",
+		"mcp/x.json",
+		"subagents/a",
+		"GROOT.md",
+		"bootstrap.yaml",
+		"config.yaml",
+		"agentsfoo/a",
+		"agents/../bootstrap.yaml",
+		"../etc/passwd",
 	}
-	if err := ValidateSyncPath("skills"); err != nil {
-		t.Errorf("expected nil, got %v", err)
-	}
-	if err := ValidateSyncPath("skills/weather"); err != nil {
-		t.Errorf("expected nil, got %v", err)
-	}
-	if err := ValidateSyncPath("subagents/db-agent/agent.md"); err != nil {
-		t.Errorf("expected nil, got %v", err)
+	for _, p := range rejected {
+		if err := ValidateSyncPath(p); err == nil || !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("ValidateSyncPath(%q) = %v, want ErrInvalidPath", p, err)
+		}
 	}
 }
 
@@ -49,13 +49,25 @@ func TestValidateSyncPath_Rejected(t *testing.T) {
 	}
 }
 
-func TestValidateSyncPath_SkillFileDirect(t *testing.T) {
-	// 禁止直接操作 skill 目录下的单个文件
-	if err := ValidateSyncPath("skills/weather/SKILL.md"); err == nil {
-		t.Error("expected error for direct skill file path")
+// TestValidateSyncPath_SkillFileInsideAgentRejected 锁定 skill 必须整目录操作：
+// skill 目录内的任何路径被拒绝，错误文本指向应当操作的 skill 目录。
+func TestValidateSyncPath_SkillFileInsideAgentRejected(t *testing.T) {
+	for _, p := range []string{
+		"agents/a/skills/s/SKILL.md",
+		"agents/a/skills/s/scripts/run.sh",
+	} {
+		err := ValidateSyncPath(p)
+		if err == nil {
+			t.Errorf("ValidateSyncPath(%q) = nil, want error", p)
+			continue
+		}
+		if !strings.Contains(err.Error(), `"agents/a/skills/s"`) {
+			t.Errorf("error for %q should point at \"agents/a/skills/s\", got: %v", p, err)
+		}
 	}
-	if err := ValidateSyncPath("subagents/db-agent/skills/sql/SKILL.md"); err == nil {
-		t.Error("expected error for direct subagent skill file path")
+
+	if err := ValidateSyncPath("agents/a/skills/s"); err != nil {
+		t.Errorf("ValidateSyncPath(skill dir) = %v, want nil", err)
 	}
 }
 
@@ -63,7 +75,7 @@ func TestValidateSyncPath_SkillFileDirect(t *testing.T) {
 // errors.Is(err, ErrInvalidPath) 识别（HTTP handler 依赖它映射 400），
 // 且用户可见文本不含哨兵消息（CLI 直接打印 err.Error()）。
 func TestValidateSyncPath_SentinelErr(t *testing.T) {
-	cases := []string{"", "../etc/passwd", "env.yaml", "skills/weather/SKILL.md"}
+	cases := []string{"", "../etc/passwd", "env.yaml", "agents/a/skills/s/SKILL.md"}
 	for _, p := range cases {
 		err := ValidateSyncPath(p)
 		if err == nil {

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/cloudwego/eino/adk"
-	einoskill "github.com/cloudwego/eino/adk/middlewares/skill"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"go.uber.org/zap"
 
@@ -19,7 +17,6 @@ import (
 	"github.com/zfd81/groot/internal/lifecycle"
 	"github.com/zfd81/groot/internal/llm"
 	"github.com/zfd81/groot/internal/logger"
-	"github.com/zfd81/groot/internal/mcp"
 	"github.com/zfd81/groot/internal/memory"
 	"github.com/zfd81/groot/internal/plugin"
 	"github.com/zfd81/groot/internal/ratelimit"
@@ -42,11 +39,8 @@ func NewServer(
 	log *logger.Logger,
 	mem *memory.Manager,
 	runtime *agent.RuntimeState,
-	skillBackend einoskill.Backend,
-	skillMiddleware adk.ChatModelAgentMiddleware,
-	mcpMgr *mcp.Manager,
 	exec *agent.Executor,
-	subAgentReg *agent.SubAgentRegistry,
+	registry *agent.AgentRegistry,
 	scheduleMgr **schedule.Manager,
 	users repo.UserRepo,
 	models *llm.ModelService,
@@ -100,7 +94,9 @@ func NewServer(
 	rateLimitMW := middleware.NewRateLimitMiddleware(rateLimiter)
 
 	// Create handlers
-	chatH := handler.NewChatHandler(mem, runtime, exec, mcpMgr, subAgentReg, models, settings, log)
+	// groot 的 skill 后端与 MCP 管理器：健康检查读取它们
+	mainAgent := registry.Main()
+	chatH := handler.NewChatHandler(mem, runtime, exec, registry, models, settings, log)
 	statusH := handler.NewStatusHandler(runtime, mem)
 	detailH := handler.NewDetailHandler(mem)
 	// 集群消息服务未挂接时 sender 必须是 nil 接口，而不是包着 nil 指针的非空接口
@@ -111,7 +107,7 @@ func NewServer(
 	canceller := agent.NewClusterCanceller(runtime, cancelSender, othersAliveProbe(members, clusterInst.RegID, memberAliveTimeout))
 	stopH := handler.NewStopHandler(canceller, mem, log)
 	sessionH := handler.NewSessionHandler(mem, runtime, canceller)
-	healthH := handler.NewHealthHandler(cfg, homeDir, skillBackend, mcpMgr, mem, runtime, models, log, role.ProcessMode())
+	healthH := handler.NewHealthHandler(cfg, homeDir, mainAgent.SkillBK, mainAgent.MCPManager, mem, runtime, models, log, role.ProcessMode())
 
 	// Python 插件集成：权限解析器供鉴权中间件使用，状态来源供健康检查使用。
 	// manager 为 nil 时保持默认权限、健康检查不含 plugins 项。
@@ -119,9 +115,9 @@ func NewServer(
 		authMW.SetPluginPermissionResolver(pluginMgr)
 		healthH.SetPluginStatusProvider(pluginMgr)
 	}
-	skillsH := handler.NewSkillsHandler(skillBackend, subAgentReg, log)
-	agentsH := handler.NewAgentsHandler(subAgentReg, skillBackend, homeDir, log)
-	toolsH := handler.NewToolsHandler(mcpMgr, subAgentReg, log)
+	skillsH := handler.NewSkillsHandler(registry, log)
+	agentsH := handler.NewAgentsHandler(registry, log)
+	toolsH := handler.NewToolsHandler(registry, log)
 	modelsH := handler.NewModelsHandler(models, settings, log)
 	modelsPublicH := handler.NewModelsPublicHandler(models, log)
 	scheduleH := handler.NewScheduleHandler(scheduleMgr, settings, log)
@@ -151,7 +147,7 @@ func NewServer(
 	settingH := handler.NewSettingHandler(handler.SettingHandlerDeps{
 		Settings: settings,
 		Models:   models,
-		Registry: subAgentReg,
+		Registry: registry,
 		Limiter:  rateLimiter,
 		Log:      log,
 	})

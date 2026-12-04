@@ -32,13 +32,13 @@ func TestSyncManager_Diff_NoFiles(t *testing.T) {
 func TestSyncManager_Push_SingleFile(t *testing.T) {
 	mgr, homeDir, remoteDir := newTestManager(t)
 
-	os.WriteFile(filepath.Join(homeDir, "GROOT.md"), []byte("# GROOT\n"), 0644)
+	makeFile(t, homeDir, "agents/groot/agent.md", "# GROOT\n")
 
-	if err := mgr.Push([]string{"GROOT.md"}); err != nil {
+	if err := mgr.Push([]string{"agents/groot/agent.md"}); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 
-	remote := filepath.Join(remoteDir, "GROOT.md")
+	remote := filepath.Join(remoteDir, "agents", "groot", "agent.md")
 	data, err := os.ReadFile(remote)
 	if err != nil {
 		t.Fatalf("remote file not found after push: %v", err)
@@ -52,14 +52,14 @@ func TestSyncManager_Push_MirrorDelete(t *testing.T) {
 	mgr, homeDir, remoteDir := newTestManager(t)
 
 	// 远端有文件,本地没有 → push 应该删除远端
-	os.MkdirAll(filepath.Join(remoteDir, "mcp"), 0755)
-	os.WriteFile(filepath.Join(remoteDir, "mcp", "old.json"), []byte("{}"), 0644)
+	os.MkdirAll(filepath.Join(remoteDir, "agents", "groot", "mcp"), 0755)
+	os.WriteFile(filepath.Join(remoteDir, "agents", "groot", "mcp", "old.json"), []byte("{}"), 0644)
 
-	if err := mgr.Push([]string{"mcp"}); err != nil {
+	if err := mgr.Push([]string{"agents/groot/mcp"}); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 
-	_, err := os.Stat(filepath.Join(remoteDir, "mcp", "old.json"))
+	_, err := os.Stat(filepath.Join(remoteDir, "agents", "groot", "mcp", "old.json"))
 	if !os.IsNotExist(err) {
 		t.Error("expected remote file to be deleted after push mirror")
 	}
@@ -69,13 +69,13 @@ func TestSyncManager_Push_MirrorDelete(t *testing.T) {
 func TestSyncManager_Pull_SingleFile(t *testing.T) {
 	mgr, homeDir, remoteDir := newTestManager(t)
 
-	os.WriteFile(filepath.Join(remoteDir, "GROOT.md"), []byte("# GROOT\n"), 0644)
+	makeFile(t, remoteDir, "agents/groot/agent.md", "# GROOT\n")
 
-	if err := mgr.Pull([]string{"GROOT.md"}); err != nil {
+	if err := mgr.Pull([]string{"agents/groot/agent.md"}); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
 
-	local := filepath.Join(homeDir, "GROOT.md")
+	local := filepath.Join(homeDir, "agents", "groot", "agent.md")
 	data, err := os.ReadFile(local)
 	if err != nil {
 		t.Fatalf("local file not found after pull: %v", err)
@@ -89,21 +89,21 @@ func TestSyncManager_Pull_PhaseABeforePhaseB(t *testing.T) {
 	mgr, homeDir, remoteDir := newTestManager(t)
 
 	// 远端有 new.md,本地有 old.md → pull 应先写 new.md 再删 old.md
-	os.MkdirAll(filepath.Join(remoteDir, "mcp"), 0755)
-	os.WriteFile(filepath.Join(remoteDir, "mcp", "new.json"), []byte(`{"new":true}`), 0644)
-	os.MkdirAll(filepath.Join(homeDir, "mcp"), 0755)
-	os.WriteFile(filepath.Join(homeDir, "mcp", "old.json"), []byte(`{"old":true}`), 0644)
+	os.MkdirAll(filepath.Join(remoteDir, "agents", "groot", "mcp"), 0755)
+	os.WriteFile(filepath.Join(remoteDir, "agents", "groot", "mcp", "new.json"), []byte(`{"new":true}`), 0644)
+	os.MkdirAll(filepath.Join(homeDir, "agents", "groot", "mcp"), 0755)
+	os.WriteFile(filepath.Join(homeDir, "agents", "groot", "mcp", "old.json"), []byte(`{"old":true}`), 0644)
 
-	if err := mgr.Pull([]string{"mcp"}); err != nil {
+	if err := mgr.Pull([]string{"agents/groot/mcp"}); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
 
 	// new.json 应存在
-	if _, err := os.Stat(filepath.Join(homeDir, "mcp", "new.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(homeDir, "agents", "groot", "mcp", "new.json")); err != nil {
 		t.Error("expected new.json after pull")
 	}
 	// old.json 应被删除
-	if _, err := os.Stat(filepath.Join(homeDir, "mcp", "old.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(homeDir, "agents", "groot", "mcp", "old.json")); !os.IsNotExist(err) {
 		t.Error("expected old.json to be removed after pull mirror")
 	}
 }
@@ -112,19 +112,19 @@ func TestSyncManager_Pull_CleanTmpFiles(t *testing.T) {
 	mgr, homeDir, remoteDir := newTestManager(t)
 
 	// 模拟上次 pull 崩溃留下 .tmp 残留
-	os.MkdirAll(filepath.Join(homeDir, "skills", "weather"), 0755)
-	os.WriteFile(filepath.Join(homeDir, "skills", "weather", "SKILL.md.tmp"), []byte("stale"), 0644)
+	os.MkdirAll(filepath.Join(homeDir, "agents", "groot", "skills", "weather"), 0755)
+	os.WriteFile(filepath.Join(homeDir, "agents", "groot", "skills", "weather", "SKILL.md.tmp"), []byte("stale"), 0644)
 
-	// 远端有 skills/weather/SKILL.md
-	os.MkdirAll(filepath.Join(remoteDir, "skills", "weather"), 0755)
-	os.WriteFile(filepath.Join(remoteDir, "skills", "weather", "SKILL.md"), []byte("fresh"), 0644)
+	// 远端有 agents/groot/skills/weather/SKILL.md
+	os.MkdirAll(filepath.Join(remoteDir, "agents", "groot", "skills", "weather"), 0755)
+	os.WriteFile(filepath.Join(remoteDir, "agents", "groot", "skills", "weather", "SKILL.md"), []byte("fresh"), 0644)
 
-	if err := mgr.Pull([]string{"skills"}); err != nil {
+	if err := mgr.Pull([]string{"agents/groot/skills"}); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
 
 	// .tmp 文件应被清理
-	tmpPath := filepath.Join(homeDir, "skills", "weather", "SKILL.md.tmp")
+	tmpPath := filepath.Join(homeDir, "agents", "groot", "skills", "weather", "SKILL.md.tmp")
 	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
 		t.Error("expected .tmp file to be cleaned before pull")
 	}
@@ -150,14 +150,14 @@ func TestNewSyncManager_LocalMode_Disabled(t *testing.T) {
 func TestSyncManager_Push_IdempotentAfterPush(t *testing.T) {
 	mgr, homeDir, _ := newTestManager(t)
 
-	makeFile(t, homeDir, "GROOT.md", "# v1\n")
+	makeFile(t, homeDir, "agents/groot/agent.md", "# v1\n")
 
-	if err := mgr.Push([]string{"GROOT.md"}); err != nil {
+	if err := mgr.Push([]string{"agents/groot/agent.md"}); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 
 	// push 完立即 diff,应当 IsEmpty
-	d, err := mgr.Diff([]string{"GROOT.md"})
+	d, err := mgr.Diff([]string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("Diff: %v", err)
 	}
@@ -168,74 +168,188 @@ func TestSyncManager_Push_IdempotentAfterPush(t *testing.T) {
 
 // TestPull_RemovesEmptyParentDirsButKeepsWhitelistRoot 验证 pull 镜像删除本地文件后,
 // 变空的中间目录被一并清理(否则工作空间面板会显示空壳目录),
-// 但白名单根目录本身必须保留。
+// 清理止于 Agent 的固定目录:默认 Agent 的 skills/ 由运行时按固定名称读取,必须保留;
+// 白名单根目录本身同样保留。
 func TestPull_RemovesEmptyParentDirsButKeepsWhitelistRoot(t *testing.T) {
 	home := t.TempDir()
 	r := newDiffTestRepo(t)
 
 	// 本地独有 → pull 时应删除;删完后 weather/ 变空也应清理
-	makeFile(t, home, "skills/weather/SKILL.md", "local only")
+	makeFile(t, home, "agents/groot/skills/weather/SKILL.md", "local only")
 
 	m := NewSyncManager(home, r)
 	if err := m.Pull(nil); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(home, "skills", "weather", "SKILL.md")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(home, "agents", "groot", "skills", "weather", "SKILL.md")); !os.IsNotExist(err) {
 		t.Fatalf("file should be deleted, stat err = %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, "skills", "weather")); !os.IsNotExist(err) {
-		t.Fatalf("empty dir skills/weather should be cleaned, stat err = %v", err)
+	if _, err := os.Stat(filepath.Join(home, "agents", "groot", "skills", "weather")); !os.IsNotExist(err) {
+		t.Fatalf("empty dir agents/groot/skills/weather should be cleaned, stat err = %v", err)
+	}
+	// 向上清理止于默认 Agent 的 skills/
+	if _, err := os.Stat(filepath.Join(home, "agents", "groot", "skills")); err != nil {
+		t.Fatalf("agents/groot/skills must be kept: %v", err)
 	}
 	// 白名单根目录必须保留
-	if _, err := os.Stat(filepath.Join(home, "skills")); err != nil {
-		t.Fatalf("whitelist root skills/ must be kept: %v", err)
+	if _, err := os.Stat(filepath.Join(home, "agents")); err != nil {
+		t.Fatalf("whitelist root agents/ must be kept: %v", err)
 	}
+}
+
+// assertDirKept 断言 home 下的相对路径仍是目录。
+func assertDirKept(t *testing.T, home, rel string) {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(home, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Errorf("%s must be kept: %v", rel, err)
+		return
+	}
+	if !info.IsDir() {
+		t.Errorf("%s must remain a directory", rel)
+	}
+}
+
+// assertGone 断言 home 下的相对路径已不存在。
+func assertGone(t *testing.T, home, rel string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(home, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+		t.Errorf("%s should be removed, stat err = %v", rel, err)
+	}
+}
+
+// TestPull_KeepsAgentDirsWhenLastSkillDeleted 验证 Agent 仍然存在(agent.md 在)时,
+// pull 删掉它的最后一个 skill 与最后一个 MCP 配置后,skills/ 与 mcp/ 目录保留:
+// 运行时按固定名称读取这两个目录。skill 自己的目录照常清理。
+func TestPull_KeepsAgentDirsWhenLastSkillDeleted(t *testing.T) {
+	mgr, home, _ := newTestManager(t)
+
+	makeFile(t, home, "agents/db-agent/agent.md", "# db\n")
+	if err := mgr.Push([]string{"agents/db-agent/agent.md"}); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	// 本地独有 → pull 时镜像删除
+	makeFile(t, home, "agents/db-agent/skills/sql/SKILL.md", "local only")
+	makeFile(t, home, "agents/db-agent/mcp/pg.json", "{}")
+
+	if err := mgr.Pull(nil); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+
+	assertGone(t, home, "agents/db-agent/skills/sql")
+	assertGone(t, home, "agents/db-agent/mcp/pg.json")
+	assertDirKept(t, home, "agents/db-agent/skills")
+	assertDirKept(t, home, "agents/db-agent/mcp")
+	if _, err := os.Stat(filepath.Join(home, "agents", "db-agent", "agent.md")); err != nil {
+		t.Errorf("agent.md must be kept: %v", err)
+	}
+}
+
+// TestPull_RemovesWholeDeletedAgentDir 验证远端整体删除一个非默认 Agent 后,
+// pull 把它的目录连同空的 mcp/、skills/ 一并清理。两种删除顺序都要成立:
+// agent.md 先于或后于资源文件被删除。
+func TestPull_RemovesWholeDeletedAgentDir(t *testing.T) {
+	home := t.TempDir()
+	r := newDiffTestRepo(t)
+
+	makeFile(t, home, "agents/db-agent/agent.md", "local only")
+	makeFile(t, home, "agents/db-agent/mcp/pg.json", "{}")
+	makeFile(t, home, "agents/db-agent/skills/sql/SKILL.md", "local only")
+	// agent.md 排在 mcp/、skills/ 之前;zz-agent 的 a-first 让资源文件排在 agent.md 之前
+	makeFile(t, home, "agents/zz-agent/a-first/x.md", "local only")
+	makeFile(t, home, "agents/zz-agent/agent.md", "local only")
+	makeFile(t, home, "agents/zz-agent/skills/sql/SKILL.md", "local only")
+	if err := os.MkdirAll(filepath.Join(home, "agents", "zz-agent", "mcp"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewSyncManager(home, r)
+	if err := m.Pull(nil); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+
+	assertGone(t, home, "agents/db-agent")
+	assertGone(t, home, "agents/zz-agent")
+	assertDirKept(t, home, "agents")
+}
+
+// TestPull_KeepsGrootDirsWhenEmptied 验证默认 Agent 的目录及其 mcp/、skills/
+// 在被 pull 掏空后仍然保留,即使 agent.md 也被删除。
+func TestPull_KeepsGrootDirsWhenEmptied(t *testing.T) {
+	home := t.TempDir()
+	r := newDiffTestRepo(t)
+
+	makeFile(t, home, "agents/groot/agent.md", "local only")
+	makeFile(t, home, "agents/groot/mcp/pg.json", "{}")
+	makeFile(t, home, "agents/groot/skills/weather/SKILL.md", "local only")
+
+	m := NewSyncManager(home, r)
+	if err := m.Pull(nil); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+
+	assertGone(t, home, "agents/groot/agent.md")
+	assertGone(t, home, "agents/groot/mcp/pg.json")
+	assertGone(t, home, "agents/groot/skills/weather")
+	assertDirKept(t, home, "agents/groot")
+	assertDirKept(t, home, "agents/groot/mcp")
+	assertDirKept(t, home, "agents/groot/skills")
 }
 
 // TestPull_KeepsNonEmptyParentDir 验证目录内还有同步范围外的文件时不清理该目录。
 //
-// 用 subagents/ 下的具体文件而非 skills/ 下的:ValidateSyncPath 禁止直接指定
-// skill 目录内的单个文件(必须整目录操作),所以 skills/weather/SKILL.md
+// 用 Agent 目录下的 agent.md 而非 skill 目录内的文件:ValidateSyncPath 禁止直接指定
+// skill 目录内的单个文件(必须整目录操作),所以 agents/db-agent/skills/sql/SKILL.md
 // 作为 Pull 参数会直接被校验拦下,测不到清理逻辑。
 func TestPull_KeepsNonEmptyParentDir(t *testing.T) {
 	home := t.TempDir()
 	r := newDiffTestRepo(t)
 
-	makeFile(t, home, "subagents/db-agent/agent.md", "local only")
-	makeFile(t, home, "subagents/db-agent/keep.md", "sibling")
+	makeFile(t, home, "agents/db-agent/agent.md", "local only")
+	makeFile(t, home, "agents/db-agent/keep.md", "sibling")
 
 	// 只拉取被删的那个文件,兄弟文件不在同步范围内时目录应保留
 	m := NewSyncManager(home, r)
-	if err := m.Pull([]string{"subagents/db-agent/agent.md"}); err != nil {
+	if err := m.Pull([]string{"agents/db-agent/agent.md"}); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(home, "subagents", "db-agent", "agent.md")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(home, "agents", "db-agent", "agent.md")); !os.IsNotExist(err) {
 		t.Fatalf("file should be deleted, stat err = %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, "subagents", "db-agent")); err != nil {
+	if _, err := os.Stat(filepath.Join(home, "agents", "db-agent")); err != nil {
 		t.Fatalf("dir with remaining sibling must be kept: %v", err)
 	}
 }
 
-// TestPull_NeverRemovesHomeDir 是最坏情况的防线:直接位于 HOME 根下的白名单文件
-// 被镜像删除后,HOME 目录自身绝不能被清理掉(清理逻辑写错会删掉整个 ~/.groot)。
+// TestPull_NeverRemovesHomeDir 是最坏情况的防线:镜像删除掏空整个同步范围后,
+// 白名单根与 HOME 目录自身绝不能被清理掉(清理逻辑写错会删掉整个 ~/.groot)。
 func TestPull_NeverRemovesHomeDir(t *testing.T) {
 	home := t.TempDir()
 	r := newDiffTestRepo(t)
 
-	// GROOT.md 位于 HOME 根下,删除后 HOME 变空
-	makeFile(t, home, "GROOT.md", "local only")
+	// HOME 下只有这一个文件,删除后 agents/ 之下全部变空
+	makeFile(t, home, "agents/db-agent/agent.md", "local only")
 
 	m := NewSyncManager(home, r)
 	if err := m.Pull(nil); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(home, "GROOT.md")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(home, "agents", "db-agent", "agent.md")); !os.IsNotExist(err) {
 		t.Fatalf("file should be deleted, stat err = %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(home, "agents")); err != nil {
+		t.Fatalf("whitelist root agents/ must be kept: %v", err)
+	}
+
+	// 从白名单根、HOME 自身起清理都必须是空操作,哪怕目录是空的。
+	pruneEmptyDirs(home, filepath.Join(home, "agents"))
+	if err := os.Remove(filepath.Join(home, "agents")); err != nil {
+		t.Fatalf("whitelist root agents/ must survive pruning: %v", err)
+	}
+	pruneEmptyDirs(home, home)
 	info, err := os.Stat(home)
 	if err != nil {
 		t.Fatalf("HOME dir must never be removed: %v", err)
@@ -246,8 +360,8 @@ func TestPull_NeverRemovesHomeDir(t *testing.T) {
 }
 
 // TestPull_RemovesNestedEmptyDirsUpToWhitelistRoot 验证清理是逐级向上进行的,
-// 而不是只删一层:subagents/db-agent/skills/sql/ 下的文件被镜像删除后,
-// sql/、skills/、db-agent/ 三级空目录都应清理,白名单根 subagents/ 保留。
+// 而不是只删一层:agents/db-agent/skills/sql/ 下的文件被镜像删除后,
+// sql/、skills/、db-agent/ 三级空目录都应清理,白名单根 agents/ 保留。
 //
 // 这条路径同时是「清理到 HOME 边界」的场景,所以末尾也断言 HOME 仍存在:
 // 逐级向上时 HOME 是靠白名单根判据保住的,与 TestPull_NeverRemovesHomeDir
@@ -256,7 +370,7 @@ func TestPull_RemovesNestedEmptyDirsUpToWhitelistRoot(t *testing.T) {
 	home := t.TempDir()
 	r := newDiffTestRepo(t)
 
-	makeFile(t, home, "subagents/db-agent/skills/sql/SKILL.md", "local only")
+	makeFile(t, home, "agents/db-agent/skills/sql/SKILL.md", "local only")
 
 	// Pull(nil) 走全白名单,绕过显式路径校验
 	m := NewSyncManager(home, r)
@@ -265,10 +379,10 @@ func TestPull_RemovesNestedEmptyDirsUpToWhitelistRoot(t *testing.T) {
 	}
 
 	for _, rel := range []string{
-		"subagents/db-agent/skills/sql/SKILL.md",
-		"subagents/db-agent/skills/sql",
-		"subagents/db-agent/skills",
-		"subagents/db-agent",
+		"agents/db-agent/skills/sql/SKILL.md",
+		"agents/db-agent/skills/sql",
+		"agents/db-agent/skills",
+		"agents/db-agent",
 	} {
 		p := filepath.Join(home, filepath.FromSlash(rel))
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -276,8 +390,8 @@ func TestPull_RemovesNestedEmptyDirsUpToWhitelistRoot(t *testing.T) {
 		}
 	}
 	// 白名单根目录必须保留
-	if _, err := os.Stat(filepath.Join(home, "subagents")); err != nil {
-		t.Fatalf("whitelist root subagents/ must be kept: %v", err)
+	if _, err := os.Stat(filepath.Join(home, "agents")); err != nil {
+		t.Fatalf("whitelist root agents/ must be kept: %v", err)
 	}
 	// HOME 永不删除
 	info, err := os.Stat(home)
@@ -294,14 +408,14 @@ func TestSyncManager_Pull_IdempotentAfterPull(t *testing.T) {
 	mgr, homeDir, remoteDir := newTestManager(t)
 
 	// 远端有文件,本地没有
-	makeFile(t, remoteDir, "GROOT.md", "# v1\n")
+	makeFile(t, remoteDir, "agents/groot/agent.md", "# v1\n")
 
-	if err := mgr.Pull([]string{"GROOT.md"}); err != nil {
+	if err := mgr.Pull([]string{"agents/groot/agent.md"}); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
 
 	// pull 完立即 diff,应当 IsEmpty
-	d, err := mgr.Diff([]string{"GROOT.md"})
+	d, err := mgr.Diff([]string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("Diff: %v", err)
 	}

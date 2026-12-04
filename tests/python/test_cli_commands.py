@@ -4,9 +4,9 @@
 不碰共享 TEST_HOME：user reset 会清空用户表、init 会写配置文件。
 
 源码依据：
-- init（internal/cmd/init.go）：创建 skills/mcp/subagents/logs 目录，
+- init（internal/cmd/init.go）：创建 agents/groot/（含 mcp/、skills/）与 logs 目录，
   生成 bootstrap.yaml（权限 0600，全注释模板 → SQLite 本地模式，不含密钥——
-  JWT 签名密钥由服务首次启动生成并存入数据库配置表）、GROOT.md；
+  JWT 签名密钥由服务首次启动生成并存入数据库配置表）、空的 agents/groot/agent.md；
   不生成 config.yaml/env.yaml；已存在的文件一律跳过不覆盖。
 - user reset（internal/cmd/user.go）：删除用户表全部数据，-y 跳过确认；
   直接读写数据库（SQLite WAL 支持多进程），无需停服，/web/me 的 needs_setup
@@ -15,7 +15,7 @@
   「未检测到运行中的 Groot 实例」并以退出码 0 结束。
 
 用例点：
-- TC-CLI-101 groot init 生成 bootstrap.yaml（0600、全注释、不含密钥）/GROOT.md/子目录，
+- TC-CLI-101 groot init 生成 bootstrap.yaml（0600、全注释、不含密钥）/agents/groot/agent.md/子目录，
   不生成 config.yaml/env.yaml
 - TC-CLI-102 重复 init 跳过已有文件，bootstrap.yaml 内容不被覆盖
 - TC-CLI-103 groot --help 含 init/status/tail/user，不含已移除的 chat/schedule/push/pull/diff 子命令
@@ -88,15 +88,19 @@ class TestGrootInit:
     """groot init 初始化工作目录"""
 
     def test_init_creates_files(self, temp_home):
-        """TC-CLI-101: 生成 bootstrap.yaml（0600、全注释、不含密钥）、GROOT.md、子目录，
+        """TC-CLI-101: 生成 bootstrap.yaml（0600、全注释、不含密钥）、agents/groot/agent.md、子目录，
         不生成 config.yaml/env.yaml"""
         result = _run_groot(["init"], temp_home)
         assert result.returncode == 0, result.stderr
         assert "初始化完成" in result.stdout
 
-        # 子目录（运行时数据已入库，仅保留资源与日志目录）
-        for d in ("skills", "mcp", "subagents", "logs"):
+        # 子目录（运行时数据已入库，仅保留默认 Agent 的定义目录与日志目录）
+        for d in ("agents/groot", "agents/groot/skills", "agents/groot/mcp", "logs"):
             assert os.path.isdir(os.path.join(temp_home, d)), f"缺少目录 {d}"
+        # home 根下不生成 GROOT.md 与 skills/、mcp/、subagents/
+        for legacy in ("GROOT.md", "skills", "mcp", "subagents"):
+            assert not os.path.exists(os.path.join(temp_home, legacy)), \
+                f"init 不应在 home 根下生成 {legacy}"
 
         # bootstrap.yaml：存在、权限 0600
         bootstrap_path = os.path.join(temp_home, "bootstrap.yaml")
@@ -116,8 +120,10 @@ class TestGrootInit:
             assert not stripped.startswith("database:"), "模板不应含未注释的 database: 行"
         assert "secret" not in content, "bootstrap.yaml 不应包含密钥"
 
-        # GROOT.md 存在；不再生成 config.yaml / env.yaml
-        assert os.path.isfile(os.path.join(temp_home, "GROOT.md"))
+        # 默认 Agent 的定义文件存在且为空；不生成 config.yaml / env.yaml
+        agent_md = os.path.join(temp_home, "agents", "groot", "agent.md")
+        assert os.path.isfile(agent_md)
+        assert os.path.getsize(agent_md) == 0, "agents/groot/agent.md 应为空文件"
         assert not os.path.exists(os.path.join(temp_home, "config.yaml")), \
             "init 不应生成 config.yaml"
         assert not os.path.exists(os.path.join(temp_home, "env.yaml")), \

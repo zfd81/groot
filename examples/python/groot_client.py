@@ -105,6 +105,11 @@ class GrootClient:
         """流式返回，逐条产出 (增量文本, 会话 ID)。
 
         session_id 出现在每个 chunk 的顶层，通常在首条 chunk 读到。
+
+        增量文本只取最终回答的正文。流中另有两类 chunk 的 delta.content 也有值，
+        它们不属于最终回答，对应的增量文本为空：
+          - 工具结果：delta.role == "tool"
+          - 被委派 Agent 的输出：delta 中带扩展字段 chat_id
         """
         stream = self.client.chat.completions.create(
             model=model,
@@ -113,10 +118,12 @@ class GrootClient:
             extra_body=self._extra_body(session_id, agent_name),
         )
         for chunk in stream:
-            delta = ""
-            if chunk.choices and chunk.choices[0].delta.content:
-                delta = chunk.choices[0].delta.content
-            yield delta, _extra(chunk, "session_id")
+            text = ""
+            if chunk.choices:
+                delta = chunk.choices[0].delta
+                if delta.role != "tool" and not _extra(delta, "chat_id"):
+                    text = delta.content or ""
+            yield text, _extra(chunk, "session_id")
 
     # ---- 模型列表（标准 OpenAI 接口）----
 

@@ -1,5 +1,5 @@
 <!-- 语义化创建对话框：名称输入；skill / mcp 额外提供「所属 Agent」选择，
-     默认主 Agent groot，可选任一已存在的子 Agent（subagents/ 下的一级目录）。 -->
+     候选为 agents/ 下的一级目录，默认选中 groot。 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -11,7 +11,7 @@ const props = defineProps<{
   modelValue: boolean
   kind: Kind
   title: string
-  defaultAgent?: string // 打开时预选的子 Agent（如当前浏览位置位于某子 Agent 内）
+  defaultAgent?: string // 打开时预选的 Agent（如当前浏览位置位于某个 Agent 内）
 }>()
 const emit = defineEmits<{
   (e: 'update:modelValue', v: boolean): void
@@ -27,14 +27,14 @@ const NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const MAX_AGENT_NAME_LEN = 31
 
 const name = ref('')
-// 主 Agent 选项值。不能用空字符串：el-select 把 '' 视作未选择，既不回显也无法选中。
+// 默认 Agent 的名字，也是「所属 Agent」的默认选中项
 const MAIN_AGENT = 'groot'
 const agent = ref(MAIN_AGENT)
 const agents = ref<string[]>([])
 const submitting = ref(false)
 const inputRef = ref<{ focus: () => void } | null>(null)
 
-const hasAgentField = computed(() => props.kind !== 'agent') // 子 Agent 不能嵌套
+const hasAgentField = computed(() => props.kind !== 'agent') // Agent 目录不嵌套
 // agent 名称除满足 NAME_RE 外，trim 后的字符数（码点）不得超过 31；skill / mcp 沿用 64 字符规则。
 const nameTooLong = computed(
   () =>
@@ -50,13 +50,13 @@ const nameError = computed(() => {
   return nameValid.value ? '' : t('files.nameInvalid')
 })
 
-// subagents/ 下的一级目录即候选子 Agent；目录不存在（尚无子 Agent）按空列表处理。
+// agents/ 下的一级目录即候选 Agent。groot 固定作为首项单独渲染，这里把它从列表中去掉
+// （比较不区分大小写）；列表读取失败时只剩 groot 一项。
 async function loadAgents() {
   try {
-    const resp = await filesApi.list('subagents')
-    // 与主 Agent 同名的目录会被加载器跳过，这里同样过滤，避免与主 Agent 选项重复
+    const resp = await filesApi.list('agents')
     agents.value = resp.entries
-      .filter((e) => e.type === 'dir' && e.name !== MAIN_AGENT)
+      .filter((e) => e.type === 'dir' && e.name.toLowerCase() !== MAIN_AGENT)
       .map((e) => e.name)
   } catch {
     agents.value = []
@@ -84,10 +84,11 @@ async function submit() {
   if (!nameValid.value || submitting.value) return
   submitting.value = true
   try {
-    // 主 Agent 不传 agent 字段，后端按 home 根目录处理
-    const a = hasAgentField.value && agent.value !== MAIN_AGENT ? agent.value : ''
-    const resp = await filesApi.scaffold(props.kind, name.value.trim(), a || undefined)
-    emit('created', resp.path, a)
+    const n = name.value.trim()
+    // skill / mcp 始终带所属 Agent；kind=agent 不带（后端不接受），回传新建的 Agent 名
+    const owner = hasAgentField.value ? agent.value : undefined
+    const resp = await filesApi.scaffold(props.kind, n, owner)
+    emit('created', resp.path, owner ?? n)
     close()
   } catch (e: any) {
     ElMessage.error(e?.message || t('files.opFailed'))

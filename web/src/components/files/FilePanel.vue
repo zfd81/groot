@@ -1,6 +1,7 @@
 <!-- 右侧抽屉容器：工具栏（scaffold ×3，创建对话框见 ScaffoldDialog / 全屏 / 收起）、路径栏、树/预览切换、宽度拖动。 -->
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { FullScreen, Refresh, Sort } from '@element-plus/icons-vue'
 import PanelIcon from './PanelIcon.vue'
 import BoltIcon from './BoltIcon.vue'
@@ -39,11 +40,10 @@ onBeforeUnmount(onDragEnd)
 // —— scaffold 创建 ——
 type ScaffoldKind = 'skill' | 'mcp' | 'agent'
 
-// scaffold 类型 → 资源目录名（成功后先展开相关目录再刷新树，便于定位新条目）
-const SCAFFOLD_DIR: Record<ScaffoldKind, string> = {
+// skill / mcp 在所属 Agent 目录内的资源目录名（成功后先展开相关目录再刷新树，便于定位新条目）
+const SCAFFOLD_DIR: Record<Exclude<ScaffoldKind, 'agent'>, string> = {
   skill: 'skills',
   mcp: 'mcp',
-  agent: 'subagents',
 }
 
 const scaffoldOpen = ref(false)
@@ -51,13 +51,14 @@ const scaffoldKind = ref<ScaffoldKind>('skill')
 const scaffoldTitle = ref('')
 const scaffoldDefaultAgent = ref('')
 
-// 路径位于某子 Agent 内（subagents/<name>/...）时返回该子 Agent 名，否则 ''。
+// 路径位于某个 Agent 内（agents/<name>/...）时返回该 Agent 名，否则 ''。
 function agentOfPath(p: string): string {
-  const m = /^subagents\/([^/]+)\//.exec(p)
+  const m = /^agents\/([^/]+)\//.exec(p)
   return m ? m[1] : ''
 }
 
-// 打开创建对话框；skill / mcp 按当前预览或编辑中的文件所在子 Agent 预选「所属 Agent」。
+// 打开创建对话框；skill / mcp 按当前预览或编辑中的文件所在 Agent 预选「所属 Agent」，
+// 不在任何 Agent 内时由对话框默认选中 groot。
 function scaffold(kind: ScaffoldKind, title: string) {
   scaffoldKind.value = kind
   scaffoldTitle.value = title
@@ -66,14 +67,18 @@ function scaffold(kind: ScaffoldKind, title: string) {
   scaffoldOpen.value = true
 }
 
-// 创建成功：展开新条目所在目录链（子 Agent 资源在 subagents/<agent>/<dir> 下），刷新树并直接进编辑。
+// 创建成功：展开新条目所在目录链，刷新树并直接进编辑。
+// agent 对 skill / mcp 是所属 Agent（资源在 agents/<agent>/<dir> 下），对 kind=agent 是新建的 Agent 名。
 function onScaffolded(path: string, agent: string) {
-  const dir = SCAFFOLD_DIR[scaffoldKind.value]
-  const keys = agent ? ['subagents', `subagents/${agent}`, `subagents/${agent}/${dir}`] : [dir]
+  const kind = scaffoldKind.value
+  const keys = ['agents', `agents/${agent}`]
+  if (kind !== 'agent') keys.push(`agents/${agent}/${SCAFFOLD_DIR[kind]}`)
   for (const k of keys) if (!files.expandedKeys.includes(k)) files.expandedKeys.push(k)
   files.refresh()
   files.previewPath = ''
   files.editorPath = path
+  // Agent 与 MCP 配置在服务启动时加载；skill 每次请求实时扫描，创建后即可用
+  if (kind !== 'skill') ElMessage.success(t('files.needsRestart'))
 }
 
 // —— 配置同步 ——

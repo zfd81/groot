@@ -12,7 +12,10 @@ export interface SseToolCall {
 // 解析后的单条 SSE 事件：即 `choices[0].delta` 摊平后再合并顶层 `finish_reason`。
 // 错误 chunk（`{"error":{...}}`）被映射为 `{ event: 'error', message, agent_name? }`。
 // 用量 chunk（`choices` 为 []、顶层 `usage` 为对象）被映射为 `{ event: 'usage', usage }`。
-// 每条事件都带上 chunk 顶层的会话标识：`session_id` 为项目扩展字段，`chat_id` 即顶层 `id`。
+// 每条事件都带上 chunk 顶层的会话标识：`session_id` 为项目扩展字段，`root_chat_id` 即顶层 `id`
+// （本次顶层对话的 chat_id，也是整棵委派树的根）。
+// 被委派执行产生的事件在 delta 中带 `agent_name`、`chat_id`、`parent_chat_id`，标明事件来自
+// 哪一次执行；顶层执行的事件三者都不带。委派可多层嵌套并行，归属一律按 `chat_id` 判定。
 export interface SseEvent {
   role?: string
   content?: string
@@ -28,7 +31,10 @@ export interface SseEvent {
   // 普通 chunk 的 usage 为 null，仅 usage chunk 携带对象
   usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null
   session_id?: string
+  root_chat_id?: string
+  // 仅被委派执行的事件携带（取自 delta）：该次执行的 chat_id 与发起方的 chat_id
   chat_id?: string
+  parent_chat_id?: string
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -40,13 +46,14 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 // - `choices[0]` 存在 → `{ ...delta, finish_reason? }`
 // - `choices` 为空数组且 `usage` 为对象 → `{ event: 'usage', usage }`
 // - 其他（含非对象输入）→ null，调用方应忽略
-// 所有可识别的事件都带上顶层的会话标识：`session_id` 原样透出，`chat_id` 取顶层 `id`。
+// 所有可识别的事件都带上顶层的会话标识：`session_id` 原样透出，`root_chat_id` 取顶层 `id`。
+// `chat_id` / `parent_chat_id` 只从 delta 读取，顶层 `id` 不会写入 `chat_id`。
 export function flattenChunk(raw: unknown): SseEvent | null {
   if (!isRecord(raw)) return null
 
-  const meta: Pick<SseEvent, 'session_id' | 'chat_id'> = {}
+  const meta: Pick<SseEvent, 'session_id' | 'root_chat_id'> = {}
   if (typeof raw.session_id === 'string') meta.session_id = raw.session_id
-  if (typeof raw.id === 'string') meta.chat_id = raw.id
+  if (typeof raw.id === 'string') meta.root_chat_id = raw.id
 
   const err = raw.error
   if (isRecord(err)) {

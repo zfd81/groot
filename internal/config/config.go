@@ -49,6 +49,7 @@ type SubAgentConfig struct {
 	ExecTimeout     string `yaml:"exec_timeout"`      // 排队结束后开始计时，e.g. "5m"
 	MaxTaskLength   int    `yaml:"max_task_length"`   // task 参数最大字符数
 	MaxResultLength int    `yaml:"max_result_length"` // 子 Agent 返回文本截断长度（字符）
+	MaxDepth        int    `yaml:"max_depth"`         // 顶层执行之下允许的委派层数
 }
 
 // ReactConfig holds ReAct execution limits

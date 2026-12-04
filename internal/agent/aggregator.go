@@ -46,22 +46,25 @@ func (a *Aggregator) Result() Result {
 	}
 }
 
-// SetModel 与 SetAgentModel 不参与非流式聚合：chat.completion 只有一个 model 字段，
-// 由 handler 按请求所用的主模型填写。
-func (a *Aggregator) SetModel(string)              {}
-func (a *Aggregator) SetAgentModel(string, string) {}
+// SetModel 不参与非流式聚合：chat.completion 的 model 字段由 handler 填写。
+func (a *Aggregator) SetModel(string) {}
 
-// WriteThinking 追加 reasoning_content。agentName 不参与聚合：
-// 主 Agent 与子 Agent 的思考按到达顺序拼接。
-func (a *Aggregator) WriteThinking(_, content string) error {
+// WriteThinking 追加顶层执行者的 reasoning_content；被委派执行的思考不计入。
+func (a *Aggregator) WriteThinking(src EventSource, content string) error {
+	if src.ChatID != "" {
+		return nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.reasoningContent.WriteString(content)
 	return nil
 }
 
-// WriteMessage 追加正文 content；agentName 处理同上。
-func (a *Aggregator) WriteMessage(_, content string) error {
+// WriteMessage 追加顶层执行者的正文 content；被委派执行的正文不计入。
+func (a *Aggregator) WriteMessage(src EventSource, content string) error {
+	if src.ChatID != "" {
+		return nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.content.WriteString(content)
@@ -69,12 +72,12 @@ func (a *Aggregator) WriteMessage(_, content string) error {
 }
 
 // WriteToolCalls 不参与非流式聚合：工具调用过程对最终 chat.completion 不可见。
-func (a *Aggregator) WriteToolCalls(string, []ToolCall) error { return nil }
+func (a *Aggregator) WriteToolCalls(EventSource, []ToolCall) error { return nil }
 
-// WriteFinish 仅在 reason 非空时覆盖 FinishReason：空 reason 不覆盖已有值，
-// 保证最后一个真正给出结束原因的事件生效。
-func (a *Aggregator) WriteFinish(_, reason string) error {
-	if reason == "" {
+// WriteFinish 记录顶层执行者的结束原因；被委派执行的不计入。
+// 仅在 reason 非空时覆盖：保证最后一个真正给出结束原因的事件生效。
+func (a *Aggregator) WriteFinish(src EventSource, reason string) error {
+	if src.ChatID != "" || reason == "" {
 		return nil
 	}
 	a.mu.Lock()
@@ -84,10 +87,12 @@ func (a *Aggregator) WriteFinish(_, reason string) error {
 }
 
 // WriteToolResult 不参与非流式聚合。
-func (a *Aggregator) WriteToolResult(string, string, string, string, bool) error { return nil }
+func (a *Aggregator) WriteToolResult(EventSource, string, string, string, bool) error {
+	return nil
+}
 
-// WriteError 记录错误信息（后到者覆盖）。
-func (a *Aggregator) WriteError(_, message string) error {
+// WriteError 记录错误信息（后到者覆盖），不区分来源。
+func (a *Aggregator) WriteError(_ EventSource, message string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.errMsg = message

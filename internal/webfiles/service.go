@@ -8,6 +8,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/zfd81/groot/internal/agentdir"
+	"github.com/zfd81/groot/internal/memory"
 )
 
 // Entry 目录列表条目。
@@ -181,7 +185,7 @@ func (s *Service) Write(rel, content string) error {
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return ErrNotFound // 只允许保存已存在的文件（新建走 Create/Scaffold）
+		return ErrNotFound // 只允许保存已存在的文件（新建走 Scaffold 或上传）
 	}
 	if info.IsDir() {
 		return ErrInvalid
@@ -190,6 +194,18 @@ func (s *Service) Write(rel, content string) error {
 }
 
 // Rename 同目录改名；只读文件（或改名为只读文件名）拒绝。
+// 受保护的条目（见 isProtectedPath、isAgentDefinitionFile、isTopLevelDir）禁止改名；
+// Agent 目录（agents/<name>，非默认 Agent）可以改名，新名字须是合法的 Agent 名。
+//
+// 下列规则对两个路径各判一次：请求路径，以及条目的真实位置（见 entryRealRel；
+// 改名目标的真实位置是真实父目录加新名字）。任一个命中即拒绝，
+// 所以经符号链接别名访问同样被拒绝：
+//   - 只读（Resolver.ReadOnly）：源与目标；
+//   - 受保护条目（isProtectedPath）与 Agent 定义文件（isAgentDefinitionFile）：源；
+//   - 一级目录（isTopLevelDir）：源；
+//   - Agent 条目的新名字校验（isAgentEntry）：源。
+//
+// "仅支持同目录改名"与新名字的合法性（validName）只按请求路径判定。
 func (s *Service) Rename(fromRel, toRel string) error {
 	fromAbs, fromN, err := s.res.Resolve(fromRel)
 	if err != nil {
@@ -198,25 +214,30 @@ func (s *Service) Rename(fromRel, toRel string) error {
 	if fromN == "" {
 		return ErrInvalid // home 根不可改名
 	}
-	if s.res.ReadOnly(fromN) {
+	fromReal := s.entryRealRel(fromAbs, fromN)
+	if s.res.ReadOnly(fromN) || s.res.ReadOnly(fromReal) {
 		return ErrReadOnly
+	}
+	// 运行时按固定名称查找的条目禁止改名（与 Delete 规则一致）。
+	// 按名称判定，先于存在性检查：受保护的名字无论是否存在都不接受改名。
+	for _, p := range []string{fromN, fromReal} {
+		if isProtectedPath(p) || isAgentDefinitionFile(p) {
+			return ErrForbidden
+		}
 	}
 	info, err := os.Lstat(fromAbs)
 	if err != nil {
 		return ErrNotFound
 	}
-	// 结构性目录与 GROOT.md 是运行时按固定名称查找的条目，禁止改名（与 Delete 规则一致）
-	if info.IsDir() && isStructuralDir(fromN) {
-		return ErrForbidden
-	}
-	if !strings.Contains(fromN, "/") && strings.EqualFold(fromN, "GROOT.md") {
+	// 一级目录禁止改名：请求路径或真实位置是一级条目都算。
+	if info.IsDir() && (isTopLevelDir(fromN) || isTopLevelDir(fromReal)) {
 		return ErrForbidden
 	}
 	toAbs, toN, err := s.res.Resolve(toRel)
 	if err != nil {
 		return err
 	}
-	if s.res.ReadOnly(toN) {
+	if s.res.ReadOnly(toN) || s.res.ReadOnly(s.entryRealRel(toAbs, toN)) {
 		return ErrReadOnly
 	}
 	if path.Dir(fromN) != path.Dir(toN) {
@@ -225,31 +246,125 @@ func (s *Service) Rename(fromRel, toRel string) error {
 	if !validName(path.Base(toN)) {
 		return ErrInvalid
 	}
+	if isAgentEntry(fromN) || isAgentEntry(fromReal) {
+		newName := path.Base(toN)
+		// 默认 Agent 的名字不可被占用，无论改名的是目录还是文件。
+		if isMainAgentName(newName) {
+			return ErrInvalid
+		}
+		// 目录（含指向目录的符号链接）即 Agent，新名字须是合法的 Agent 名。
+		if st, err := os.Stat(fromAbs); err == nil && st.IsDir() && !validAgentName(newName) {
+			return ErrInvalid
+		}
+	}
 	if _, err := os.Lstat(toAbs); err == nil {
 		return ErrExists
 	}
 	return os.Rename(fromAbs, toAbs)
 }
 
-// isStructuralDir 判断相对路径是否是运行时依赖名称的结构性目录：
-//   - home 下的一级目录（skills、mcp、subagents、logs 等）
-//   - subagent 内的 mcp 与 skills 目录（subagents/{name}/mcp、subagents/{name}/skills）
-//
-// 这些目录由加载器按固定名称查找，改名或删除会让其中的资源静默失效。
-// 调用方需自行确认路径确实是目录。
-func isStructuralDir(n string) bool {
+// isMainAgentName 判断 name 是否是默认 Agent 的名字。
+// 大小写不敏感：macOS / Windows 的文件系统大小写不敏感，"Groot" 与 "groot" 是同一个目录。
+func isMainAgentName(name string) bool {
+	return strings.EqualFold(name, agentdir.MainAgentName)
+}
+
+// validAgentName 判断 name 能否作为新建或改名后的 Agent 名：
+// 符合 scaffoldNameRe，不是默认 Agent 的名字，且不超过 memory.MaxChildAgentNameLen
+// 个字符（Agent 名会拼进 VARCHAR(64) 的 chat_id）。
+func validAgentName(name string) bool {
+	return scaffoldNameRe.MatchString(name) &&
+		!isMainAgentName(name) &&
+		utf8.RuneCountInString(name) <= memory.MaxChildAgentNameLen
+}
+
+// isAgentPath 判断归一化相对路径 n 是否恰好是 agents/<name>（两段）。
+// 首段按字面精确匹配：它是递归删除的准入条件之一（见 canDeleteRecursively），不做任何放宽。
+func isAgentPath(n string) bool {
 	segs := strings.Split(n, "/")
+	return len(segs) == 2 && segs[0] == agentdir.AgentsDir && segs[1] != ""
+}
+
+// isAgentEntry 与 isAgentPath 判定同一件事，但首段大小写不敏感。
+// 它只用于收紧规则（改名时校验新的 Agent 名），不用于放行递归删除。
+func isAgentEntry(n string) bool {
+	segs := strings.Split(n, "/")
+	return len(segs) == 2 && strings.EqualFold(segs[0], agentdir.AgentsDir) && segs[1] != ""
+}
+
+// entryRealRel 返回条目自身的真实相对路径：父目录解析符号链接，末段保持原样。
+// 末段不解析，因为被操作的是条目本身——agents/link 指向别处时，删除或改名的是
+// 链接而不是它的目标。父目录不存在或解析失败时返回请求路径 n。
+func (s *Service) entryRealRel(abs, n string) string {
+	parent := ""
+	if i := strings.LastIndex(n, "/"); i >= 0 {
+		parent = n[:i]
+	}
+	return joinRel(s.res.RealRel(filepath.Dir(abs), parent), path.Base(n))
+}
+
+// isProtectedPath 判断归一化相对路径 n 是否是既不能删除也不能改名的条目：
+//   - agents（全部 Agent 的根；它是符号链接时同样受保护，其余一级目录见 isTopLevelDir）
+//   - agents/groot（默认 Agent 的目录）
+//   - agents/groot/agent.md（默认 Agent 的定义文件，内容仍可编辑）
+//   - agents/<name>/mcp、agents/<name>/skills（任一 Agent 的资源目录）
+//
+// 这些条目由注册表与加载器按固定名称查找，改名或删除会让 Agent 或其资源静默失效。
+// 各段的比较都大小写不敏感：这是保护规则，在大小写不敏感的文件系统上
+// 不同写法指向同一个条目，放宽匹配只会多拦、不会漏拦。
+// 只按名称判定，不看条目类型，也不要求条目存在。
+func isProtectedPath(n string) bool {
+	segs := strings.Split(n, "/")
+	if !strings.EqualFold(segs[0], agentdir.AgentsDir) {
+		return false
+	}
 	switch len(segs) {
 	case 1:
 		return true
+	case 2:
+		return isMainAgentName(segs[1])
 	case 3:
-		return segs[0] == "subagents" && (segs[2] == "mcp" || segs[2] == "skills")
+		if strings.EqualFold(segs[2], agentdir.MCPDir) || strings.EqualFold(segs[2], agentdir.SkillsDir) {
+			return true
+		}
+		return isMainAgentName(segs[1]) && strings.EqualFold(segs[2], agentdir.DefinitionFile)
 	default:
 		return false
 	}
 }
 
-// Delete 删除文件或空目录；home 根、只读、隐藏、非空目录均拒绝。
+// isAgentDefinitionFile 判断 n 是否是某个 Agent 的定义文件 agents/<name>/agent.md。
+// 定义文件一律不可改名；非默认 Agent 的定义文件可以删除。大小写不敏感，理由同 isProtectedPath。
+func isAgentDefinitionFile(n string) bool {
+	segs := strings.Split(n, "/")
+	return len(segs) == 3 &&
+		strings.EqualFold(segs[0], agentdir.AgentsDir) &&
+		strings.EqualFold(segs[2], agentdir.DefinitionFile)
+}
+
+// isTopLevelDir 判断 n 是否是 home 下的一级条目（agents、logs、plugins 等）。
+// 一级目录既不能删除也不能改名；调用方需自行确认路径确实是目录，
+// 并对请求路径与条目的真实位置各判一次。
+func isTopLevelDir(n string) bool {
+	return !strings.Contains(n, "/")
+}
+
+// Delete 删除文件、空目录或一个完整的 Agent 目录；home 根、只读、隐藏、
+// 受保护的条目（见 isProtectedPath、isTopLevelDir）、其余非空目录均拒绝。
+//
+// 下列规则对两个路径各判一次：请求路径，以及条目的真实位置（见 entryRealRel）。
+// 任一个命中即拒绝，所以经符号链接别名访问同样被拒绝：
+//   - 只读（Resolver.ReadOnly）；
+//   - 受保护条目（isProtectedPath）；
+//   - 一级目录（isTopLevelDir）。
+//
+// 唯一的递归删除是非默认 Agent 的目录，连同其 agent.md、mcp/、skills/ 及其中
+// 全部内容一并删除。它要求下列条件全部成立，缺一即退回"仅空目录可删"：
+//   - 请求路径恰好是 agents/<name>（两段，首段字面等于 agents）；
+//   - <name> 不是默认 Agent 的名字（大小写不敏感）；
+//   - 条目本身是真实目录，不是符号链接（符号链接只移除链接本身，不进入目标）；
+//   - 条目的真实位置与请求路径相同，即它确实是真实 home 下 agents/ 的直接子目录。
+//     agents 或其祖先是符号链接、别名时这一条不成立。
 func (s *Service) Delete(rel string) error {
 	abs, n, err := s.res.Resolve(rel)
 	if err != nil {
@@ -258,21 +373,30 @@ func (s *Service) Delete(rel string) error {
 	if n == "" {
 		return ErrInvalid
 	}
-	if s.res.ReadOnly(n) {
+	real := s.entryRealRel(abs, n)
+	if s.res.ReadOnly(n) || s.res.ReadOnly(real) {
 		return ErrReadOnly
+	}
+	// 按名称判定，先于存在性检查：受保护的名字无论是否存在都不接受删除。
+	if isProtectedPath(n) || isProtectedPath(real) {
+		return ErrForbidden
 	}
 	info, err := os.Lstat(abs)
 	if err != nil {
 		return ErrNotFound
 	}
-	// GROOT.md（全局记忆）禁止删除，但内容仍可编辑
-	if !strings.Contains(n, "/") && strings.EqualFold(n, "GROOT.md") {
-		return ErrForbidden
+	// 符号链接（无论指向文件还是目录）只移除链接本身。Lstat 不跟随链接，
+	// 这个分支必须排在所有目录处理之前，保证链接永远到不了 os.RemoveAll。
+	if info.Mode()&os.ModeSymlink != 0 {
+		return os.Remove(abs)
 	}
 	if info.IsDir() {
-		// 结构性目录即使为空也不允许通过 Web 面板删除。
-		if isStructuralDir(n) {
+		// 一级目录即使为空也不允许通过 Web 面板删除：请求路径或真实位置是一级条目都算。
+		if isTopLevelDir(n) || isTopLevelDir(real) {
 			return ErrForbidden
+		}
+		if canDeleteRecursively(n, real) {
+			return os.RemoveAll(abs)
 		}
 		des, err := os.ReadDir(abs)
 		if err != nil {
@@ -287,6 +411,14 @@ func (s *Service) Delete(rel string) error {
 		return nil
 	}
 	return os.Remove(abs)
+}
+
+// canDeleteRecursively 判断一个真实目录能否整体递归删除。n 是请求路径，
+// real 是条目的真实位置（entryRealRel）。三个条件全部成立才返回 true：
+// 请求路径恰好是 agents/<name>；真实位置与请求路径相同；<name> 不是默认 Agent。
+// 调用方须已确认条目是真实目录而非符号链接。
+func canDeleteRecursively(n, real string) bool {
+	return isAgentPath(n) && real == n && !isMainAgentName(path.Base(n))
 }
 
 // Mkdir 在 dirRel 下创建单层目录 name。它是目录上传流程的占位原语：

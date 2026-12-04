@@ -103,6 +103,10 @@ public class GrootClient implements AutoCloseable {
     /**
      * 流式返回，逐条把增量文本交给 listener；session_id 出现在每个 chunk 的顶层，
      * 拿到即通过 {@link StreamListener#onSessionId(String)} 回调（通常首条 chunk 就有）。
+     *
+     * <p>增量文本只取最终回答的正文。流中另有两类 chunk 的 delta.content 也有值，
+     * 它们不属于最终回答，不交给 listener：工具结果（delta.role 为 tool）与
+     * 被委派 Agent 的输出（delta 中带扩展字段 chat_id）。
      */
     public void chatStream(String model, String message, String sessionId, String agentName,
                            StreamListener listener) {
@@ -115,10 +119,16 @@ public class GrootClient implements AutoCloseable {
                 if (sid != null) {
                     listener.onSessionId(sid);
                 }
-                chunk.choices().forEach(choice -> choice.delta().content().ifPresent(delta -> {
-                    text.append(delta);
-                    listener.onDelta(delta);
-                }));
+                chunk.choices().forEach(choice -> {
+                    ChatCompletionChunk.Choice.Delta delta = choice.delta();
+                    if (!isFinalAnswer(delta)) {
+                        return;
+                    }
+                    delta.content().ifPresent(piece -> {
+                        text.append(piece);
+                        listener.onDelta(piece);
+                    });
+                });
             });
         }
         listener.onComplete(text.toString());
@@ -138,6 +148,14 @@ public class GrootClient implements AutoCloseable {
     @Override
     public void close() {
         client.close();
+    }
+
+    /** delta 是否属于最终回答：既不是工具结果，也不是被委派 Agent 的输出。 */
+    private static boolean isFinalAnswer(ChatCompletionChunk.Choice.Delta delta) {
+        boolean toolResult = delta.role()
+                .map(ChatCompletionChunk.Choice.Delta.Role.TOOL::equals)
+                .orElse(false);
+        return !toolResult && extra(delta._additionalProperties(), "chat_id") == null;
     }
 
     /** 从模型的扩展属性里取字符串字段；不存在时返回 null。 */

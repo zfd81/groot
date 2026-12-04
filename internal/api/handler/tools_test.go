@@ -18,8 +18,8 @@ import (
 
 // TestToolsHandler_UnknownAgent 验证 X-Agent-Name 指向未注册子 Agent 时返 400。
 func TestToolsHandler_UnknownAgent(t *testing.T) {
-	reg := agent.NewRegistryForTest(1)
-	h := NewToolsHandler(nil, reg, logger.NewNop())
+	reg := newTestRegistry(t, 1, nil)
+	h := NewToolsHandler(reg, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	rc.Request.Header.Set("X-Agent-Name", "nope")
@@ -33,7 +33,7 @@ func TestToolsHandler_UnknownAgent(t *testing.T) {
 // TestToolsHandler_NilRegistryReturns400 验证 registry == nil 时同样 400。
 // 这是配置异常，但用户视角仍为 unknown_agent；运维通过日志区分。
 func TestToolsHandler_NilRegistryReturns400(t *testing.T) {
-	h := NewToolsHandler(nil, nil, logger.NewNop())
+	h := NewToolsHandler(nil, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	rc.Request.Header.Set("X-Agent-Name", "any")
@@ -43,13 +43,12 @@ func TestToolsHandler_NilRegistryReturns400(t *testing.T) {
 
 // TestToolsHandler_MainAgentExposesCallAgent 验证主 Agent 路径下，
 // /tools 响应包含合成 group "_builtin"，其内含 call_agent 工具——
-// 与 Executor.Execute 的 ExtraTools 注入一致。
+// 与 groot 作为顶层执行者时挂载该工具的条件一致。
 //
-// 即使主 Agent 没声明 MCP（mcpManager==nil），call_agent 也应可见。
+// 即使主 Agent 没声明 MCP，call_agent 也应可见。
 func TestToolsHandler_MainAgentExposesCallAgent(t *testing.T) {
-	reg := agent.NewRegistryForTest(1)
-	reg.SetEntryForTest("weather", &agent.SubAgentEntry{Name: "weather"})
-	h := NewToolsHandler(nil, reg, logger.NewNop())
+	reg := newTestRegistry(t, 1, map[string]string{"weather": "天气查询"})
+	h := NewToolsHandler(reg, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	h.Serve(context.Background(), rc)
@@ -72,9 +71,8 @@ func TestToolsHandler_MainAgentExposesCallAgent(t *testing.T) {
 // TestToolsHandler_GrootHeaderEquivalentToOmit 验证 X-Agent-Name=groot 与不传 header 等价。
 // 主 Agent 路径下 call_agent 同样可见。
 func TestToolsHandler_GrootHeaderEquivalentToOmit(t *testing.T) {
-	reg := agent.NewRegistryForTest(1)
-	reg.SetEntryForTest("weather", &agent.SubAgentEntry{Name: "weather"})
-	h := NewToolsHandler(nil, reg, logger.NewNop())
+	reg := newTestRegistry(t, 1, map[string]string{"weather": "天气查询"})
+	h := NewToolsHandler(reg, logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	rc.Request.Header.Set("X-Agent-Name", agent.MainAgentName)
@@ -91,19 +89,11 @@ func TestToolsHandler_GrootHeaderEquivalentToOmit(t *testing.T) {
 	}
 }
 
-// TestToolsHandler_SubAgentDoesNotExposeCallAgent 验证 X-Agent-Name 指向已注册子 Agent，
-// 但该子 Agent 的 MCPManager 为 nil（未声明 MCP 配置）时：返回 200 + 空 group map。
-// 关键：Solo 模式下不挂载 call_agent（与 executor.go 的「Solo 模式不挂 call_agent」一致）。
-//
-// 这是 Solo 模式子 Agent 无 MCP 时的常态——子 Agent 可能只用 LLM + skills，
-// 不依赖任何 MCP 工具，且子 Agent 不能再级联调度其它子 Agent。
+// TestToolsHandler_SubAgentDoesNotExposeCallAgent 验证 X-Agent-Name 指向已注册、
+// 未声明任何 MCP 的 Agent 时：返回 200，且响应不含合成分组 _builtin。
 func TestToolsHandler_SubAgentDoesNotExposeCallAgent(t *testing.T) {
-	reg := agent.NewRegistryForTest(1)
-	reg.SetEntryForTest("llm-only-agent", &agent.SubAgentEntry{
-		Name:       "llm-only-agent",
-		MCPManager: nil, // 显式声明无 MCP
-	})
-	h := NewToolsHandler(nil, reg, logger.NewNop())
+	reg := newTestRegistry(t, 1, map[string]string{"llm-only-agent": "只用 LLM"}) // 未声明任何 MCP
+	h := NewToolsHandler(reg, logger.NewNop())
 
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
@@ -118,22 +108,20 @@ func TestToolsHandler_SubAgentDoesNotExposeCallAgent(t *testing.T) {
 		t.Fatalf("解析失败：%v body=%s", err, rc.Response.Body())
 	}
 	if _, ok := grouped["_builtin"]; ok {
-		t.Errorf("Solo 模式 /tools 不应含 _builtin (call_agent)，实际 %+v", grouped)
+		t.Errorf("指定 Agent 的 /tools 不应含 _builtin (call_agent)，实际 %+v", grouped)
 	}
 }
 
 // TestToolsHandler_GroupCarriesMCPTypeAndDescription 验证响应分组回填 MCP 定义中的
 // type 与 description（前端在分组标题处展示类型标签与描述）；合成分组 _builtin 二者为空。
 func TestToolsHandler_GroupCarriesMCPTypeAndDescription(t *testing.T) {
-	mgr := mcp.NewManager(logger.NewNop())
-	mgr.Register(
+	reg := newTestRegistry(t, 1, map[string]string{"weather": "天气查询"})
+	reg.Main().MCPManager.Register(
 		&mcp.MCPConfig{Name: "api-proxy", Type: mcp.MCPTypeSSE, Description: "HTTP API 代理", IsActive: true},
 		[]mcp.ToolDefinition{{Name: "call_api", Description: "Call predefined HTTP APIs"}},
 		"",
 	)
-	reg := agent.NewRegistryForTest(1)
-	reg.SetEntryForTest("weather", &agent.SubAgentEntry{Name: "weather"})
-	h := NewToolsHandler(mgr, reg, logger.NewNop())
+	h := NewToolsHandler(reg, logger.NewNop())
 
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
@@ -171,9 +159,9 @@ func TestToolsHandler_GroupCarriesMCPTypeAndDescription(t *testing.T) {
 }
 
 // TestToolsHandler_EmptyRegistryHidesCallAgent 验证没有任何子 Agent 时，
-// 主 Agent 不暴露 call_agent：与 Executor 的空注册表不挂载保持一致。
+// 主 Agent 不暴露 call_agent：没有可委派对象时该工具不挂载。
 func TestToolsHandler_EmptyRegistryHidesCallAgent(t *testing.T) {
-	h := NewToolsHandler(nil, agent.NewRegistryForTest(1), logger.NewNop())
+	h := NewToolsHandler(newTestRegistry(t, 1, nil), logger.NewNop())
 	rc := app.NewContext(0)
 	rc.Request.Header.SetMethod(consts.MethodGet)
 	h.Serve(context.Background(), rc)
@@ -186,5 +174,57 @@ func TestToolsHandler_EmptyRegistryHidesCallAgent(t *testing.T) {
 	}
 	if _, ok := grouped["_builtin"]; ok {
 		t.Fatalf("空注册表不应含 _builtin (call_agent)，实际 %+v", grouped)
+	}
+}
+
+// TestTools_BuiltinGroupFollowsDelegates 验证 _builtin 分组只取决于所请求 Agent 当前
+// 有没有可委派对象，对 groot 与其他 Agent 同样成立。
+func TestTools_BuiltinGroupFollowsDelegates(t *testing.T) {
+	withDelegates := map[string]string{
+		"coder":  "---\ndescription: 写代码\nagents: [tester]\n---\n",
+		"tester": "---\ndescription: 跑测试\nagents: []\n---\n",
+	}
+	grootWithout := map[string]string{
+		agent.MainAgentName: "---\nagents: []\n---\n",
+		"coder":             "---\ndescription: 写代码\n---\n",
+	}
+	cases := []struct {
+		name   string
+		files  map[string]string
+		header string // 空表示不带 X-Agent-Name
+		want   bool
+	}{
+		{"groot 有可委派对象", withDelegates, "", true},
+		{"groot 的 agents 为空列表", grootWithout, "", false},
+		{"其他 Agent 有可委派对象", withDelegates, "coder", true},
+		{"其他 Agent 的 agents 为空列表", withDelegates, "tester", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := NewToolsHandler(newTestRegistryFromFiles(t, 1, c.files), logger.NewNop())
+			rc := app.NewContext(0)
+			rc.Request.Header.SetMethod(consts.MethodGet)
+			if c.header != "" {
+				rc.Request.Header.Set("X-Agent-Name", c.header)
+			}
+			h.Serve(context.Background(), rc)
+			if got := rc.Response.StatusCode(); got != 200 {
+				t.Fatalf("expected 200, got %d body=%s", got, rc.Response.Body())
+			}
+			var grouped map[string]types.ToolsGroup
+			if err := json.Unmarshal(rc.Response.Body(), &grouped); err != nil {
+				t.Fatalf("解析失败：%v body=%s", err, rc.Response.Body())
+			}
+			builtin, ok := grouped["_builtin"]
+			if ok != c.want {
+				t.Fatalf("_builtin 出现 = %v, 期望 %v；响应 %+v", ok, c.want, grouped)
+			}
+			if !c.want {
+				return
+			}
+			if builtin.Total != 1 || len(builtin.Tools) != 1 || builtin.Tools[0].Name != "call_agent" {
+				t.Errorf("_builtin 应只含 call_agent，实际 %+v", builtin)
+			}
+		})
 	}
 }

@@ -33,15 +33,13 @@ func newDBTestManager(t *testing.T) (*localSyncManager, string) {
 func TestPush_WritesContentHashToDB(t *testing.T) {
 	mgr, homeDir := newDBTestManager(t)
 	content := []byte("# Groot\n")
-	if err := os.WriteFile(filepath.Join(homeDir, "GROOT.md"), content, 0644); err != nil {
-		t.Fatalf("write local: %v", err)
-	}
+	makeFile(t, homeDir, "agents/groot/agent.md", string(content))
 
-	if err := mgr.Push([]string{"GROOT.md"}); err != nil {
+	if err := mgr.Push([]string{"agents/groot/agent.md"}); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 
-	entry, err := mgr.repo.Stat(t.Context(), "GROOT.md")
+	entry, err := mgr.repo.Stat(t.Context(), "agents/groot/agent.md")
 	if err != nil {
 		t.Fatalf("Stat after push: %v", err)
 	}
@@ -64,11 +62,11 @@ func TestPush_ThenDiffIsClean(t *testing.T) {
 	mgr, homeDir := newDBTestManager(t)
 
 	files := map[string]string{
-		"GROOT.md":                              "# Groot\n",
-		"skills/weather/SKILL.md":               "# Weather\n",
-		"subagents/weather/agent.md":            "# Agent\n",
-		"subagents/weather/mcp/api-proxy.json":  "{}\n",
-		"subagents/weather/skills/get/SKILL.md": "# Get\n",
+		"agents/groot/agent.md":                "# Groot\n",
+		"agents/groot/skills/weather/SKILL.md": "# Weather\n",
+		"agents/weather/agent.md":              "# Agent\n",
+		"agents/weather/mcp/api-proxy.json":    "{}\n",
+		"agents/weather/skills/get/SKILL.md":   "# Get\n",
 	}
 	for rel, body := range files {
 		p := filepath.Join(homeDir, filepath.FromSlash(rel))
@@ -102,11 +100,8 @@ func TestPush_ThenDiffIsClean(t *testing.T) {
 // 弄成「永远相同」：真实改动仍要被判为 Modified，且再次推送后归于一致。
 func TestPush_ModifiedContentIsDetectedAndRepushed(t *testing.T) {
 	mgr, homeDir := newDBTestManager(t)
-	local := filepath.Join(homeDir, "GROOT.md")
-	if err := os.WriteFile(local, []byte("v1\n"), 0644); err != nil {
-		t.Fatalf("write v1: %v", err)
-	}
-	if err := mgr.Push([]string{"GROOT.md"}); err != nil {
+	local := makeFile(t, homeDir, "agents/groot/agent.md", "v1\n")
+	if err := mgr.Push([]string{"agents/groot/agent.md"}); err != nil {
 		t.Fatalf("Push v1: %v", err)
 	}
 
@@ -114,18 +109,18 @@ func TestPush_ModifiedContentIsDetectedAndRepushed(t *testing.T) {
 	if err := os.WriteFile(local, []byte("v2\n"), 0644); err != nil {
 		t.Fatalf("write v2: %v", err)
 	}
-	got, err := mgr.Diff([]string{"GROOT.md"})
+	got, err := mgr.Diff([]string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("Diff: %v", err)
 	}
-	if len(got.Modified) != 1 || got.Modified[0] != "GROOT.md" {
-		t.Fatalf("Modified = %v, want [GROOT.md]", got.Modified)
+	if len(got.Modified) != 1 || got.Modified[0] != "agents/groot/agent.md" {
+		t.Fatalf("Modified = %v, want [agents/groot/agent.md]", got.Modified)
 	}
 
-	if err := mgr.Push([]string{"GROOT.md"}); err != nil {
+	if err := mgr.Push([]string{"agents/groot/agent.md"}); err != nil {
 		t.Fatalf("Push v2: %v", err)
 	}
-	got, err = mgr.Diff([]string{"GROOT.md"})
+	got, err = mgr.Diff([]string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("Diff after repush: %v", err)
 	}
@@ -133,7 +128,7 @@ func TestPush_ModifiedContentIsDetectedAndRepushed(t *testing.T) {
 		t.Errorf("diff after repush not empty: Modified=%v", got.Modified)
 	}
 
-	res, err := mgr.repo.Get(t.Context(), "GROOT.md")
+	res, err := mgr.repo.Get(t.Context(), "agents/groot/agent.md")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -147,29 +142,27 @@ func TestPush_ModifiedContentIsDetectedAndRepushed(t *testing.T) {
 func TestPush_RepushAfterRemoteDeleteResetsStatus(t *testing.T) {
 	mgr, homeDir := newDBTestManager(t)
 	content := []byte("# Groot\n")
-	if err := os.WriteFile(filepath.Join(homeDir, "GROOT.md"), content, 0644); err != nil {
-		t.Fatalf("write local: %v", err)
-	}
-	if err := mgr.Push([]string{"GROOT.md"}); err != nil {
+	makeFile(t, homeDir, "agents/groot/agent.md", string(content))
+	if err := mgr.Push([]string{"agents/groot/agent.md"}); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
-	if err := mgr.repo.Delete(t.Context(), "GROOT.md"); err != nil {
+	if err := mgr.repo.Delete(t.Context(), "agents/groot/agent.md"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 
 	// 删除后本地仍有文件 → 应判为 Added（而非 Same）。
-	got, err := mgr.Diff([]string{"GROOT.md"})
+	got, err := mgr.Diff([]string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("Diff after remote delete: %v", err)
 	}
 	if len(got.Added) != 1 {
-		t.Fatalf("Added = %v, want [GROOT.md]", got.Added)
+		t.Fatalf("Added = %v, want [agents/groot/agent.md]", got.Added)
 	}
 
-	if err := mgr.Push([]string{"GROOT.md"}); err != nil {
+	if err := mgr.Push([]string{"agents/groot/agent.md"}); err != nil {
 		t.Fatalf("Repush: %v", err)
 	}
-	entry, err := mgr.repo.Stat(t.Context(), "GROOT.md")
+	entry, err := mgr.repo.Stat(t.Context(), "agents/groot/agent.md")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -179,7 +172,7 @@ func TestPush_RepushAfterRemoteDeleteResetsStatus(t *testing.T) {
 	if entry.ContentHash != sha1Hex(content) {
 		t.Errorf("ContentHash = %q, want %q", entry.ContentHash, sha1Hex(content))
 	}
-	got, err = mgr.Diff([]string{"GROOT.md"})
+	got, err = mgr.Diff([]string{"agents/groot/agent.md"})
 	if err != nil {
 		t.Fatalf("Diff after repush: %v", err)
 	}

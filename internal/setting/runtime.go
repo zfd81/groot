@@ -37,6 +37,7 @@ const (
 	KeySubAgentExecTimeout     = "subagent.exec_timeout"
 	KeySubAgentMaxTaskLength   = "subagent.max_task_length"
 	KeySubAgentMaxResultLength = "subagent.max_result_length"
+	KeySubAgentMaxDepth        = "subagent.max_depth"
 
 	KeyAttachmentMaxSize      = "attachment.max_size"
 	KeyAttachmentMaxTotalSize = "attachment.max_total_size"
@@ -72,6 +73,8 @@ const (
 	MaxSubAgentExecTimeout    = 24 * time.Hour
 	MinSubAgentTextLength     = 1
 	MaxSubAgentTextLength     = 200000
+	MinSubAgentMaxDepth       = 1
+	MaxSubAgentMaxDepth       = 10
 
 	MinAttachmentSize      = 1
 	MaxAttachmentSize      = 1024
@@ -90,8 +93,8 @@ const (
 // 使调用方从 Settings 取到的值与配置表解码出来的是同一种类型。
 //
 // SubAgent.MaxConcurrency 的生效语义与其余项不同：它是全局 semaphore 的容量，
-// 保存后只对随后新发起的子 Agent 调用生效，正在执行与正在排队的调用按旧上限
-// 走完。写入配置表之外还需调用 agent.SubAgentRegistry.SetMaxConcurrency
+// 保存后只对随后新发起的委派生效，正在执行与正在排队的委派按旧上限
+// 走完。写入配置表之外还需调用 agent.AgentRegistry.SetMaxConcurrency
 // 替换信号量，详见该方法的注释。
 //
 // RateLimit 的生效方式同样需要通知持有方：写表之外还需调用
@@ -154,6 +157,10 @@ func (r RuntimeSettings) Validate() error {
 	}
 	if err := checkRange("subagent.max_result_length", r.SubAgent.MaxResultLength,
 		MinSubAgentTextLength, MaxSubAgentTextLength); err != nil {
+		return err
+	}
+	if err := checkRange("subagent.max_depth", r.SubAgent.MaxDepth,
+		MinSubAgentMaxDepth, MaxSubAgentMaxDepth); err != nil {
 		return err
 	}
 
@@ -269,6 +276,9 @@ func subAgentFrom(base config.SubAgentConfig, vals map[string]string) config.Sub
 	if raw, ok := vals[KeySubAgentMaxResultLength]; ok {
 		base.MaxResultLength = parseInt(raw, base.MaxResultLength)
 	}
+	if raw, ok := vals[KeySubAgentMaxDepth]; ok {
+		base.MaxDepth = parseInt(raw, base.MaxDepth)
+	}
 	return base
 }
 
@@ -336,6 +346,7 @@ func (r RuntimeSettings) rows() []*repo.Setting {
 		{KeySubAgentExecTimeout, r.SubAgent.ExecTimeout},
 		{KeySubAgentMaxTaskLength, strconv.Itoa(r.SubAgent.MaxTaskLength)},
 		{KeySubAgentMaxResultLength, strconv.Itoa(r.SubAgent.MaxResultLength)},
+		{KeySubAgentMaxDepth, strconv.Itoa(r.SubAgent.MaxDepth)},
 		{KeyAttachmentMaxSize, strconv.Itoa(r.Attachment.MaxSize)},
 		{KeyAttachmentMaxTotalSize, strconv.Itoa(r.Attachment.MaxTotalSize)},
 		{KeyAttachmentMaxCount, strconv.Itoa(r.Attachment.MaxCount)},

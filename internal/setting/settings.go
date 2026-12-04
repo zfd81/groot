@@ -83,9 +83,8 @@ func (s *Settings) Memory(ctx context.Context) (config.MemoryConfig, error) {
 
 // React 读取 ReAct 循环配置。
 //
-// 主 Agent 的 Engine 每次执行时构造，改动对随后的对话即刻生效。
-// 子 Agent 的迭代与超时在加载 subagents 目录时就固化进了注册表条目，
-// 改动要等注册表重建才会跟上。
+// 每次请求开始时读取一次，顶层执行与它发起的全部委派都用这份值，
+// 改动对随后的请求即刻生效。
 func (s *Settings) React(ctx context.Context) (config.ReactConfig, error) {
 	base := defaultReact()
 	if s.repo == nil {

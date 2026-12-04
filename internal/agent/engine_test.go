@@ -2,169 +2,438 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/eino/adk"
-	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zfd81/groot/internal/logger"
-	"github.com/zfd81/groot/internal/mcp"
 	"github.com/zfd81/groot/internal/memory"
 )
 
-// TestEngine_AccumulateUsage 验证按事件源 Agent 把 Usage 累加到正确的 chatID：
-// 主 Agent 事件 → mainChatID，子 Agent 事件 → childChatID。
-func TestEngine_AccumulateUsage(t *testing.T) {
-	cases := []struct {
-		name           string
-		engineAgent    string
-		eventAgent     string
-		mainChatID     string
-		childChatID    string
-		meta           *schema.ResponseMeta
-		wantPrompt     int
-		wantCompletion int
-		wantOnMain     bool
-	}{
-		{
-			name:           "main agent event accumulates on mainChatID",
-			engineAgent:    MainAgentName,
-			eventAgent:     MainAgentName,
-			mainChatID:     "main_x",
-			meta:           &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 10, CompletionTokens: 20}},
-			wantPrompt:     10,
-			wantCompletion: 20,
-			wantOnMain:     true,
-		},
-		{
-			name:        "nil meta ignored",
-			engineAgent: MainAgentName,
-			eventAgent:  "db-agent",
-			childChatID: "chat_x",
-			meta:        nil,
-		},
-		{
-			name:        "nil usage ignored",
-			engineAgent: MainAgentName,
-			eventAgent:  "db-agent",
-			childChatID: "chat_x",
-			meta:        &schema.ResponseMeta{},
-		},
-		{
-			name:        "missing ctx childChatID ignored",
-			engineAgent: MainAgentName,
-			eventAgent:  "db-agent",
-			childChatID: "",
-			meta:        &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 1, CompletionTokens: 2}},
-		},
-		{
-			name:           "child event with full info accumulated to childChatID",
-			engineAgent:    MainAgentName,
-			eventAgent:     "db-agent",
-			childChatID:    "chat_x",
-			meta:           &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 10, CompletionTokens: 20}},
-			wantPrompt:     10,
-			wantCompletion: 20,
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			acc := NewTokenAccumulators()
-			e := &Engine{agentName: c.engineAgent, tokenAccumulators: acc}
-			ctx := context.Background()
-			if c.mainChatID != "" {
-				ctx = WithMainChatID(ctx, c.mainChatID)
-			}
-			if c.childChatID != "" {
-				ctx = WithChildChatID(ctx, c.childChatID)
-			}
-			e.accumulateUsage(ctx, c.eventAgent, c.meta)
-			lookupKey := c.childChatID
-			if c.wantOnMain {
-				lookupKey = c.mainChatID
-			}
-			if lookupKey == "" {
-				lookupKey = "chat_x"
-			}
-			got := acc.PopAndDelete(lookupKey).Tokens
-			if got.Prompt != c.wantPrompt || got.Completion != c.wantCompletion {
-				t.Errorf("got %+v, want prompt=%d completion=%d", got, c.wantPrompt, c.wantCompletion)
-			}
-		})
-	}
+// recordedEvent 是 recordingWriter 记下的一次事件写出。
+type recordedEvent struct {
+	kind       string // thinking / message / tool_calls / finish / tool_result / error / usage / done
+	src        EventSource
+	content    string
+	toolCalls  []ToolCall
+	toolCallID string
+	toolName   string
+	isError    bool
+	usage      TokenUsage
 }
 
-// TestEngine_AccumulateUsage_NilAccumulators 没有 tokenAccumulators 时不应 panic。
-func TestEngine_AccumulateUsage_NilAccumulators(t *testing.T) {
-	e := &Engine{agentName: MainAgentName, tokenAccumulators: nil}
-	ctx := WithChildChatID(context.Background(), "chat_x")
-	e.accumulateUsage(ctx, "db-agent", &schema.ResponseMeta{
-		Usage: &schema.TokenUsage{PromptTokens: 1, CompletionTokens: 2},
+// recordingWriter 是按到达顺序记录全部事件的 EventWriter。并发安全。
+type recordingWriter struct {
+	mu     sync.Mutex
+	model  string
+	events []recordedEvent
+}
+
+var _ EventWriter = (*recordingWriter)(nil)
+
+func (w *recordingWriter) add(ev recordedEvent) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.events = append(w.events, ev)
+	return nil
+}
+
+func (w *recordingWriter) SetModel(model string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.model = model
+}
+
+func (w *recordingWriter) WriteThinking(src EventSource, content string) error {
+	return w.add(recordedEvent{kind: "thinking", src: src, content: content})
+}
+
+func (w *recordingWriter) WriteMessage(src EventSource, content string) error {
+	return w.add(recordedEvent{kind: "message", src: src, content: content})
+}
+
+func (w *recordingWriter) WriteToolCalls(src EventSource, toolCalls []ToolCall) error {
+	return w.add(recordedEvent{kind: "tool_calls", src: src, toolCalls: toolCalls})
+}
+
+func (w *recordingWriter) WriteFinish(src EventSource, reason string) error {
+	return w.add(recordedEvent{kind: "finish", src: src, content: reason})
+}
+
+func (w *recordingWriter) WriteToolResult(src EventSource, toolCallID, toolName, content string, isError bool) error {
+	return w.add(recordedEvent{kind: "tool_result", src: src, toolCallID: toolCallID, toolName: toolName, content: content, isError: isError})
+}
+
+func (w *recordingWriter) WriteError(src EventSource, message string) error {
+	return w.add(recordedEvent{kind: "error", src: src, content: message})
+}
+
+func (w *recordingWriter) WriteUsage(usage TokenUsage) error {
+	return w.add(recordedEvent{kind: "usage", usage: usage})
+}
+
+func (w *recordingWriter) WriteDone() error {
+	return w.add(recordedEvent{kind: "done"})
+}
+
+// all 返回已记录事件的快照。
+func (w *recordingWriter) all() []recordedEvent {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]recordedEvent(nil), w.events...)
+}
+
+// ofKind 返回指定种类的事件，按到达顺序。
+func (w *recordingWriter) ofKind(kind string) []recordedEvent {
+	var out []recordedEvent
+	for _, ev := range w.all() {
+		if ev.kind == kind {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// kinds 返回事件种类序列。
+func (w *recordingWriter) kinds() []string {
+	var out []string
+	for _, ev := range w.all() {
+		out = append(out, ev.kind)
+	}
+	return out
+}
+
+// setModelName 返回最近一次 SetModel 的值。
+func (w *recordingWriter) setModelName() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.model
+}
+
+// runEngine 用 Engine 跑完 Agent，事件写入 recordingWriter；10 秒内未结束即失败。
+func runEngine(t *testing.T, tree *ExecutionTree, ag adk.Agent, log *logger.Logger) (*recordingWriter, *RunResult, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	w := &recordingWriter{}
+	res, err := NewEngine(EngineConfig{Log: log, Tree: tree}).
+		Run(ctx, ag, []adk.Message{schema.UserMessage("go")}, newProgressCallback(ctx, w))
+	if ctx.Err() != nil {
+		t.Fatalf("engine run did not finish within 10s (result %+v, err %v)", res, err)
+	}
+	return w, res, err
+}
+
+// recordsByAgent 按 Agent 名归组被委派执行的记录。
+func recordsByAgent(children []*memory.ChatRecord) map[string][]*memory.ChatRecord {
+	out := make(map[string][]*memory.ChatRecord)
+	for _, rec := range children {
+		out[rec.AgentName] = append(out[rec.AgentName], rec)
+	}
+	return out
+}
+
+// twoLevelFixture 建 groot → a → b 的委派链，三个模型各自回答 "answer <名字>"。
+func twoLevelFixture(t *testing.T) *agentFixture {
+	t.Helper()
+	fx := newAgentFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: [a]", "groot 的提示词"),
+		"a":           agentMD("a 的用途", "m-a", "agents: [b]", "a 的提示词"),
+		"b":           agentMD("b 的用途", "m-b", "agents: []", "b 的提示词"),
 	})
+	fx.setModel("m-groot", delegateOnceModel("a", "task a", "answer groot"))
+	fx.setModel("m-a", delegateOnceModel("b", "task b", "answer a"))
+	fx.setModel("m-b", answerModel("answer b"))
+	return fx
 }
 
-// TestEngine_BuildSystemInstruction_AgentMdReplacesGroot 验证 Solo 模式核心契约：
-// agentMdContent 非空时用 agent.md 完全替换 GROOT.md，反之回退到 GROOT.md。
-// 设计 6.2 节的关键不变量；防止以后误把 agent.md 拼在 GROOT.md 后面。
-func TestEngine_BuildSystemInstruction_AgentMdReplacesGroot(t *testing.T) {
-	e := &Engine{}
-	cases := []struct {
-		name                string
-		prompt              string
-		sessionMdContent    string
-		agentMdContent      string
-		subAgentInstruction string
-		wantContains        []string
-		wantNotContains     []string
-	}{
-		{
-			name:           "solo: agent.md 替换 GROOT.md",
-			prompt:         "PROMPT_X",
-			agentMdContent: "AGENT_MD_BODY",
-			wantContains:   []string{"AGENT_MD_BODY", "PROMPT_X"},
-		},
-		{
-			name:             "solo: 含 SESSION.md 时按顺序拼接",
-			prompt:           "PROMPT_X",
-			sessionMdContent: "SESSION_MD",
-			agentMdContent:   "AGENT_MD_BODY",
-			wantContains:     []string{"AGENT_MD_BODY", "SESSION_MD", "PROMPT_X"},
-		},
-		{
-			name:           "编排：agentMd 为空不影响（不触发 grootmd 加载，结果至少包含 prompt）",
-			prompt:         "PROMPT_Y",
-			agentMdContent: "",
-			// GROOT.md 内容由 grootmd 包决定，可能为空，所以只断言 prompt 出现
-			wantContains: []string{"PROMPT_Y"},
-		},
-		{
-			name:                "编排：追加子 Agent 调度提示段作为最后一段",
-			prompt:              "PROMPT_Z",
-			sessionMdContent:    "SESSION_MD",
-			subAgentInstruction: "SUBAGENT_GUIDE",
-			wantContains:        []string{"SUBAGENT_GUIDE", "PROMPT_Z", "SESSION_MD"},
-		},
+func assertUsage(t *testing.T, rec *memory.ChatRecord, modelCalls int) {
+	t.Helper()
+	if rec.PromptTokens != 10*modelCalls || rec.CompletionTokens != 5*modelCalls || rec.TotalTokens != 15*modelCalls {
+		t.Errorf("%s (%s) tokens = %d/%d/%d, want %d model calls x 10/5/15",
+			rec.ChatID, rec.AgentName, rec.PromptTokens, rec.CompletionTokens, rec.TotalTokens, modelCalls)
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := e.buildSystemInstruction(c.prompt, c.sessionMdContent, c.agentMdContent, c.subAgentInstruction)
-			for _, s := range c.wantContains {
+}
 
-				if !strings.Contains(got, s) {
-					t.Errorf("expected %q in result, got: %q", s, got)
-				}
+func assertSteps(t *testing.T, rec *memory.ChatRecord, wantStepIDs ...string) {
+	t.Helper()
+	if len(rec.Steps) != len(wantStepIDs) {
+		t.Fatalf("%s (%s) has %d steps %+v, want %q", rec.ChatID, rec.AgentName, len(rec.Steps), rec.Steps, wantStepIDs)
+	}
+	for i, want := range wantStepIDs {
+		s := rec.Steps[i]
+		if s.StepID != want || s.Name != "call_agent" || s.Type != "tool" || s.Status != "completed" {
+			t.Errorf("%s (%s) step %d = %+v, want completed call_agent step %q", rec.ChatID, rec.AgentName, i, s, want)
+		}
+		if s.StartTime.IsZero() || s.EndTime.IsZero() {
+			t.Errorf("%s (%s) step %q lacks start or end time: %+v", rec.ChatID, rec.AgentName, want, s)
+		}
+	}
+}
+
+func TestEngine_TwoLevelAttribution(t *testing.T) {
+	fx := twoLevelFixture(t)
+
+	w, res, err := runEngine(t, fx.tree, fx.buildTop(t, fx.topRequest()), logger.NewNop())
+	if err != nil || res == nil || res.Cancelled {
+		t.Fatalf("Run = %+v, %v, want a completed run", res, err)
+	}
+
+	root, children := fx.tree.Records("sess", 1, "", "", time.Now())
+	if len(children) != 2 {
+		t.Fatalf("%d delegated nodes, want 2 (a, b)", len(children))
+	}
+	a, b := children[0], children[1]
+	if a.AgentName != "a" || b.AgentName != "b" || b.ParentChatID != a.ChatID {
+		t.Fatalf("nodes = %+v / %+v, want a then b under a", a, b)
+	}
+
+	// 每个节点的 token 等于该 Agent 的模型调用次数乘以 15
+	assertUsage(t, root, 2)
+	assertUsage(t, a, 2)
+	assertUsage(t, b, 1)
+
+	// 步骤落在发起它的节点上
+	assertSteps(t, root, "call-a")
+	assertSteps(t, a, "call-b")
+	assertSteps(t, b)
+
+	// 写给调用方的事件：顶层为零值来源，被委派执行带自己的名字、执行 ID、父 ID 与模型
+	wantSrc := map[string]EventSource{
+		"answer groot": {},
+		"answer a":     {AgentName: "a", ChatID: a.ChatID, ParentChatID: fxRootID, Model: "m-a-real"},
+		"answer b":     {AgentName: "b", ChatID: b.ChatID, ParentChatID: a.ChatID, Model: "m-b-real"},
+	}
+	messages := w.ofKind("message")
+	if len(messages) != len(wantSrc) {
+		t.Fatalf("%d message events %+v, want %d", len(messages), messages, len(wantSrc))
+	}
+	for _, ev := range messages {
+		if want, ok := wantSrc[ev.content]; !ok || ev.src != want {
+			t.Errorf("message %q came from %+v, want %+v", ev.content, ev.src, wantSrc[ev.content])
+		}
+	}
+	for _, ev := range w.ofKind("tool_result") {
+		want := EventSource{}
+		if ev.toolCallID == "call-b" {
+			want = wantSrc["answer a"]
+		}
+		if ev.src != want || ev.isError || ev.toolName != "call_agent" {
+			t.Errorf("tool result %+v, want source %+v, call_agent, no error", ev, want)
+		}
+	}
+}
+
+func TestEngine_ParallelSameAgentAttribution(t *testing.T) {
+	fx := newAgentFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: [b]", "groot"),
+		"b":           agentMD("b 的用途", "m-b", "agents: [c]", "b"),
+		"c":           agentMD("c 的用途", "m-c", "agents: []", "c"),
+	})
+	fx.setModel("m-groot", newScriptedModel(func(call int, _ []*schema.Message) *schema.Message {
+		if call == 0 {
+			return schema.AssistantMessage("", []schema.ToolCall{
+				{ID: "p1", Type: "function", Function: schema.FunctionCall{Name: "call_agent", Arguments: delegationArgs("b", "one")}},
+				{ID: "p2", Type: "function", Function: schema.FunctionCall{Name: "call_agent", Arguments: delegationArgs("b", "two")}},
+			})
+		}
+		return textMsg("answer groot")
+	}))
+	// 两次 b 的执行共用一个假模型：按输入区分，各自委派一次 c，工具调用 ID 带上自己的 task
+	fx.setModel("m-b", newScriptedModel(func(_ int, input []*schema.Message) *schema.Message {
+		last := input[len(input)-1]
+		if last.Role == schema.Tool {
+			return textMsg("answer b")
+		}
+		return delegateCall("c-"+last.Content, "c", "sub "+last.Content)
+	}))
+	fx.setModel("m-c", answerModel("answer c"))
+
+	_, res, err := runEngine(t, fx.tree, fx.buildTop(t, fx.topRequest()), logger.NewNop())
+	if err != nil || res == nil || res.Cancelled {
+		t.Fatalf("Run = %+v, %v, want a completed run", res, err)
+	}
+
+	root, children := fx.tree.Records("sess", 1, "", "", time.Now())
+	assertUsage(t, root, 2)
+	if len(root.Steps) != 2 {
+		t.Fatalf("root has %d steps, want p1 and p2", len(root.Steps))
+	}
+
+	byAgent := recordsByAgent(children)
+	bs, cs := byAgent["b"], byAgent["c"]
+	if len(bs) != 2 || len(cs) != 2 {
+		t.Fatalf("%d b nodes and %d c nodes, want 2 and 2", len(bs), len(cs))
+	}
+	if bs[0].ChatID == bs[1].ChatID {
+		t.Fatalf("the two b executions share chat_id %q", bs[0].ChatID)
+	}
+	tasks := map[string]bool{}
+	for _, b := range bs {
+		tasks[b.Instruction] = true
+		assertUsage(t, b, 2)
+		assertSteps(t, b, "c-"+b.Instruction) // 只有自己发起的那一步
+	}
+	if !tasks["one"] || !tasks["two"] {
+		t.Errorf("b instructions = %v, want one and two", tasks)
+	}
+	for _, c := range cs {
+		assertUsage(t, c, 1)
+		assertSteps(t, c)
+	}
+}
+
+func TestEngine_RootContentExcludesDelegated(t *testing.T) {
+	fx := twoLevelFixture(t)
+
+	if _, _, err := runEngine(t, fx.tree, fx.buildTop(t, fx.topRequest()), logger.NewNop()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if got := fx.tree.Content(fxRootID); got != "answer groot" {
+		t.Errorf("root content = %q, want %q", got, "answer groot")
+	}
+	for _, rec := range fx.children() {
+		if got, want := fx.tree.Content(rec.ChatID), "answer "+rec.AgentName; got != want {
+			t.Errorf("%s content = %q, want %q", rec.AgentName, got, want)
+		}
+	}
+}
+
+func TestEngine_StagedFailureMarksStepAndToolResult(t *testing.T) {
+	fx := newAgentFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: [a]", "groot"),
+		"a":           simpleAgentMD("a"),
+		"b":           simpleAgentMD("b"),
+	})
+	// b 已注册但不在 groot 的可委派范围内
+	fx.setModel("m-groot", newScriptedModel(func(call int, _ []*schema.Message) *schema.Message {
+		if call == 0 {
+			return delegateCall("call-1", "b", "task")
+		}
+		return textMsg("answer groot")
+	}))
+
+	w, res, err := runEngine(t, fx.tree, fx.buildTop(t, fx.topRequest()), logger.NewNop())
+	if err != nil || res == nil || res.Cancelled {
+		t.Fatalf("Run = %+v, %v, want a completed run", res, err)
+	}
+
+	root, children := fx.tree.Records("sess", 1, "", "", time.Now())
+	if len(children) != 0 {
+		t.Errorf("%d delegated nodes registered for a denied delegation, want 0", len(children))
+	}
+	if len(root.Steps) != 1 {
+		t.Fatalf("root has %d steps, want 1", len(root.Steps))
+	}
+	step := root.Steps[0]
+	if step.StepID != "call-1" || step.Name != "call_agent" || step.Status != "failed" {
+		t.Errorf("step = %+v, want failed call_agent step call-1", step)
+	}
+	if step.Error == nil || step.Error.Code != "delegation_denied" {
+		t.Errorf("step error = %+v, want delegation_denied", step.Error)
+	}
+
+	results := w.ofKind("tool_result")
+	if len(results) != 1 {
+		t.Fatalf("%d tool result events, want 1", len(results))
+	}
+	if r := results[0]; r.toolCallID != "call-1" || !r.isError || r.src != (EventSource{}) {
+		t.Errorf("tool result = %+v, want call-1 from the top level with isError", r)
+	}
+	if !strings.Contains(results[0].content, "该 Agent 不在可委派范围内") {
+		t.Errorf("tool result content = %q", results[0].content)
+	}
+}
+
+func TestEngine_UsageChunkIsTreeTotal(t *testing.T) {
+	fx := twoLevelFixture(t)
+
+	w, _, err := runEngine(t, fx.tree, fx.buildTop(t, fx.topRequest()), logger.NewNop())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	// groot 2 次、a 2 次、b 1 次模型调用
+	want := TokenUsage{Prompt: 50, Completion: 25, Total: 75}
+	if got := fx.tree.TotalUsage(); got != want {
+		t.Fatalf("tree total = %+v, want %+v", got, want)
+	}
+	usages := w.ofKind("usage")
+	if len(usages) != 1 || usages[0].usage != want {
+		t.Fatalf("usage events = %+v, want one carrying %+v", usages, want)
+	}
+	kinds := w.kinds()
+	if n := len(kinds); n < 2 || kinds[n-2] != "usage" || kinds[n-1] != "done" {
+		t.Errorf("event order ends with %q, want usage then done", kinds)
+	}
+}
+
+func TestEngine_UnknownEventNameIsSkipped(t *testing.T) {
+	// Agent 的名字不是树上任何节点的执行 ID
+	ag, err := newPremiseAgent(context.Background(), "stranger", answerModel("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := NewExecutionTree("root-x", MainAgentName, "go", time.Now())
+	log, logs := logger.NewObserved()
+
+	w, res, err := runEngine(t, tree, ag, log)
+	if err != nil || res == nil || res.Cancelled {
+		t.Fatalf("Run = %+v, %v, want a completed run", res, err)
+	}
+
+	if kinds := w.kinds(); len(kinds) != 1 || kinds[0] != "done" {
+		t.Errorf("events = %q, want only done", kinds)
+	}
+	if got := tree.TotalUsage(); got != (TokenUsage{}) {
+		t.Errorf("tree usage = %+v, want zero", got)
+	}
+	if got := tree.Content("root-x"); got != "" {
+		t.Errorf("root content = %q, want empty", got)
+	}
+	found := false
+	for _, entry := range errorLogs(logs).All() {
+		if entry.ContextMap()["chat_id"] == "stranger" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no ERROR log names the unknown event source: %+v", errorLogs(logs).All())
+	}
+}
+
+// 事件带错误时本轮终止：Run 返回 error，不下发 usage 与 [DONE]，由 Executor 统一写出。
+func TestEngine_NodeRunErrorAbortsRound(t *testing.T) {
+	cases := []struct {
+		name       string
+		modelErr   string
+		wantPrefix string
+	}{
+		{"节点执行错误", "boom", "Agent 执行失败"},
+		{"连接类错误", "dial tcp 10.0.0.1:443: connection refused", "LLM 服务连接失败"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newAgentFixture(t, 0, map[string]string{
+				MainAgentName: agentMD("", "m-groot", "agents: []", "groot"),
+			})
+			fx.setModel("m-groot", failingModel{err: errors.New(tc.modelErr)})
+
+			w, res, err := runEngine(t, fx.tree, fx.buildTop(t, fx.topRequest()), logger.NewNop())
+			if err == nil || res != nil {
+				t.Fatalf("Run = %+v, %v, want an error and no result", res, err)
 			}
-			for _, s := range c.wantNotContains {
-				if strings.Contains(got, s) {
-					t.Errorf("did NOT expect %q in result, got: %q", s, got)
-				}
+			if !strings.HasPrefix(err.Error(), tc.wantPrefix) || !strings.Contains(err.Error(), tc.modelErr) {
+				t.Errorf("error = %q, want prefix %q carrying %q", err, tc.wantPrefix, tc.modelErr)
 			}
-			if c.subAgentInstruction != "" {
-				if !strings.HasSuffix(strings.TrimRight(got, "\n"), c.subAgentInstruction) {
-					t.Errorf("subagent instruction must be the last segment, got: %q", got)
-				}
+			if kinds := w.kinds(); len(kinds) != 0 {
+				t.Errorf("events = %q, want none", kinds)
 			}
 		})
 	}
@@ -267,72 +536,16 @@ func TestActionForRunError(t *testing.T) {
 	}
 }
 
-func TestEngine_AccumulateUsage_ChildViaRegistry(t *testing.T) {
-	acc := NewTokenAccumulators()
-	acc.OpenRound("main_x")
-	acc.RegisterChild("main_x", "db-agent", "child_reg")
-	e := &Engine{agentName: MainAgentName, tokenAccumulators: acc}
-	ctx := WithMainChatID(context.Background(), "main_x") // 不注入 childChatID：模拟生产路径
-	e.accumulateUsage(ctx, "db-agent", &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 7, CompletionTokens: 3}})
-	if got := acc.PopAndDelete("child_reg").Tokens; got != (TokenUsage{7, 3, 10}) {
-		t.Fatalf("got %+v", got)
-	}
-}
-
-func TestEngine_AccumulateUsage_RegistryBeatsCtx(t *testing.T) {
-	acc := NewTokenAccumulators()
-	acc.OpenRound("main_x")
-	acc.RegisterChild("main_x", "db-agent", "child_reg")
-	e := &Engine{agentName: MainAgentName, tokenAccumulators: acc}
-	ctx := WithChildChatID(WithMainChatID(context.Background(), "main_x"), "child_ctx")
-	e.accumulateUsage(ctx, "db-agent", &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 1, CompletionTokens: 1}})
-	if acc.PopAndDelete("child_reg").Tokens != (TokenUsage{1, 1, 2}) {
-		t.Fatal("registry must win")
-	}
-	if acc.PopAndDelete("child_ctx").Tokens != (TokenUsage{}) {
-		t.Fatal("ctx child must be untouched")
-	}
-}
-
-func TestEngine_FinishRound_SumsAndCleans(t *testing.T) {
-	acc := NewTokenAccumulators()
-	e := &Engine{agentName: MainAgentName, tokenAccumulators: acc}
-	ctx := WithMainChatID(context.Background(), "main_x")
-	acc.OpenRound("main_x")
-	acc.Add("main_x", 10, 5)
-	acc.RegisterChild("main_x", "coder", "c1")
-	acc.Add("c1", 20, 10)
-	main, round := e.finishRound(ctx)
-	if main.Tokens != (TokenUsage{10, 5, 15}) {
-		t.Errorf("main = %+v", main.Tokens)
-	}
-	if round != (TokenUsage{30, 15, 45}) {
-		t.Errorf("round = %+v", round)
-	}
-}
-
-func TestEngine_FinishRound_NilAccumulators(t *testing.T) {
-	e := &Engine{agentName: MainAgentName}
-	main, round := e.finishRound(WithMainChatID(context.Background(), "m"))
-	if main.Tokens != (TokenUsage{}) || round != (TokenUsage{}) {
-		t.Fatal("expected zero values")
-	}
-}
-
-// TestEngine_MessageOrderServerThenCallerThenUser 验证服务端历史在前、调用方历史紧随其后、
+// TestBuildMessageList_ServerThenCallerThenUser 验证服务端历史在前、调用方历史紧随其后、
 // 最后一条 user 提问在末尾：user(旧问题) → assistant(旧回答) → user(调用方问题) →
 // assistant(调用方回答) → user(最后提问)。
-func TestEngine_MessageOrderServerThenCallerThenUser(t *testing.T) {
-	e := &Engine{agentName: MainAgentName}
-
-	// 走 Executor 传给 engine.Run 的同一合并逻辑（historyFor），
-	// 从而锁住「调用方历史必须参与合并」这一行为。
+func TestBuildMessageList_ServerThenCallerThenUser(t *testing.T) {
 	task := &Task{
-		HistoryMessages: []memory.Message{{Instruction: "旧问题", Result: "旧回答"}},
+		HistoryMessages: []memory.Message{{Instruction: "旧问题", Result: "<think>想</think>旧回答"}},
 		CallerHistory:   []memory.Message{{Instruction: "调用方问题", Result: "调用方回答"}},
 	}
 
-	msgs := e.buildMessageList("最后提问", historyFor(task), nil)
+	msgs := buildMessageList("最后提问", historyFor(task), nil)
 
 	want := []struct {
 		role    schema.RoleType
@@ -352,34 +565,5 @@ func TestEngine_MessageOrderServerThenCallerThenUser(t *testing.T) {
 			t.Errorf("第 %d 条消息 = (%s, %q), want (%s, %q)",
 				i, msgs[i].Role, msgs[i].Content, w.role, w.content)
 		}
-	}
-}
-
-type fakeBaseTool struct{}
-
-func (f *fakeBaseTool) Info(context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{Name: "fake"}, nil
-}
-
-type fakeMW struct {
-	adk.BaseChatModelAgentMiddleware
-}
-
-func TestEngine_EffectiveToolsAndMiddlewares(t *testing.T) {
-	mgr := mcp.NewManager(logger.NewNop())
-	fake := &fakeBaseTool{}
-	enabled := &Engine{mcpManager: mgr, extraTools: []tool.BaseTool{fake}, middlewares: []adk.ChatModelAgentMiddleware{&fakeMW{}}}
-	if len(enabled.effectiveTools()) != 1 {
-		t.Fatal("enabled engine should expose extra tools")
-	}
-	if len(enabled.effectiveMiddlewares()) != 1 {
-		t.Fatal("enabled engine should expose middlewares")
-	}
-	disabled := &Engine{disableTools: true, mcpManager: mgr, extraTools: []tool.BaseTool{fake}, middlewares: []adk.ChatModelAgentMiddleware{&fakeMW{}}}
-	if got := disabled.effectiveTools(); got != nil {
-		t.Fatalf("disabled engine must expose no tools, got %d", len(got))
-	}
-	if got := disabled.effectiveMiddlewares(); got != nil {
-		t.Fatalf("disabled engine must expose no middlewares, got %d", len(got))
 	}
 }
