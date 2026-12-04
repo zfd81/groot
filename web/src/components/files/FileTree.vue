@@ -1,4 +1,4 @@
-<!-- 懒加载文件树：el-tree lazy 模式，行悬停「⋯」菜单，根以外的目录可上传文件或整个目录。 -->
+<!-- 懒加载文件树：el-tree lazy 模式，行悬停「⋯」菜单只列出对该条目可用的操作。 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -6,7 +6,13 @@ import { Lock, MoreFilled } from '@element-plus/icons-vue'
 import { ApiError } from '../../api/client'
 import { filesApi } from '../../api/files'
 import { iconForName } from './fileIcon'
-import { isAgentDefinitionPath, isAgentDirPath, lowerSegs } from './agentPath'
+import {
+  isAgentDefinitionPath,
+  isAgentDirPath,
+  lowerSegs,
+  offersDirUpload,
+  offersFileUpload,
+} from './agentPath'
 import { useFilesStore } from '../../stores/files'
 
 const { t } = useI18n()
@@ -105,6 +111,35 @@ function isAgentDefinitionFile(data: TreeItem): boolean {
 // 路径恰为 agents/<name>（非默认 Agent）的目录：删除它会连同其全部 skill 与 MCP 配置一起删除。
 function isDeletableAgentDir(data: TreeItem): boolean {
   return !data.leaf && isAgentDirPath(data.path) && data.name.toLowerCase() !== MAIN_AGENT
+}
+
+// —— 行菜单：只列出对该条目可用的操作（设计文档 §1.3.3）——
+
+function canRename(data: TreeItem): boolean {
+  return !data.readonly && !isProtected(data) && !isAgentDefinitionFile(data)
+}
+function canDelete(data: TreeItem): boolean {
+  return !data.readonly && !isProtected(data)
+}
+function showUploadFile(data: TreeItem): boolean {
+  return !data.leaf && offersFileUpload(data.path)
+}
+function showUploadDir(data: TreeItem): boolean {
+  return !data.leaf && dirUploadSupported && offersDirUpload(data.path)
+}
+function showSync(data: TreeItem): boolean {
+  return !props.syncDisabled && isSyncable(data.path)
+}
+// 没有任何可用操作的行不显示「⋯」按钮（文件总有「下载」）
+function hasMenu(data: TreeItem): boolean {
+  return (
+    data.leaf ||
+    canRename(data) ||
+    canDelete(data) ||
+    showUploadFile(data) ||
+    showUploadDir(data) ||
+    showSync(data)
+  )
 }
 
 function parentDir(p: string): string {
@@ -344,6 +379,7 @@ async function onDirChange(e: Event) {
             <Lock />
           </el-icon>
           <el-dropdown
+            v-if="hasMenu(data)"
             trigger="click"
             class="tree-more"
             @command="(cmd: string) => onCommand(cmd, data)"
@@ -351,25 +387,22 @@ async function onDirChange(e: Event) {
             <el-icon :size="14" @click.stop><MoreFilled /></el-icon>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item
-                  command="rename"
-                  :disabled="data.readonly || isProtected(data) || isAgentDefinitionFile(data)"
-                >
+                <el-dropdown-item v-if="canRename(data)" command="rename">
                   {{ t('files.rename') }}
                 </el-dropdown-item>
                 <el-dropdown-item v-if="data.leaf" command="download">
                   {{ t('files.download') }}
                 </el-dropdown-item>
-                <el-dropdown-item v-if="!data.leaf" command="uploadFile">
+                <el-dropdown-item v-if="showUploadFile(data)" command="uploadFile">
                   {{ t('files.uploadFile') }}
                 </el-dropdown-item>
-                <el-dropdown-item v-if="!data.leaf && dirUploadSupported" command="uploadDir">
+                <el-dropdown-item v-if="showUploadDir(data)" command="uploadDir">
                   {{ t('files.uploadDir') }}
                 </el-dropdown-item>
-                <el-dropdown-item v-if="!props.syncDisabled && isSyncable(data.path)" command="sync">
+                <el-dropdown-item v-if="showSync(data)" command="sync">
                   {{ t('files.syncScopeOne') }}
                 </el-dropdown-item>
-                <el-dropdown-item command="delete" :disabled="data.readonly || isProtected(data)" divided>
+                <el-dropdown-item v-if="canDelete(data)" command="delete" divided>
                   {{ t('files.del') }}
                 </el-dropdown-item>
               </el-dropdown-menu>

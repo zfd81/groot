@@ -759,7 +759,7 @@ database:
 - 数据库连接只认 `bootstrap.yaml` 的 `database` 节；老部署迁移遗留的 `env.yaml` 不再生效（见 [3.6 从老版本升级](#36-从老版本升级)）
 - 多实例共享同一数据库即组成集群（SQLite 模式下为同一台机器上的多个实例，MySQL/PostgreSQL 模式下可跨主机），自动进行 Leader 选举（Leader 负责定时任务调度）；成员状态可在 Web 界面 **设置 → 集群管理** 中查看，并可在该面板重启指定实例
 - MySQL/PostgreSQL 模式下可在 Web 工作空间面板中将 `agents/` 下的配置资源（各 Agent 的 `agent.md`、MCP 配置与 Skills）在本地目录与数据库之间同步，详见 [4.7.1 配置同步](#471-配置同步web-工作空间)
-- 启动时创建尚不存在的表和索引。针对 `memory_chats.parent_chat_id`，允许一次专门的幂等补列与可确认的内部委派父子关系回填；针对 `memory_chats.root_chat_id`，执行幂等补列并建立索引，既有记录的值为空字符串、不回填；不删除记录或整库重建。其他表结构仍遵循既有只新建规则，若需变更需按项目规范处理旧库，而不是自动搭建通用迁移机制。只新建模式下其他表结构的处理说明：
+- 启动时创建尚不存在的表和索引；库中已存在的表与记录保持原样，不补列、不改索引、不回填数据。表结构有变更时，手工删除历史库后重启，服务按当前建表语句重新建库：
   - SQLite：删除 `{GROOT_HOME}/groot.db`、`groot.db-shm`、`groot.db-wal`
   - MySQL / PostgreSQL：`DROP DATABASE <库名>` 后重新 `CREATE DATABASE <库名>`
 
@@ -3800,7 +3800,7 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 
 **记录与接口**
 
-- 新增：`memory_chats.root_chat_id` 列与索引。已有数据库在启动时通过幂等补列获得该列，既有记录的值为空字符串，不回填。
+- 新增：`memory_chats.root_chat_id` 列与索引，由建表语句建出。已有数据库需删除后重启重建。
 - 调整：被委派执行的记录由 `call_agent` 返回时写入，调整为顶层执行结束后与整棵委派树一起写入；每次执行的 token 用量与步骤记在自己的记录上（此前被委派执行的 token 累加到顶层记录）。
 - 调整：顶层记录的 `result` 与非流式响应的 `content` 由「混入被委派 Agent 的正文」调整为只含顶层执行者的输出。
 - 新增：被委派执行的流式事件在 `delta` 中带 `chat_id`、`parent_chat_id`（此前只有 `agent_name`）。

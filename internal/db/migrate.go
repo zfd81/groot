@@ -6,19 +6,15 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-// Migrate creates all tables if they don't exist and performs the approved,
-// targeted parent-chat and root-chat column upgrades for existing memory_chats tables.
-// Other schema changes continue to use fresh-database creation only.
+// Migrate 按方言执行建表语句，建出尚不存在的表和索引。
+// 只新建：库中已存在的表保持原样，不补列、不改索引、不改数据。
 func Migrate(db *sqlx.DB, dialect Dialect) error {
 	for _, stmt := range ddlStatements(dialect) {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("db migrate: %w", err)
 		}
 	}
-	if err := MigrateParentChatID(db, dialect); err != nil {
-		return err
-	}
-	return MigrateRootChatID(db, dialect)
+	return nil
 }
 
 func ddlStatements(d Dialect) []string {
@@ -110,6 +106,7 @@ func sqliteDDL() []string {
 		`CREATE INDEX IF NOT EXISTS idx_mc_session_started ON memory_chats(session_id, started_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_started_at ON memory_chats(started_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_status ON memory_chats(status)`,
+		`CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(root_chat_id)`,
 		`CREATE TABLE IF NOT EXISTS shared_resources (
 			path         TEXT NOT NULL PRIMARY KEY,
 			content      BLOB NOT NULL,
@@ -268,7 +265,8 @@ func mysqlDDL() []string {
 			KEY idx_session_round (session_id, round),
 			KEY idx_session_started (session_id, started_at DESC),
 			KEY idx_started_at (started_at),
-			KEY idx_status (status)
+			KEY idx_status (status),
+			KEY idx_mc_root (root_chat_id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE IF NOT EXISTS shared_resources (
 			path         VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
@@ -430,6 +428,7 @@ func postgresDDL() []string {
 		`CREATE INDEX IF NOT EXISTS idx_mc_session_started ON memory_chats(session_id, started_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_started_at ON memory_chats(started_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_status ON memory_chats(status)`,
+		`CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(root_chat_id)`,
 		`CREATE TABLE IF NOT EXISTS shared_resources (
 			path         VARCHAR(512) NOT NULL PRIMARY KEY,
 			content      BYTEA        NOT NULL,

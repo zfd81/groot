@@ -4,7 +4,7 @@
 
 ### 1.1 功能概述
 
-Groot 启动时在目标数据库上建立运行所需的全部表结构。建表遵循"只新建"原则：首次启动在空库上一次性建出完整结构；库中已存在的表保持原样，程序不对其做任何结构改动。
+Groot 启动时在目标数据库上建立运行所需的全部表结构。建表遵循"只新建"原则：首次启动在空库上一次性建出完整结构；库中已存在的表与记录保持原样，程序不对其做任何结构改动，也不改写其中的数据。
 
 系统定位为开发阶段，不承担历史库的结构升级。开发者本地或测试环境需要变更表结构时，手工删除历史库后重启，服务按当前建表语句重新建库。
 
@@ -14,7 +14,7 @@ Groot 启动时在目标数据库上建立运行所需的全部表结构。建�
    `cluster_members`、`schedule_tasks`、`schedule_executions`、`memory_sessions`、`memory_chats`、`shared_resources`、`users`、`models`、`settings`、`api_keys`、`cluster_messages`、`cluster_message_consumers`。
 2. 表上的索引随建表语句一并建立：SQLite / PostgreSQL 用独立的 `CREATE INDEX IF NOT EXISTS`，MySQL 用 `CREATE TABLE` 内的 `KEY` / `UNIQUE KEY` 子句。
 3. 建表幂等：表与索引已存在时跳过，重复启动不改动已有数据，也不报错。
-4. 不含任何修改既有表结构的语句——没有 `ALTER TABLE ADD COLUMN`，没有 `DROP INDEX`，没有针对历史结构的探测。
+4. 不含任何修改既有表结构或既有数据的语句——没有 `ALTER TABLE ADD COLUMN`，没有 `DROP INDEX`，没有针对历史结构的探测，没有对历史记录的回填。
 
 ### 1.3 设计细节
 
@@ -92,3 +92,11 @@ func Migrate(db *sqlx.DB, dialect Dialect) error {
 - 要点：补列与回填为两步可重试动作，NULL 候选在 PostgreSQL 中显式设置 TEXT/INT 类型，避免类型推断失败。
 
 - 调整：`shared_resources.status` 列与 `memory_chats` 的非唯一索引 `idx_mc_session_round` 仅存在于建表语句中，由新建库直接建出。
+
+### 2.3 2026-12-04 收敛为纯新建
+
+- 移除：2.2 的定向升级，即 `MigrateParentChatID`（`parent_chat_id` 补列与旧委派记录回填）和 `MigrateRootChatID`（`root_chat_id` 补列与建索引），以及它们依赖的 `information_schema` / `pragma_table_info` 探测。
+- 调整：`memory_chats` 的索引 `idx_mc_root` 由补列步骤创建调整为写在三种方言的建表语句中（SQLite / PostgreSQL 为独立的 `CREATE INDEX IF NOT EXISTS`，MySQL 为 `CREATE TABLE` 内的 `KEY`）。
+- 调整：`Migrate` 恢复为只执行建表语句。带旧结构的开发库按 1.4 手工删除后重建。
+- 移除：依赖补列与回填行为的测试（`parent_chat_migration_test.go`、`root_chat_migration_test.go`、`example_parent_chat_integration_test.go`）。
+- 新增：测试 `TestDDLStatements_MemoryChatsRelationColumnsAndIndex`、`TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex`、`TestMigrate_LeavesExistingTableStructureUntouched`、`TestMigrate_LeavesExistingRowsUntouched`。

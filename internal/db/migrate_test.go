@@ -237,6 +237,117 @@ func TestDDLStatements_ModelsHasDefaultFlags(t *testing.T) {
 	}
 }
 
+// TestDDLStatements_MemoryChatsRelationColumnsAndIndex 三方言的建表语句列表应自带
+// memory_chats 的 parent_chat_id、root_chat_id 两列，以及 root_chat_id 上的索引
+// idx_mc_root。纯字符串检查，兜住本地跑不到的 MySQL/PG 路径。
+func TestDDLStatements_MemoryChatsRelationColumnsAndIndex(t *testing.T) {
+	for _, test := range []struct {
+		dialect Dialect
+		index   string
+	}{
+		{DialectSQLite, "CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(root_chat_id)"},
+		{DialectMySQL, "KEY idx_mc_root (root_chat_id)"},
+		{DialectPostgres, "CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(root_chat_id)"},
+	} {
+		ddl := strings.Join(ddlStatements(test.dialect), "\n")
+		createStmt := extractCreateTable(ddl, "memory_chats")
+		if createStmt == "" {
+			t.Errorf("dialect %v: 找不到 memory_chats 建表语句", test.dialect)
+			continue
+		}
+		for _, column := range []string{"parent_chat_id", "root_chat_id"} {
+			want := column + strings.Repeat(" ", 18-len(column)) + "VARCHAR(128) NOT NULL DEFAULT ''"
+			if !strings.Contains(createStmt, want) {
+				t.Errorf("dialect %v: memory_chats 建表语句缺少 %q:\n%s", test.dialect, want, createStmt)
+			}
+		}
+		if !strings.Contains(ddl, test.index) {
+			t.Errorf("dialect %v: 建表语句列表缺少索引 %q", test.dialect, test.index)
+		}
+	}
+}
+
+// TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex 空库执行 Migrate 后，
+// memory_chats 带 parent_chat_id、root_chat_id 两列，且 idx_mc_root 建在 root_chat_id 上。
+func TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex(t *testing.T) {
+	sqlxDB := openEmptyDB(t)
+	if err := Migrate(sqlxDB, DialectSQLite); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	for _, column := range []string{"parent_chat_id", "root_chat_id"} {
+		ok, err := columnExists(sqlxDB, "memory_chats", column)
+		if err != nil {
+			t.Fatalf("columnExists(memory_chats.%s): %v", column, err)
+		}
+		if !ok {
+			t.Errorf("memory_chats.%s missing on fresh DB", column)
+		}
+	}
+
+	var indexed []string
+	if err := sqlxDB.Select(&indexed, `SELECT name FROM pragma_index_info('idx_mc_root')`); err != nil {
+		t.Fatalf("idx_mc_root columns: %v", err)
+	}
+	if len(indexed) != 1 || indexed[0] != "root_chat_id" {
+		t.Errorf("idx_mc_root columns = %v, want [root_chat_id]", indexed)
+	}
+}
+
+// TestMigrate_LeavesExistingTableStructureUntouched 库中已存在的表保持原样：
+// 缺列的 memory_chats 再次执行 Migrate 后仍然缺列，Migrate 不补列。
+func TestMigrate_LeavesExistingTableStructureUntouched(t *testing.T) {
+	sqlxDB := openEmptyDB(t)
+	if err := Migrate(sqlxDB, DialectSQLite); err != nil {
+		t.Fatalf("first Migrate: %v", err)
+	}
+	if _, err := sqlxDB.Exec(`ALTER TABLE memory_chats DROP COLUMN parent_chat_id`); err != nil {
+		t.Fatalf("drop column: %v", err)
+	}
+
+	if err := Migrate(sqlxDB, DialectSQLite); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+
+	ok, err := columnExists(sqlxDB, "memory_chats", "parent_chat_id")
+	if err != nil {
+		t.Fatalf("columnExists: %v", err)
+	}
+	if ok {
+		t.Error("Migrate 不应为已存在的 memory_chats 补 parent_chat_id 列")
+	}
+}
+
+// TestMigrate_LeavesExistingRowsUntouched 库中已有的记录保持原样：
+// parent_chat_id 为空的委派记录再次执行 Migrate 后仍为空，Migrate 不改数据。
+func TestMigrate_LeavesExistingRowsUntouched(t *testing.T) {
+	sqlxDB := openEmptyDB(t)
+	if err := Migrate(sqlxDB, DialectSQLite); err != nil {
+		t.Fatalf("first Migrate: %v", err)
+	}
+	for _, row := range []struct{ chatID, agentName string }{
+		{"20261026155247807", ""},
+		{"20261026155247807_155249755_vga5_weather", "weather"},
+	} {
+		if _, err := sqlxDB.Exec(`INSERT INTO memory_chats (chat_id, session_id, round, agent_name, instruction, status, started_at)
+			VALUES (?, 's', 1, ?, '', 'completed', 1757734800000)`, row.chatID, row.agentName); err != nil {
+			t.Fatalf("insert %s: %v", row.chatID, err)
+		}
+	}
+
+	if err := Migrate(sqlxDB, DialectSQLite); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+
+	got := "unset"
+	if err := sqlxDB.Get(&got, `SELECT parent_chat_id FROM memory_chats WHERE chat_id='20261026155247807_155249755_vga5_weather'`); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	if got != "" {
+		t.Errorf("parent_chat_id = %q, want 空串（Migrate 不应改动已有记录）", got)
+	}
+}
+
 // extractCreateTable 返回 ddl 中建 table 表的那条 CREATE TABLE 语句；找不到返回空串。
 func extractCreateTable(ddl, table string) string {
 	marker := "CREATE TABLE IF NOT EXISTS " + table + " ("

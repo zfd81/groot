@@ -31,3 +31,22 @@ export function isAgentDirPath(path: string): boolean {
   const segs = path.split('/')
   return segs.length === 2 && segs[0] === 'agents'
 }
+
+// 目录的行菜单是否提供「上传文件」入口（设计文档 §1.3.3）；决定的是菜单入口，不是服务端的上传许可。
+// agents、agents/<name>/skills 两层不提供，其余目录都提供。
+// agents/<name> 提供：定义文件 agent.md 被删除后，除配置同步外，界面上只能靠它补回。
+export function offersFileUpload(path: string): boolean {
+  const segs = lowerSegs(path)
+  if (segs[0] !== 'agents') return true
+  if (segs.length === 1) return false
+  return !(segs.length === 3 && segs[2] === 'skills')
+}
+
+// 目录的行菜单是否提供「上传目录」入口（设计文档 §1.3.3）；决定的是菜单入口，不是服务端的上传许可。
+// agents/<name>、agents/<name>/mcp 两层不提供，其余目录都提供。
+export function offersDirUpload(path: string): boolean {
+  const segs = lowerSegs(path)
+  if (segs[0] !== 'agents') return true
+  if (segs.length === 2) return false
+  return !(segs.length === 3 && segs[2] === 'mcp')
+}

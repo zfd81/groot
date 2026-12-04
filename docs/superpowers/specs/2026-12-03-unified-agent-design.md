@@ -311,7 +311,7 @@ func (e *AgentEntry) Build(ctx context.Context, req BuildRequest) (adk.Agent, re
 
 **数据库**
 
-`memory_chats` 含 `root_chat_id VARCHAR(128) NOT NULL DEFAULT ''` 列，三种方言一致，并在 `(root_chat_id)` 上建索引。建表语句包含该列；已有数据库通过与 `parent_chat_id` 相同的幂等补列步骤获得该列，既有记录的值为空字符串，不回填。
+`memory_chats` 含 `root_chat_id VARCHAR(128) NOT NULL DEFAULT ''` 列，三种方言一致，并在 `(root_chat_id)` 上建索引 `idx_mc_root`。该列与索引都写在建表语句中，随建表一次建出。
 
 #### 1.4.8 Executor
 
@@ -432,7 +432,7 @@ Engine 负责运行 eino Agent、消费事件、把事件写给调用方并记�
   - `root_chat_id` 为空的顶层记录查询执行树时返回它自身。
   - Executor 不单独追加会话历史，历史由顶层记录派生。
 - **行为变化提示**：未写 `agents` 字段的 Agent 默认可委派给所有其他 Agent。需要保持"纯执行者"行为的 Agent 应写 `agents: []`。
-- **数据**：开发阶段不迁移用户文件；按新布局重新执行 `groot init` 并手工搬移已有定义。数据库通过幂等补列获得 `root_chat_id`，既有记录不回填。
+- **数据**：开发阶段不迁移用户文件；按新布局重新执行 `groot init` 并手工搬移已有定义。数据库的 `root_chat_id` 列与索引由建表语句建出，带旧结构的开发库删除后重启重建。
 
 ## 三、方案选择
 

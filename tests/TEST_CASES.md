@@ -105,8 +105,12 @@
 | TestMigrate_CreatesClusterMessageTables | 建 cluster_messages / cluster_message_consumers 两表及索引，重复执行幂等 |
 | TestMigrate_FreshDBHasStatusColumnWithActiveDefault | 新建库 `shared_resources` 即带 `status` 列，不指定该列插入时默认为 `active` |
 | TestMigrate_Idempotent | 已建表的库重复 Migrate 不报错、不改变结构 |
+| TestDDLStatements_MemoryChatsRelationColumnsAndIndex | 三方言建表语句自带 `memory_chats.parent_chat_id`、`root_chat_id` 两列与索引 `idx_mc_root` |
+| TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex | 新建库的 `memory_chats` 带两列，`idx_mc_root` 建在 `root_chat_id` 上 |
+| TestMigrate_LeavesExistingTableStructureUntouched | 已存在的表缺列时，重复 Migrate 不补列 |
+| TestMigrate_LeavesExistingRowsUntouched | 已有记录的 `parent_chat_id` 为空时，重复 Migrate 不回填 |
 
-> 建表策略为「只新建」：`Migrate` 仅执行各方言的 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`，不含任何 `ALTER TABLE`、`DROP INDEX` 或列/索引存在性探测。结构变更由使用者手工删除历史库后重启生效。原针对历史库的加列与删索引测试（`TestMigrate_AddsStatusColumnToLegacySharedResources`、`TestMigrate_StatusColumnIsIdempotent`、`TestMigrate_DropsLegacyUKSessionRound`、`TestMigrate_NoLegacyIndexIsNoop`）已删除。
+> 建表策略为「只新建」：`Migrate` 仅执行各方言的 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`，不含任何 `ALTER TABLE`、`DROP INDEX` 或列/索引存在性探测。结构变更由使用者手工删除历史库后重启生效。原针对历史库的加列与删索引测试（`TestMigrate_AddsStatusColumnToLegacySharedResources`、`TestMigrate_StatusColumnIsIdempotent`、`TestMigrate_DropsLegacyUKSessionRound`、`TestMigrate_NoLegacyIndexIsNoop`）已删除。针对 `parent_chat_id` / `root_chat_id` 补列与回填的测试（`parent_chat_migration_test.go`、`root_chat_migration_test.go`、`example_parent_chat_integration_test.go`）同样已删除。
 
 **进程生命周期与实例重启** (`internal/lifecycle/`)
 
@@ -743,9 +747,6 @@
 
 | 测试函数 | 测试内容 |
 |---------|---------|
-| TestMigrate_RootChatIDColumnAndIndex | `memory_chats.root_chat_id` 列与索引 `idx_mc_root` 幂等创建 |
-| TestMigrate_RootChatIDNotBackfilled | 既有记录的 `root_chat_id` 为空字符串，不回填 |
-| TestRootChatMigration_SQLPerDialect | SQLite / MySQL / PostgreSQL 三种方言的补列与建索引语句 |
 | TestSaveChatTree_RootAndChildrenOneRound | 整棵树一个事务写入，被委派记录沿用顶层记录的轮次 |
 | TestSaveChatTree_ChildWithoutParentRejected | 缺少父记录的被委派记录被拒绝 |
 | TestSaveChatTree_ConflictRollsBackAll | 主键冲突时整棵树回滚 |
@@ -1491,7 +1492,9 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | 识别模型失效 | 将所选识别模型禁用（需先取消其默认标记）后，话筒显示警告态，点击提示「所选识别模型不可用，请在设置中重新选择」且不录音 |
 | 删除 Agent 的确认与结果 | 文件面板中删除 `agents/<name>/`（非 groot）时弹出二次确认，写明 Agent 名、「将删除其全部 skill 与 MCP 配置，且不可恢复」与「重启服务后生效，重启前该 Agent 仍可使用」；取消后目录原样保留；确认后目录连同 `agent.md`、`mcp/`、`skills/` 及其中全部内容一并消失；重启服务前该 Agent 仍按启动时加载的定义可用（对话面板的 Agent 列表与设置 → Agents 中仍出现，其他 Agent 仍能委派给它），重启服务后不再出现 |
 | Agent 相关操作的重启提示 | 文件面板中保存任一 Agent（含 groot）的 `agent.md` 或 `agents/<name>/mcp/` 下的 `.json` 配置文件，成功提示为「已保存，重启服务后生效」，保存其他文件为「已保存」；Agent 目录改名成功、通过创建向导创建 Agent 或 MCP 配置成功后提示「重启服务后生效」；创建 Skill 成功后没有该提示；切换到英文界面后对应文案为 "Saved. Takes effect after the service restarts" / "Takes effect after the service restarts" |
-| groot 的删除与改名被禁用 | 文件面板中 `agents/`、`agents/groot/`、`agents/groot/agent.md` 以及任一 Agent 的 `mcp/`、`skills/` 目录的删除与改名入口不可用；非 groot 的 `agent.md` 可删除但不可改名；`agents/groot/agent.md` 的内容可以编辑并保存 |
+| groot 的删除与改名被禁用 | 文件面板中 `agents/`、`agents/groot/`、`agents/groot/agent.md` 以及任一 Agent 的 `mcp/`、`skills/` 目录的行菜单中不出现删除与改名入口；非 groot 的 `agent.md` 可删除但不可改名；`agents/groot/agent.md` 的内容可以编辑并保存 |
+| 行菜单按目录用途显示 | 文件面板行菜单只列出可用操作，没有置灰项：`agents/` 为「上传目录 / 同步此项」；非 groot 的 `agents/<name>/` 为「重命名 / 上传文件 / 同步此项 / 删除」；`agents/groot/` 为「上传文件 / 同步此项」；任一 Agent 的 `mcp/` 为「上传文件 / 同步此项」，`skills/` 为「上传目录 / 同步此项」；`skills/<skill>/` 等更深层目录「上传文件」「上传目录」都有；`api/`、`logs/`、`plugins/` 等一级目录为「上传文件 / 上传目录」；`bootstrap.yaml` 只有「下载」；同步功能未启用时（SQLite 模式，点过一次同步入口之后）以上各项不含「同步此项」 |
+| 补回被删除的 agent.md | 文件面板中删除非 groot 的 `agents/<name>/agent.md` 后，在 `agents/<name>/` 的行菜单选「上传文件」传入 `agent.md`，文件重新出现在该目录下；重启服务后该 Agent 正常加载 |
 | 「跟随 Agent」下各 Agent 使用自己定义的模型 | 对话面板模型下拉框首项为「跟随 Agent」且默认选中；分别选择两个在 `agent.md` 中写了不同 `model` 的 Agent（定义在服务启动前写好，或修改后重启服务）发起对话，各自的回答使用自己定义的模型（响应的 `model` 与记录详情一致）；未写 `model` 的 Agent 使用系统默认模型；选中具体模型后以该模型为准；已选模型被禁用后回到「跟随 Agent」 |
 | 多层委派时步骤显示不串 | 准备 `groot → a → b` 的委派（含同一个 Agent 被并行委派两次的情况），对话面板的步骤列表按 `chat_id` 归属到各自的执行：每个步骤带正确的 Agent 徽章，同名 Agent 两次执行的步骤不混在一起，被委派执行的正文不出现在最终回答中 |
 | 设置面板的委派层数上限 | 设置 → 配置 → 子 Agent 分组中「委派层数上限」默认 3；可保存 1～10 的值，超出范围被拦截；保存后对下一次请求生效（设为 1 时被委派的 Agent 不再持有 `call_agent`） |
@@ -1772,12 +1775,6 @@ MCP 进程需要跨多个请求持久运行，不应绑定到单个请求的 con
 
 | 测试函数 | 验证内容 |
 |----------|---------|
-| TestMigrate_ParentChatIDColumnEveryDialect | 三方方言 `parent_chat_id` 建表和 SQLite 幂等补列 |
-| TestMigrate_ParentChatIDBackfillShortAndCompactParent | SQLite 原父 ID 和压缩父 ID 回填原始关系，重复执行安全 |
-| TestMigrate_ParentChatIDBackfillRequiresParent | 不将无真实父记录的独立 Solo 误标成委派 |
-| TestMigrate_ParentChatIDBackfillsWhenColumnAlreadyExists | 新 Father 后到时具有已有字段也能补回关联 |
-| TestMigrate_ParentChatIDEarlyExitSkipsTopLevelSolo | 纯顶层 Agent 记录是空候选，不对只读旧库尝试 UPDATE |
-| TestMigratePostgresParentChatIDIntegration | 通过 PGURL 显式指定临时 Postgres，实测旧表补列与短、长父 ID 回填；默认跳过 |
 | TestSaveChat_ExplicitTopLevelAndChildRecords | 主/Solo 顶层轮次递增；内部不递增、先于父可落库 |
 | TestLoadHistory_TopLevelOnly | 成功后 Solo 与主 Agent 历史按时间正常排列，内部/失败/取消排除 |
 | TestGetLatestChat_SQLLimitOneAndSkipsInternal | latest 取顶层 Solo，不让内部子任务抢占，使用 SQL limit |
