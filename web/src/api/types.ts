@@ -53,6 +53,8 @@ export interface HistoryMessage {
   steps_count: number
   agent_name: string
   parent_chat_id: string
+  // 本轮实际使用的顶层模型名；旧版后端可能缺失
+  model?: string
   error: { code: string; message: string } | null
 }
 

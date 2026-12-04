@@ -110,7 +110,7 @@ async function copyContent() {
     <el-icon class="is-loading spin"><Loading /></el-icon>
     <span>{{ t('chat.thinkingLive') }} {{ liveElapsed }}</span>
   </div>
-  <!-- 完成后：复制按钮 + 输入/输出 Token + 总用时 + 完成时刻 -->
+  <!-- 完成后：复制/朗读 + 输入/输出 Token + 模型名 + 总用时 + 完成时刻 -->
   <div v-else-if="showDone || message.agentName" class="footer done">
     <el-tag v-if="message.agentName" size="small" type="info" effect="light" :title="t('chat.answeredBy')">
       {{ message.agentName }}
@@ -140,6 +140,9 @@ async function copyContent() {
     </span>
     <span v-if="hasTokens" class="stat">
       {{ t('chat.tokenOutputShort', { n: fmtTok(message.completionTokens || 0) }) }}
+    </span>
+    <span v-if="message.model" class="stat model" :title="message.model">
+      {{ message.model }}
     </span>
     <span v-if="totalDuration" class="stat">
       <el-icon :size="13"><Clock /></el-icon>
@@ -201,6 +204,15 @@ async function copyContent() {
   gap: 4px;
   /* 等宽数字避免计时跳动时抖动 */
   font-variant-numeric: tabular-nums;
+}
+/* 模型名可能较长：限制宽度并省略，完整名称由 title 提供 */
+.stat.model {
+  display: inline-block;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 .stat.time {
   opacity: 0.8;

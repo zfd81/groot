@@ -689,3 +689,44 @@ func TestManager_GetContextMessagesWithTokenLimit_MinGuarantee(t *testing.T) {
 		t.Errorf("即使超预算，应至少返回最近一轮，实际 %d 条", len(msgs))
 	}
 }
+
+// GetHistory 的消息应携带该轮实际使用的模型名；旧记录为空时保持空串。
+func TestManager_GetHistory_Model(t *testing.T) {
+	mgr := newTestManager(t)
+
+	sessionID := "test_session_model"
+	mgr.CreateSession(sessionID, "", "", "")
+
+	first := time.Now().Add(-time.Minute)
+	records := []*ChatRecord{
+		{
+			ChatID: "chat_model_001", SessionID: sessionID, Round: 1,
+			Instruction: "问1", Result: "答1", Status: "completed",
+			StartedAt: first, EndedAt: first, Model: "qwen3-max",
+		},
+		{
+			ChatID: "chat_model_002", SessionID: sessionID, Round: 2,
+			Instruction: "问2", Result: "答2", Status: "completed",
+			StartedAt: time.Now(), EndedAt: time.Now(),
+		},
+	}
+	for _, rec := range records {
+		if err := mgr.SaveChatRecord(sessionID, rec); err != nil {
+			t.Fatalf("SaveChatRecord(%s) 失败: %v", rec.ChatID, err)
+		}
+	}
+
+	history, err := mgr.GetHistory(sessionID)
+	if err != nil {
+		t.Fatalf("GetHistory() 失败: %v", err)
+	}
+	if len(history.Messages) != 2 {
+		t.Fatalf("GetHistory().Messages 长度 = %d, want 2", len(history.Messages))
+	}
+	if got := history.Messages[0].Model; got != "qwen3-max" {
+		t.Errorf("Messages[0].Model = %q, want %q", got, "qwen3-max")
+	}
+	if got := history.Messages[1].Model; got != "" {
+		t.Errorf("Messages[1].Model = %q, want 空串", got)
+	}
+}

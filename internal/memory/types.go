@@ -35,6 +35,8 @@ type Message struct {
 	StepsCount   int       `json:"steps_count"`
 	AgentName    string    `json:"agent_name,omitempty"`
 	ParentChatID string    `json:"parent_chat_id"`
+	// 本轮实际使用的顶层模型名（模型配置名称）；旧记录为空。
+	Model string `json:"model"`
 	// 本轮 LLM token 用量（输入/输出/合计），来自该轮 ChatRecord。
 	PromptTokens     int    `json:"prompt_tokens"`
 	CompletionTokens int    `json:"completion_tokens"`

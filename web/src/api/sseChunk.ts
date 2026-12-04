@@ -32,6 +32,9 @@ export interface SseEvent {
   usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null
   session_id?: string
   root_chat_id?: string
+  // chunk 顶层 model：顶层事件为顶层执行者实际使用的模型，
+  // 被委派执行的事件为其自身模型（消费方只采纳无 chat_id 的事件）。
+  model?: string
   // 仅被委派执行的事件携带（取自 delta）：该次执行的 chat_id 与发起方的 chat_id
   chat_id?: string
   parent_chat_id?: string
@@ -46,14 +49,15 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 // - `choices[0]` 存在 → `{ ...delta, finish_reason? }`
 // - `choices` 为空数组且 `usage` 为对象 → `{ event: 'usage', usage }`
 // - 其他（含非对象输入）→ null，调用方应忽略
-// 所有可识别的事件都带上顶层的会话标识：`session_id` 原样透出，`root_chat_id` 取顶层 `id`。
+// 所有可识别的事件都带上顶层元信息：`session_id` 原样透出，`root_chat_id` 取顶层 `id`，`model` 取顶层 `model`（被委派执行事件为其自身模型）。
 // `chat_id` / `parent_chat_id` 只从 delta 读取，顶层 `id` 不会写入 `chat_id`。
 export function flattenChunk(raw: unknown): SseEvent | null {
   if (!isRecord(raw)) return null
 
-  const meta: Pick<SseEvent, 'session_id' | 'root_chat_id'> = {}
+  const meta: Pick<SseEvent, 'session_id' | 'root_chat_id' | 'model'> = {}
   if (typeof raw.session_id === 'string') meta.session_id = raw.session_id
   if (typeof raw.id === 'string') meta.root_chat_id = raw.id
+  if (typeof raw.model === 'string') meta.model = raw.model
 
   const err = raw.error
   if (isRecord(err)) {

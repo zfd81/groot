@@ -149,6 +149,7 @@ func (m *Manager) GetHistory(sessionID string) (*History, error) {
 			StepsCount:       len(c.Steps),
 			AgentName:        c.AgentName,
 			ParentChatID:     c.ParentChatID,
+			Model:            c.Model,
 			PromptTokens:     c.PromptTokens,
 			CompletionTokens: c.CompletionTokens,
 			TotalTokens:      c.TotalTokens,

@@ -50,7 +50,8 @@ export interface ChatMessage {
   // 有序时间线：流式展示思考/工具用它，历史消息为空。
   steps: ChatStep[]
   streaming: boolean
-  // 回复的执行者：默认 Agent groot 为空，其余为所选 Agent 的名字。
+  // 回复的执行者：流式消息为本次所选 Agent（默认 groot），历史消息来自
+  // agent_name；旧记录的 agent_name 为空串，按 groot 回填。
   agentName?: string
   // 该消息所属的数据库轮次号（历史加载时透传，用于搜索结果定位）；流式新消息为空。
   round?: number
@@ -65,6 +66,9 @@ export interface ChatMessage {
   // 流式消息在流结束后由最近一次对话详情（/chat/:sid）回填。
   promptTokens?: number
   completionTokens?: number
+  // 本轮实际使用的顶层模型名（模型配置名称）；历史消息回填，流式消息取自
+  // 顶层 SSE chunk 或流结束后的详情兜底。空值时不展示。
+  model?: string
 }
 
 const PAGE_SIZE = 20
@@ -258,9 +262,9 @@ export const useChatStore = defineStore('chat', () => {
         steps: [],
         streaming: false,
         round: m.round,
-        // 历史记录中 groot 顶层记录的 agent_name 是空串；这里同时排除 'groot'，
-        // 与 send 一致：执行者是 groot 时不显示执行者徽章
-        agentName: m.agent_name && m.agent_name !== 'groot' ? m.agent_name : undefined,
+        // 历史记录中 groot 顶层记录的 agent_name 是空串，按 groot 回填：
+        // 每条回复的底部都显示执行者，包括默认 Agent。
+        agentName: m.agent_name || 'groot',
         error: m.error?.message || undefined,
         durationMs:
           typeof m.duration_ms === 'number' && m.duration_ms > 0
@@ -271,6 +275,7 @@ export const useChatStore = defineStore('chat', () => {
         finishedAt: Number.isNaN(finishedAt) ? undefined : finishedAt,
         promptTokens: m.prompt_tokens,
         completionTokens: m.completion_tokens,
+        model: m.model || undefined,
       })
     }
     // 拉取最近一轮对话详情，回填 lastRecord（统计条据此显示模型名）。
@@ -306,7 +311,8 @@ export const useChatStore = defineStore('chat', () => {
       tools: [],
       steps: [],
       streaming: true,
-      agentName: agentName && agentName !== 'groot' ? agentName : undefined,
+      // 默认 Agent groot 同样显示：未显式选择时 agentName 为空，按 groot 回填。
+      agentName: agentName || 'groot',
       // 墙钟起点：底部实时计时与最终「用时」都从这里算起。
       startedAt: Date.now(),
     }
@@ -367,10 +373,13 @@ export const useChatStore = defineStore('chat', () => {
       }
       // 刷新统计与会话列表；拿到本轮记录后把 token 用量回填给刚完成的消息。
       void fetchStats().then((rec) => {
-        if (rec && (rec.prompt_tokens || rec.completion_tokens)) {
+        if (!rec) return
+        if (rec.prompt_tokens || rec.completion_tokens) {
           live.promptTokens = rec.prompt_tokens || 0
           live.completionTokens = rec.completion_tokens || 0
         }
+        // SSE 没拿到模型时用落库值兜底；已拿到则不覆盖。
+        if (rec.model && !live.model) live.model = rec.model
       })
       void loadSessions(true)
     }
@@ -378,6 +387,9 @@ export const useChatStore = defineStore('chat', () => {
 
   // 应用单条 SSE 事件到当前助手消息。
   function applyEvent(msg: ChatMessage, ev: SseEvent) {
+    // 只采纳顶层事件（无 chat_id）的模型：被委派执行的 chunk.model 是子 Agent
+    // 自己的模型，不能覆盖整条回复的执行者模型。首个顶层 chunk 到达即可展示。
+    if (!ev.chat_id && ev.model && !msg.model) msg.model = ev.model
     // 注意：不再用 ev.agent_name 覆盖 msg.agentName。顶部徽章只表示用户本次选定的
     // Agent（在 send 时确定）；执行过程中被委派的 Agent 由内联「调用 Agent」步骤呈现，
     // 否则被委派 Agent 的流式 chunk 会把顶部徽章改成它的名字，且徽章渲染在时间线顶端，

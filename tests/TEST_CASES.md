@@ -760,6 +760,7 @@
 | TestListExecutions_OrderAndSum | 按 `root_chat_id` 查出整棵树（`started_at ASC, chat_id ASC`），token 合计在 SQL 中求和 |
 | TestLoadHistory_ExcludesChildrenOfTree | 历史只读取顶层已完成记录 |
 | TestManager_SaveChatTreeAndListExecutions | Manager 层落库整棵树并查询 |
+| TestManager_GetHistory_Model | `GetHistory` 的消息携带该轮 `model`；旧记录为空串 |
 | TestManager_ListExecutionsWrongSession | 会话不匹配时查不到委派树 |
 | TestMemoryRepo_SameChatIDInTwoSessions | 两个会话各有一棵 `chat_id` 完全相同的委派树：`GetChat`、`ListExecutions`、`SumExecutionTokens` 各自只返回本会话的数据；第三个会话按同一 `chat_id` 读取返回 `ErrNotFound`；删除其中一个会话后另一个会话的委派树完整 |
 | TestManager_SameChatIDInTwoSessions | Manager 层两个会话存在相同 `chat_id` 时，`GetChatRecord` 与 `ListExecutions` 各自返回本会话的记录与 token 合计；第三个会话 `GetChatRecord` 返回错误，`ListExecutions` 返回非 nil 的空列表与零合计 |
