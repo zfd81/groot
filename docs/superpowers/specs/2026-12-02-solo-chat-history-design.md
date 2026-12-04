@@ -43,8 +43,8 @@
 `memory_chats.parent_chat_id` 使用 `VARCHAR(128) NOT NULL DEFAULT ''`，三方言保持一致。
 
 - 顶层记录写空字符串。
-- 内部记录写原始父 chat ID，与不同时长的普通 ID、定时任务 ID、通知任务 ID 均兼容。
-- 内部记录的 `chat_id` 继续沿用现有 `GenerateChildChatID`，不改变生成器与 64 字符 ID 上限。
+- 内部记录写原始父 chat ID，即直接发起方的 `chat_id`。
+- 内部记录的 `chat_id` 由 `memory.GenerateChatID()` 生成，格式与顶层记录相同（`{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符）。
 - `ChatRecord`、`chatRow`、`chatSelectCols` 和持久化读写同步增加 `parent_chat_id`。
 - `HistoryMessage` 及历史接口返回 `parent_chat_id`，供未来展开内部执行过程使用。
 
@@ -77,9 +77,9 @@ status = 'completed' AND parent_chat_id = ''
 
 ### 1.4 已考虑方案
 
-**方案 A：显式 `parent_chat_id` 字段（采用）。** 真实关系随写入保存，读写直观，长 ID 也可靠；代价是增加一个字段。
+**方案 A：显式 `parent_chat_id` 字段（采用）。** 真实关系随写入保存，读写直观；代价是增加一个字段。
 
-**方案 B：仅依赖 chat ID 前缀。** 无须新字段，但长父 ID 被压缩，独立顶层 ID 也不能排除伪造子 ID 形状，不能保证远端数据不误分类，不采用。
+**方案 B：仅依赖 chat ID 前缀。** 无须新字段，但 `chat_id` 只标识一次执行，不携带发起方信息，无法从 ID 推断父子关系，不采用。
 
 **方案 C：直接删除 `agent_name=''`。** 内部委派会全部混入历史和上下文，不符合会话语义，不采用。
 
@@ -98,3 +98,11 @@ status = 'completed' AND parent_chat_id = ''
 
 - 移除：启动时针对 `memory_chats.parent_chat_id` 的幂等补列，以及旧内部记录的父 ID 回填。
 - 调整：`parent_chat_id` 只由建表语句建出；带旧结构的开发库删除后重启重建。
+
+### 2.3 2026-12-04 chat_id 统一格式
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- 调整：内部记录的 `chat_id` 由 `GenerateChildChatID` 生成的 `{父 chat ID}_{HHMMSSmmm}_{random4}_{agentName}` 调整为 `memory.GenerateChatID()` 生成的统一格式；`GenerateChildChatID` 已删除。
+- 调整：父 chat ID 此前有普通 ID、定时任务 ID、通知任务 ID 等长度不同的形态，现在所有来源的 `chat_id` 都是统一格式，`parent_chat_id` 存放的值随之只有一种形态。
+- 调整：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`，`parent_chat_id` 的引用范围限定在本记录所属的会话之内。

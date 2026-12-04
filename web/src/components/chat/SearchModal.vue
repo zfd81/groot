@@ -238,7 +238,7 @@ function recentTitle(s: SessionSummary): string {
         <template v-else>
           <div
             v-for="(r, i) in results"
-            :key="r.chat_id"
+            :key="`${r.session_id}/${r.chat_id}`"
             class="item"
             :class="{ active: i === activeIndex }"
             @mouseenter="activeIndex = i"

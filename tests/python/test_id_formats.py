@@ -152,14 +152,12 @@ class TestChatIdFormat:
         sse = SSEClient(response)
         chat_id = sse.get_chat_id()
 
-        # 验证格式
+        # 格式：{YYYYMMDDHHMMSSmmm}_{后缀}，后缀为 4 位 0-9a-z，共 22 个字符，无前缀
         assert_chat_id_format(chat_id)
-
-        # 格式：{YYYYMMDDHHMMSSmmm}，17 位纯数字，无前缀
-        assert len(chat_id) == 17
+        assert len(chat_id) == 22
 
     def test_chat_id_no_prefix(self, server, api_headers):
-        """TC-ID-006: chat_id 为 17 位纯数字时间戳（无 chat_ 前缀）"""
+        """TC-ID-006: chat_id 无 chat_ 前缀，为 17 位时间戳 + 下划线 + 4 位后缀"""
         payload = {"messages": [{"role": "user", "content": "测试对话"}], "stream": True}
 
         response = requests.post(
@@ -172,11 +170,10 @@ class TestChatIdFormat:
         sse = SSEClient(response)
         chat_id = sse.get_chat_id()
 
-        # 验证无前缀的纯时间戳格式
+        # 验证无前缀，且符合统一格式
         assert not chat_id.startswith("chat_")
 
-        assert len(chat_id) == 17
-        assert chat_id.isdigit()
+        assert_chat_id_format(chat_id)
 
     def test_chat_id_changes_per_round(self, server, api_headers):
         """TC-ID-007: 每轮对话 chat_id 不同"""

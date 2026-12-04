@@ -238,16 +238,17 @@ func TestDDLStatements_ModelsHasDefaultFlags(t *testing.T) {
 }
 
 // TestDDLStatements_MemoryChatsRelationColumnsAndIndex 三方言的建表语句列表应自带
-// memory_chats 的 parent_chat_id、root_chat_id 两列，以及 root_chat_id 上的索引
-// idx_mc_root。纯字符串检查，兜住本地跑不到的 MySQL/PG 路径。
+// memory_chats 的 parent_chat_id、root_chat_id 两列、联合主键 (session_id, chat_id)，
+// 以及 (session_id, root_chat_id) 上的索引 idx_mc_root。纯字符串检查，兜住本地跑不到的
+// MySQL/PG 路径。
 func TestDDLStatements_MemoryChatsRelationColumnsAndIndex(t *testing.T) {
 	for _, test := range []struct {
 		dialect Dialect
 		index   string
 	}{
-		{DialectSQLite, "CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(root_chat_id)"},
-		{DialectMySQL, "KEY idx_mc_root (root_chat_id)"},
-		{DialectPostgres, "CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(root_chat_id)"},
+		{DialectSQLite, "CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(session_id, root_chat_id)"},
+		{DialectMySQL, "KEY idx_mc_root (session_id, root_chat_id)"},
+		{DialectPostgres, "CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(session_id, root_chat_id)"},
 	} {
 		ddl := strings.Join(ddlStatements(test.dialect), "\n")
 		createStmt := extractCreateTable(ddl, "memory_chats")
@@ -264,11 +265,15 @@ func TestDDLStatements_MemoryChatsRelationColumnsAndIndex(t *testing.T) {
 		if !strings.Contains(ddl, test.index) {
 			t.Errorf("dialect %v: 建表语句列表缺少索引 %q", test.dialect, test.index)
 		}
+		if !strings.Contains(createStmt, "PRIMARY KEY (session_id, chat_id)") || strings.Count(createStmt, "PRIMARY KEY") != 1 {
+			t.Errorf("dialect %v: memory_chats 的主键应只有 PRIMARY KEY (session_id, chat_id):\n%s", test.dialect, createStmt)
+		}
 	}
 }
 
 // TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex 空库执行 Migrate 后，
-// memory_chats 带 parent_chat_id、root_chat_id 两列，且 idx_mc_root 建在 root_chat_id 上。
+// memory_chats 带 parent_chat_id、root_chat_id 两列，且 idx_mc_root 建在
+// (session_id, root_chat_id) 上。
 func TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex(t *testing.T) {
 	sqlxDB := openEmptyDB(t)
 	if err := Migrate(sqlxDB, DialectSQLite); err != nil {
@@ -289,8 +294,27 @@ func TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex(t *testing.T) {
 	if err := sqlxDB.Select(&indexed, `SELECT name FROM pragma_index_info('idx_mc_root')`); err != nil {
 		t.Fatalf("idx_mc_root columns: %v", err)
 	}
-	if len(indexed) != 1 || indexed[0] != "root_chat_id" {
-		t.Errorf("idx_mc_root columns = %v, want [root_chat_id]", indexed)
+	if len(indexed) != 2 || indexed[0] != "session_id" || indexed[1] != "root_chat_id" {
+		t.Errorf("idx_mc_root columns = %v, want [session_id root_chat_id]", indexed)
+	}
+}
+
+// TestMigrate_MemoryChatsPrimaryKeyIsSessionAndChat chat_id 的唯一范围是所属会话：
+// 不同会话可以有相同的 chat_id，同一会话内重复被拒绝。
+func TestMigrate_MemoryChatsPrimaryKeyIsSessionAndChat(t *testing.T) {
+	sqlxDB := openEmptyDB(t)
+	if err := Migrate(sqlxDB, DialectSQLite); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	insert := `INSERT INTO memory_chats (chat_id, session_id, round, instruction, status, started_at)
+		VALUES (?, ?, 1, '', 'completed', 1757734800000)`
+	for _, sid := range []string{"s1", "s2"} {
+		if _, err := sqlxDB.Exec(insert, "20261204103000523_k3f9", sid); err != nil {
+			t.Fatalf("insert into %s: %v", sid, err)
+		}
+	}
+	if _, err := sqlxDB.Exec(insert, "20261204103000523_k3f9", "s1"); err == nil {
+		t.Fatal("同一会话内重复的 chat_id 应违反主键约束")
 	}
 }
 

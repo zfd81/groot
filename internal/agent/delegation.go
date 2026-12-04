@@ -173,7 +173,7 @@ func (t *delegationTool) InvokableRun(ctx context.Context, argumentsInJSON strin
 		}
 	}
 
-	childID := memory.GenerateChildChatID(t.callerExecutionID, input.AgentName)
+	childID := memory.GenerateChatID()
 	t.scope.Tree.AddChild(t.callerExecutionID, childID, input.AgentName, input.Task, time.Now())
 
 	// 等待委派返回期间让出发起方的名额，返回后重新取得

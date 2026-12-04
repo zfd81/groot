@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/zfd81/groot/internal/agent"
+	"github.com/zfd81/groot/internal/memory"
 )
 
 const (
@@ -72,7 +73,7 @@ func (r *Runner) notify(task *Task, sessionID, status, result, errMsg string, st
 	}
 
 	notifyTask := &agent.Task{
-		ID:          sessionID + "-notify",
+		ID:          memory.GenerateChatID(),
 		Instruction: buildNotifyInstruction(task, status, result, errMsg, startedAt, duration, requirement),
 		ModelName:   task.TaskDef.Model,
 		Caller:      notifyCaller,

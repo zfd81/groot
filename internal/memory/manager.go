@@ -277,21 +277,22 @@ func (m *Manager) SaveChatTree(sessionID string, root *ChatRecord, children []*C
 }
 
 // ListExecutions 返回以 rootChatID 为根的委派树内全部执行记录（按开始时间升序）
-// 及其 token 合计。根记录不存在或不属于 sessionID 时返回空切片与零合计。
+// 及其 token 合计。查询限定在 sessionID 之内；根记录在该会话内不存在时返回空切片
+// 与零合计。
 func (m *Manager) ListExecutions(sessionID, rootChatID string) ([]*ChatRecord, repo.TokenSum, error) {
 	ctx := context.Background()
-	root, err := m.repo.GetChat(ctx, rootChatID)
-	if errors.Is(err, repo.ErrNotFound) || (err == nil && root.SessionID != sessionID) {
+	_, err := m.repo.GetChat(ctx, sessionID, rootChatID)
+	if errors.Is(err, repo.ErrNotFound) {
 		return []*ChatRecord{}, repo.TokenSum{}, nil
 	}
 	if err != nil {
 		return nil, repo.TokenSum{}, fmt.Errorf("读取根对话记录失败: %w", err)
 	}
-	recs, err := m.repo.ListExecutions(ctx, rootChatID)
+	recs, err := m.repo.ListExecutions(ctx, sessionID, rootChatID)
 	if err != nil {
 		return nil, repo.TokenSum{}, fmt.Errorf("查询执行记录失败: %w", err)
 	}
-	sum, err := m.repo.SumExecutionTokens(ctx, rootChatID)
+	sum, err := m.repo.SumExecutionTokens(ctx, sessionID, rootChatID)
 	if err != nil {
 		return nil, repo.TokenSum{}, fmt.Errorf("统计执行记录 token 失败: %w", err)
 	}
@@ -299,10 +300,10 @@ func (m *Manager) ListExecutions(sessionID, rootChatID string) ([]*ChatRecord, r
 }
 
 // GetChatRecord 获取单次对话详情。
-// 记录不存在或不属于 sessionID 时均视为未找到。
+// 查询限定在 sessionID 之内，记录在该会话内不存在时视为未找到。
 func (m *Manager) GetChatRecord(sessionID string, chatID string) (*ChatRecord, error) {
-	rec, err := m.repo.GetChat(context.Background(), chatID)
-	if err != nil || rec.SessionID != sessionID {
+	rec, err := m.repo.GetChat(context.Background(), sessionID, chatID)
+	if err != nil {
 		return nil, fmt.Errorf("对话记录不存在: %s", chatID)
 	}
 	return rec, nil

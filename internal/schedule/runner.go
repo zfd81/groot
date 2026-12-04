@@ -71,17 +71,19 @@ func (r *Runner) Run(taskID string) func() {
 
 		// Build agent task
 		agentTask := &agent.Task{
-			ID:          task.ID,
+			ID:          memory.GenerateChatID(),
 			Instruction: task.TaskDef.Instruction,
 			Prompt:      task.TaskDef.SystemPrompt,
 			ModelName:   task.TaskDef.Model,
 			Caller:      "schedule",
+			StartTime:   startTime,
 		}
 
 		// Execute
 		r.executor.Execute(context.Background(), sessionID, agentTask, nil)
 
-		durationMs := time.Since(startTime).Milliseconds()
+		finishedAt := time.Now()
+		durationMs := finishedAt.Sub(startTime).Milliseconds()
 
 		// Determine status
 		status := string(agentTask.Status)
@@ -94,9 +96,10 @@ func (r *Runner) Run(taskID string) func() {
 		record := &ExecutionRecord{
 			TaskID:      task.ID,
 			StartedAt:   startTime,
+			FinishedAt:  &finishedAt,
 			TriggerType: triggerType,
 			SessionID:   sessionID,
-			ChatID:      startTime.Format("20060102150405"),
+			ChatID:      agentTask.ID,
 			Status:      status,
 			DurationMs:  durationMs,
 			StepCount:   stepCount,
@@ -142,16 +145,18 @@ func (r *Runner) RunImmediate(task *Task) error {
 	}
 
 	agentTask := &agent.Task{
-		ID:          task.ID,
+		ID:          memory.GenerateChatID(),
 		Instruction: task.TaskDef.Instruction,
 		Prompt:      task.TaskDef.SystemPrompt,
 		ModelName:   task.TaskDef.Model,
 		Caller:      "schedule",
+		StartTime:   startTime,
 	}
 
 	r.executor.Execute(context.Background(), sessionID, agentTask, nil)
 
-	durationMs := time.Since(startTime).Milliseconds()
+	finishedAt := time.Now()
+	durationMs := finishedAt.Sub(startTime).Milliseconds()
 	status := string(agentTask.Status)
 	if status == "" {
 		status = "completed"
@@ -160,8 +165,10 @@ func (r *Runner) RunImmediate(task *Task) error {
 	record := &ExecutionRecord{
 		TaskID:      task.ID,
 		StartedAt:   startTime,
+		FinishedAt:  &finishedAt,
 		TriggerType: "manual",
 		SessionID:   sessionID,
+		ChatID:      agentTask.ID,
 		Status:      status,
 		DurationMs:  durationMs,
 		StepCount:   len(agentTask.Steps),

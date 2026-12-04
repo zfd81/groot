@@ -204,7 +204,7 @@ func TestSaveChat_ModelRoundTrip(t *testing.T) {
 	if err := r.SaveChat(ctx, rec); err != nil {
 		t.Fatalf("SaveChat: %v", err)
 	}
-	got, err := r.GetChat(ctx, "20260610143022200")
+	got, err := r.GetChat(ctx, "s-mod", "20260610143022200")
 	if err != nil {
 		t.Fatalf("GetChat: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestSaveChat_TokensRoundTrip(t *testing.T) {
 	if err := r.SaveChat(ctx, rec); err != nil {
 		t.Fatalf("SaveChat: %v", err)
 	}
-	got, err := r.GetChat(ctx, "20260610143022300")
+	got, err := r.GetChat(ctx, "s-tok", "20260610143022300")
 	if err != nil {
 		t.Fatalf("GetChat: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestGetChat(t *testing.T) {
 	if err := r.SaveChat(ctx, rec); err != nil {
 		t.Fatalf("SaveChat: %v", err)
 	}
-	got, err := r.GetChat(ctx, "20260610143022010")
+	got, err := r.GetChat(ctx, "s-gc", "20260610143022010")
 	if err != nil {
 		t.Fatalf("GetChat: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestGetChat(t *testing.T) {
 
 func TestGetChat_NotFound(t *testing.T) {
 	r := newMemRepo(t)
-	_, err := r.GetChat(context.Background(), "nonexistent-chat")
+	_, err := r.GetChat(context.Background(), "no-such-session", "nonexistent-chat")
 	if !errors.Is(err, repo.ErrNotFound) {
 		t.Errorf("expected ErrNotFound, got %v", err)
 	}
@@ -380,7 +380,7 @@ func TestSaveChat_WithErrorAndSteps(t *testing.T) {
 	if err := r.SaveChat(ctx, rec); err != nil {
 		t.Fatalf("SaveChat: %v", err)
 	}
-	got, err := r.GetChat(ctx, "20260610143022030")
+	got, err := r.GetChat(ctx, "s-err", "20260610143022030")
 	if err != nil {
 		t.Fatalf("GetChat: %v", err)
 	}
@@ -579,7 +579,7 @@ func TestSaveChatTree_RootAndChildrenOneRound(t *testing.T) {
 	}
 
 	for id, wantParent := range map[string]string{"root": "", "root-a": "root", "root-b": "root-a"} {
-		got, err := r.GetChat(ctx, id)
+		got, err := r.GetChat(ctx, "s-tree", id)
 		if err != nil {
 			t.Fatalf("GetChat %s: %v", id, err)
 		}
@@ -613,7 +613,7 @@ func TestSaveChatTree_ChildWithoutParentRejected(t *testing.T) {
 		t.Fatal("expected error for child without parent_chat_id")
 	}
 	for _, id := range []string{"root", "root-a", "root-b"} {
-		if _, err := r.GetChat(ctx, id); !errors.Is(err, repo.ErrNotFound) {
+		if _, err := r.GetChat(ctx, "s-tree", id); !errors.Is(err, repo.ErrNotFound) {
 			t.Errorf("%s must not be written, GetChat err = %v", id, err)
 		}
 	}
@@ -637,7 +637,7 @@ func TestSaveChatTree_ConflictRollsBackAll(t *testing.T) {
 		t.Fatalf("err = %v, want ErrConflict", err)
 	}
 	for _, id := range []string{"root", "root-a"} {
-		if _, err := r.GetChat(ctx, id); !errors.Is(err, repo.ErrNotFound) {
+		if _, err := r.GetChat(ctx, "s-tree", id); !errors.Is(err, repo.ErrNotFound) {
 			t.Errorf("%s must be rolled back, GetChat err = %v", id, err)
 		}
 	}
@@ -664,7 +664,7 @@ func TestSaveChat_RootChatIDIsOwnChatID(t *testing.T) {
 		Status: "completed", StartedAt: time.Now()}); err != nil {
 		t.Fatalf("SaveChat: %v", err)
 	}
-	got, err := r.GetChat(ctx, "top")
+	got, err := r.GetChat(ctx, "s1", "top")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -688,7 +688,7 @@ func TestListExecutions_OrderAndSum(t *testing.T) {
 		t.Fatalf("SaveChatTree other: %v", err)
 	}
 
-	recs, err := r.ListExecutions(ctx, "root")
+	recs, err := r.ListExecutions(ctx, "s-tree", "root")
 	if err != nil {
 		t.Fatalf("ListExecutions: %v", err)
 	}
@@ -700,7 +700,7 @@ func TestListExecutions_OrderAndSum(t *testing.T) {
 		t.Errorf("order = %v, want %v (started_at ascending)", got, want)
 	}
 
-	sum, err := r.SumExecutionTokens(ctx, "root")
+	sum, err := r.SumExecutionTokens(ctx, "s-tree", "root")
 	if err != nil {
 		t.Fatalf("SumExecutionTokens: %v", err)
 	}
@@ -708,7 +708,7 @@ func TestListExecutions_OrderAndSum(t *testing.T) {
 		t.Errorf("sum = %+v, want %+v", sum, want)
 	}
 
-	empty, err := r.SumExecutionTokens(ctx, "no-such-root")
+	empty, err := r.SumExecutionTokens(ctx, "s-tree", "no-such-root")
 	if err != nil {
 		t.Fatalf("SumExecutionTokens unknown root: %v", err)
 	}
@@ -731,5 +731,64 @@ func TestLoadHistory_ExcludesChildrenOfTree(t *testing.T) {
 	}
 	if len(history) != 1 || history[0].ChatID != "root" {
 		t.Fatalf("history = %+v, want only the root record", history)
+	}
+}
+
+// TestMemoryRepo_SameChatIDInTwoSessions 两个会话各有一棵 chat_id 完全相同的委派树：
+// 读取只返回本会话的数据，删除一个会话不影响另一个。
+func TestMemoryRepo_SameChatIDInTwoSessions(t *testing.T) {
+	r := newMemRepo(t)
+	ctx := context.Background()
+	base := time.UnixMilli(1700000000000)
+	for _, sid := range []string{"s-a", "s-b", "s-empty"} {
+		r.CreateSession(ctx, &repo.Session{SessionID: sid, CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	}
+	for _, s := range []struct {
+		sid, instruction string
+		rootPrompt       int
+	}{{"s-a", "question a", 10}, {"s-b", "question b", 1000}} {
+		root, children := treeRecords(s.sid, "root", base)
+		root.Instruction, root.PromptTokens, root.TotalTokens = s.instruction, s.rootPrompt, s.rootPrompt+1
+		if err := r.SaveChatTree(ctx, root, children); err != nil {
+			t.Fatalf("SaveChatTree(%s): %v", s.sid, err)
+		}
+	}
+
+	for sid, want := range map[string]string{"s-a": "question a", "s-b": "question b"} {
+		got, err := r.GetChat(ctx, sid, "root")
+		if err != nil || got.Instruction != want || got.SessionID != sid {
+			t.Errorf("GetChat(%s, root) = %+v, %v; want instruction %q", sid, got, err, want)
+		}
+		recs, err := r.ListExecutions(ctx, sid, "root")
+		if err != nil || len(recs) != 3 {
+			t.Fatalf("ListExecutions(%s, root) = %d records, %v; want 3", sid, len(recs), err)
+		}
+		for _, rec := range recs {
+			if rec.SessionID != sid {
+				t.Errorf("ListExecutions(%s) returned a record of session %s", sid, rec.SessionID)
+			}
+		}
+	}
+	if _, err := r.GetChat(ctx, "s-empty", "root"); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("GetChat(s-empty, root) err = %v, want ErrNotFound", err)
+	}
+
+	sumA, _ := r.SumExecutionTokens(ctx, "s-a", "root")
+	sumB, _ := r.SumExecutionTokens(ctx, "s-b", "root")
+	if (sumA != repo.TokenSum{Prompt: 60, Completion: 6, Total: 66}) {
+		t.Errorf("sum s-a = %+v, want 60/6/66", sumA)
+	}
+	if (sumB != repo.TokenSum{Prompt: 1050, Completion: 6, Total: 1056}) {
+		t.Errorf("sum s-b = %+v, want 1050/6/1056", sumB)
+	}
+
+	if err := r.DeleteSession(ctx, "s-a"); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := r.GetChat(ctx, "s-a", "root"); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("GetChat(s-a, root) after delete err = %v, want ErrNotFound", err)
+	}
+	if recs, err := r.ListExecutions(ctx, "s-b", "root"); err != nil || len(recs) != 3 {
+		t.Errorf("s-b tree after deleting s-a = %d records, %v; want 3", len(recs), err)
 	}
 }

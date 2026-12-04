@@ -53,7 +53,7 @@ type NotificationConfig struct {
 1. requirement = notifyRequirement(task, status)   // 按状态取要求并 TrimSpace
 2. requirement 为空 → 返回
 3. 构造 agent.Task：
-     ID        = {sessionID}-notify               // 每次执行唯一，不与任务轮 chat_id 冲突
+     ID        = memory.GenerateChatID()          // 通知轮自己的 chat_id，统一格式，与任务轮的 chat_id 不同
      Caller    = "schedule_notify"
      ModelName = task.TaskDef.Model
      Instruction = buildNotifyInstruction(...)
@@ -94,7 +94,11 @@ type NotificationConfig struct {
 - `TestNotificationConfig_UnmarshalJSON`：字符串、旧数组、null、字段缺失四种输入。
 - `TestNotificationConfig_TaskRoundTrip`：含旧格式的任务 payload 能加载，序列化往返后通知要求不丢失。
 - `TestBuildNotifyInstruction`：成功指令含结果与要求且不含错误段；失败指令含错误；超长结果截断。
-- `TestRunner_Notify`：借助 `taskExecutor` 接口注入假执行器，验证要求为空时不执行、按状态选要求、会话与 ID/Caller/模型正确、执行失败不 panic。
+- `TestRunner_Notify`：借助 `taskExecutor` 接口注入假执行器，验证要求为空时不执行、按状态选要求、会话与 ID/Caller/模型正确（ID 为统一格式的 `chat_id`）、执行失败不 panic。
+
+`internal/schedule/runner_test.go`：
+
+- `TestRunner_NotifyRoundHasOwnChatID`：配置了成功通知的任务执行一次，执行器被调用两次；通知轮与任务轮在同一会话，通知轮的 `chat_id` 为统一格式且与任务轮不同。
 
 ## 二、迭代说明
 
@@ -111,3 +115,10 @@ type NotificationConfig struct {
 - 修复：`agent.Executor.Execute` 执行结束时把 `Result` 与 `Error` 回写到 `agent.Task`（此前只回写 `Status`，调用方拿不到结果正文与错误）。
 - 重命名：集群消息仓储层统一加 `Cluster` 前缀，包括 `internal/repo/message.go` → `cluster_message.go`、`MessageRepo` → `ClusterMessageRepo`、`MessageConsumer` → `ClusterMessageConsumer`、`internal/repo/messagedb` → `internal/repo/clustermsgdb`、`Repos.Message` → `Repos.ClusterMessage`。数据库表名不变。
 - 归档：`2026-05-11-message-design.md` 与 `2026-09-27-webhook-only-notification-design.md` 移入 `archive/`。
+
+### 2.2 2026-12-04 chat_id 统一格式
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- 调整：通知轮 `agent.Task` 的 `ID` 由 `{sessionID}-notify` 调整为 `memory.GenerateChatID()` 生成的统一格式 `chat_id`（`{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符）。
+- 调整：`TestRunner_Notify` 对通知轮 ID 的断言由 `{sessionID}-notify` 调整为匹配统一格式；`internal/schedule/runner_test.go` 新增 `TestRunner_NotifyRoundHasOwnChatID`，验证通知轮与任务轮在同一会话且 `chat_id` 不同。

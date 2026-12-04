@@ -105,8 +105,9 @@
 | TestMigrate_CreatesClusterMessageTables | 建 cluster_messages / cluster_message_consumers 两表及索引，重复执行幂等 |
 | TestMigrate_FreshDBHasStatusColumnWithActiveDefault | 新建库 `shared_resources` 即带 `status` 列，不指定该列插入时默认为 `active` |
 | TestMigrate_Idempotent | 已建表的库重复 Migrate 不报错、不改变结构 |
-| TestDDLStatements_MemoryChatsRelationColumnsAndIndex | 三方言建表语句自带 `memory_chats.parent_chat_id`、`root_chat_id` 两列与索引 `idx_mc_root` |
-| TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex | 新建库的 `memory_chats` 带两列，`idx_mc_root` 建在 `root_chat_id` 上 |
+| TestDDLStatements_MemoryChatsRelationColumnsAndIndex | 三方言建表语句自带 `memory_chats.parent_chat_id`、`root_chat_id` 两列，主键只有一处且为 `PRIMARY KEY (session_id, chat_id)`，索引 `idx_mc_root` 建在 `(session_id, root_chat_id)` 上 |
+| TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex | 新建库的 `memory_chats` 带两列，`idx_mc_root` 的索引列依次为 `session_id`、`root_chat_id` |
+| TestMigrate_MemoryChatsPrimaryKeyIsSessionAndChat | 新建库中两个会话可写入相同的 `chat_id`；同一会话再次写入相同的 `chat_id` 违反主键约束 |
 | TestMigrate_LeavesExistingTableStructureUntouched | 已存在的表缺列时，重复 Migrate 不补列 |
 | TestMigrate_LeavesExistingRowsUntouched | 已有记录的 `parent_chat_id` 为空时，重复 Migrate 不回填 |
 
@@ -368,14 +369,17 @@
 
 ### 1.7 定时任务通知测试
 
-位于 `internal/schedule/notify_test.go`。
+位于 `internal/schedule/notify_test.go`；`TestRunner_ChatIDPerExecution`、`TestRunner_ExecutionRecordHasFinishedAt`、`TestRunner_NotifyRoundHasOwnChatID` 位于 `internal/schedule/runner_test.go`（外部测试包 `schedule_test`，经 `export_test.go` 的 `NewRunnerWithExecutor` 注入执行器替身，使用真实 SQLite 会话库与调度库）。
 
 | 测试函数 | 测试内容 |
 |---------|---------|
 | TestNotificationConfig_UnmarshalJSON | 字符串取原值；旧数组 `["webhook"]`、null、字段缺失均解码为空要求 |
 | TestNotificationConfig_TaskRoundTrip | 含旧格式通知字段的任务 payload 可加载，序列化往返后通知要求不丢失 |
 | TestBuildNotifyInstruction | 成功指令含任务名、ID、状态、结果、要求与约束且不含错误段；失败指令含错误信息；超长结果按上限截断并带截断标记 |
-| TestRunner_Notify | 要求为空或全空白时不调用执行器；completed 取成功要求，failed / cancelled 取失败要求；在原会话执行，ID 为 `{sessionID}-notify`，Caller 为 `schedule_notify`，模型取任务定义；执行器返回失败时不 panic |
+| TestRunner_Notify | 要求为空或全空白时不调用执行器；completed 取成功要求，failed / cancelled 取失败要求；在原会话执行，ID 为统一格式的 `chat_id`（匹配 `^\d{17}_[0-9a-z]{4}$`），Caller 为 `schedule_notify`，模型取任务定义；执行器返回失败时不 panic |
+| TestRunner_ChatIDPerExecution | 定时触发（`Run`）与立即执行（`RunImmediate`）各执行一次：两次任务轮的 `chat_id` 均为统一格式且互不相同；每个任务各有一条调度执行记录，其 `chat_id` 等于任务轮的 `agent.Task.ID`、`session_id` 等于执行所在会话；任务轮的 `StartTime` 非零且与调度执行记录的 `started_at` 毫秒值相同 |
+| TestRunner_ExecutionRecordHasFinishedAt | 定时触发（`Run`）与立即执行（`RunImmediate`）各执行一次：每条调度执行记录的 `finished_at` 非空，不早于执行器被调用的时刻、不晚于 Runner 返回的时刻，且不早于 `started_at` |
+| TestRunner_NotifyRoundHasOwnChatID | 配置了成功通知的任务执行一次：执行器被调用两次（任务轮、通知轮），通知轮的 Caller 为 `schedule_notify`，与任务轮在同一会话；通知轮的 `chat_id` 为统一格式且不同于任务轮 |
 
 ---
 
@@ -674,7 +678,7 @@
 | TestDelegation_ResultTruncatedByRunes | 结果按字符截断且为合法 UTF-8 |
 | TestDelegation_CalleeReceivesOnlyTask | 被委派 Agent 只收到 task，看不到发起方历史 |
 | TestDelegation_SlotYieldedWhileWaiting | 等待下游委派期间让出名额 |
-| TestDelegation_ParallelSameAgent | 并行委派同一个 Agent，各有独立的执行 ID |
+| TestDelegation_ParallelSameAgent | 并行委派同一个 Agent，两次执行的 `chat_id` 互不相同；全部被委派节点的 `chat_id` 均为统一格式（匹配 `^\d{17}_[0-9a-z]{4}$`） |
 | TestDelegation_StagedFailureKeyedByToolCallID | 失败按工具调用 ID 暂存到发起方节点 |
 
 #### 1.20.6 执行树（`internal/agent/execution_tree_test.go`）
@@ -742,6 +746,7 @@
 | TestExecutor_UnknownAgentCancelledWritesDoneOnce | 执行者不存在且已取消：`[DONE]` 只写一次 |
 | TestExecutor_CancelRacingRunErrorWritesUsageAndDoneOnce | 取消与执行错误并发：usage 与 `[DONE]` 各写一次 |
 | TestExecutor_MissingSkillsDirStillExecutes | Agent 的 `skills/` 目录不存在时执行照常完成，skill 列表为空 |
+| TestExecutor_ZeroStartTimeUsesExecutionStart | 任务的 `StartTime` 为零值时，落库的 `started_at` 落在执行前后两个时刻之间，`duration_ms` 为真实耗时 |
 
 #### 1.20.9 数据库与记忆（`internal/db`、`internal/repo/memorydb`、`internal/memory`）
 
@@ -756,8 +761,15 @@
 | TestLoadHistory_ExcludesChildrenOfTree | 历史只读取顶层已完成记录 |
 | TestManager_SaveChatTreeAndListExecutions | Manager 层落库整棵树并查询 |
 | TestManager_ListExecutionsWrongSession | 会话不匹配时查不到委派树 |
-| TestGenerateChildChatID_MaxNameFitsColumn | 31 字符名称生成 64 字符 `chat_id` |
-| TestGenerateChildChatID_LongParentCompacts | 超长父 ID 的子 `chat_id` ≤64 字符且以 `p` 开头；短父 ID 保留可读前缀 |
+| TestMemoryRepo_SameChatIDInTwoSessions | 两个会话各有一棵 `chat_id` 完全相同的委派树：`GetChat`、`ListExecutions`、`SumExecutionTokens` 各自只返回本会话的数据；第三个会话按同一 `chat_id` 读取返回 `ErrNotFound`；删除其中一个会话后另一个会话的委派树完整 |
+| TestManager_SameChatIDInTwoSessions | Manager 层两个会话存在相同 `chat_id` 时，`GetChatRecord` 与 `ListExecutions` 各自返回本会话的记录与 token 合计；第三个会话 `GetChatRecord` 返回错误，`ListExecutions` 返回非 nil 的空列表与零合计 |
+| TestGenerateChatID_Format | `GenerateChatID()` 返回 22 个字符，匹配 `^\d{17}_[0-9a-z]{4}$`（`internal/memory/idgen_test.go`，下同） |
+| TestChatIDGenerator_TimePartIsLocalMillisecond | 时间部分为生成时刻的本地时区毫秒时间戳（`YYYYMMDDHHMMSSmmm`），后接 `_` |
+| TestChatIDGenerator_SameMillisecondIncrements | 同一毫秒内连续生成三个，后缀依次加一（对 `36^4` 取模） |
+| TestChatIDGenerator_SuffixWrapsAround | 后缀到 `zzzz` 后回绕为 `0000`，长度仍为 22 个字符 |
+| TestChatIDGenerator_ClockRollbackKeepsLastMillisecond | 系统时钟回退时，时间部分沿用上次记录的毫秒，后缀接着上一个继续递增 |
+| TestChatIDGenerator_MillisecondAdvanceUpdatesTimePart | 同一个生成器先后在相邻两个毫秒各生成一个，两个 ID 的时间部分分别是各自的毫秒，且都符合格式 |
+| TestGenerateChatID_ConcurrentNoDuplicates | 64 个协程各生成 2000 个，全部符合格式且互不重复 |
 
 #### 1.20.10 接口（`internal/api/handler`）
 
@@ -937,7 +949,7 @@
 | 测试类 | 测试文件 | 测试内容 |
 |-------|---------|---------|
 | TestSessionIdFormat | test_id_formats.py | Session ID 格式 |
-| TestChatIdFormat | test_id_formats.py | Chat ID 格式 |
+| TestChatIdFormat | test_id_formats.py | Chat ID 格式：`{YYYYMMDDHHMMSSmmm}_{后缀}`，后缀为 4 位 `0-9a-z`，固定 22 个字符，无 `chat_` 前缀（TC-ID-005、TC-ID-006）；每轮对话的 `chat_id` 不同（TC-ID-007） |
 | TestStepIdFormat | test_id_formats.py | Step ID 格式 |
 | TestNestingLevel | test_id_formats.py | 嵌套层级 |
 | TestIDGenerationUniqueness | test_id_formats.py | ID 生成唯一性 |
@@ -1157,7 +1169,7 @@ sleep 2
 | — | `agents/<name>` 是指向目录的符号链接 | 正常加载为 Agent |
 | — | 非 groot 的 Agent 的 `mcp/` 或 `skills/` 构建失败 | 启动跳过该 Agent，日志 ERROR |
 | — | groot 的 `mcp/` 或 `skills/` 构建失败 | groot 以空工具集加载，日志 ERROR |
-| — | Web 新建 Agent 名称为 `groot` 或超过 31 字符 | HTTP 400（名称会拼入 VARCHAR(64) 的 `chat_id`） |
+| — | Web 新建 Agent 名称为 `groot` 或超过 31 字符 | HTTP 400（Agent 名最多 31 个字符） |
 
 #### 2.21.2 指定执行者（请求体 `agent_name`）
 
@@ -1208,7 +1220,7 @@ curl -N -X POST http://localhost:8080/chat/completions \
 | TC-MA-041 | Agent 写了 `agents: []` | `/web/tools` 不含 `call_agent`（不是 500） |
 | TC-MA-111 | 被委派执行的 SSE 事件 | `delta` 中带 `agent_name`（被委派的 Agent 名）、`chat_id`（该次执行）、`parent_chat_id`（直接发起方）；顶层执行者的事件三者都不带 |
 | TC-MA-112 | 被委派的 Agent 运行期间查询 `/chat/status/:sid` | `progress.sub_agents` 含正在运行的 Agent |
-| TC-MA-120 | 被委派记录的关联 | `chat_id` 形如 `<parent_chat_id>_<HHMMSSmmm>_<r4>_<agent_name>`，`parent_chat_id` 与 `root_chat_id` 为顶层 `chat_id`，轮次沿用顶层记录；顶层记录 `parent_chat_id` 为空、`root_chat_id` 等于自身 |
+| TC-MA-120 | 被委派记录的关联 | `chat_id` 为统一格式（`{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符）且不同于顶层 `chat_id`；关联以 `parent_chat_id`、`root_chat_id` 为准，两者均为顶层 `chat_id`，轮次沿用顶层记录；顶层记录 `parent_chat_id` 为空、`root_chat_id` 等于自身 |
 | TC-MA-121 | `GET /chat/{sid}/{cid}/executions` | 返回整棵委派树（顶层记录在首位）与 token 合计；以被委派记录的 `chat_id` 查询返回 404；单条详情仍可读取被委派记录；会话历史只含顶层记录 |
 | — | 多层委派 `groot → a → b → c`（`max_depth` 默认 3） | 逐层执行并返回；`c` 不持有 `call_agent` |
 | — | 调用链去重 | 调用链上已出现的 Agent 不在下游的可委派名单内，不会形成循环 |
@@ -1226,7 +1238,7 @@ curl -N -X POST http://localhost:8080/chat/completions \
 | — | 已消耗 token 后执行出错 | `error` chunk 与 `[DONE]` 之间有一条 usage chunk |
 | — | 请求 `tools: []` 或 `tool_choice: "none"` | 本轮模型看不到任何工具，SSE 无 `tool_calls`；MCP 工具、`call_agent` 与 skill 均不执行 |
 | — | 挂载 `call_agent` 时的系统提示词 | 末尾包含本次可委派名单与使用时机；`agent_name` 参数枚举为本次可委派名单；未挂载时提示段与枚举都不出现 |
-| — | 超长父 `chat_id`（如定时任务） | 子 `chat_id` 字符数 ≤64，父前缀替换为 `p` + 16 位十六进制摘要；短父 ID 仍保留 `{父ID}_` 前缀 |
+| — | 多层委派、定时任务中的委派 | 各层被委派记录的 `chat_id` 均为统一格式，固定 22 个字符，长度与委派层数、发起方无关 |
 | — | 并发超过 `subagent.max_concurrency` | 排队等待名额；等待下游委派返回期间让出名额 |
 | — | token 用量 | 每次执行的用量记在自己的记录上；流式末尾的 usage chunk 与 executions 的 `usage` 是整棵树的合计 |
 | — | 顶层记录的 `result` 与非流式响应的 `content` | 只含顶层执行者的输出，不含被委派执行的正文 |
@@ -1526,11 +1538,11 @@ cd tests/python && pytest test_api_endpoints.py -v
 
 | 测试类型 | 测试类/函数数 | 测试文件数 |
 |---------|-------------|-----------|
-| Go 单元测试 | 1390 个函数 | 145 |
+| Go 单元测试 | 1389 个函数 | 144 |
 | Python 系统测试 | 427 个测试函数 | 34 |
 | Python 插件与 SDK 单元测试 | 51 个测试（pytest --collect-only，其中 1 个需 MLX 模型会 skip） | 7 |
 
-**总计**: 约 1868 个测试点覆盖核心功能。
+**总计**: 约 1867 个测试点覆盖核心功能。
 
 统计方法：
 

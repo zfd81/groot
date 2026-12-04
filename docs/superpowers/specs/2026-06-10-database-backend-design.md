@@ -38,6 +38,7 @@
 - [二、迭代说明](#二迭代说明)
   - [2.1 与上一版差异](#21-与上一版差异)
   - [2.2 SQLite 驱动切换为纯 Go 实现](#22-sqlite-驱动切换为纯-go-实现)
+  - [2.3 2026-12-04 chat_id 统一格式与会话内主键](#23-2026-12-04-chat_id-统一格式与会话内主键)
 
 ---
 
@@ -254,16 +255,11 @@ database:
 |---|---|---|---|
 | `reg_id` | `YYYYMMDDHHMMSSmmm`（17 位纯数字） | `20260610143022123` | `GenerateRegID()`，精确到毫秒，字典序 = 时间序，用于选举排序 |
 | `session_id` | `{YYYYMMDDHHMMSSmmm}_{random4}` | `20260610143022123_a3f9` | `GenerateSessionID()`，时间戳 + 4 位随机字符（小写字母+数字），防同毫秒碰撞 |
-| `chat_id` | `{YYYYMMDDHHMMSSmmm}` | `20260610143022123` | `GenerateChatID()`，同一 session 内毫秒级唯一 |
+| `chat_id` | `{YYYYMMDDHHMMSSmmm}_{后缀}` | `20260610143022123_k3f9` | `GenerateChatID()`，时间戳 + 4 位 base36 后缀（`0-9a-z`），固定 22 个字符；在所属 session 内唯一 |
 | `task_id` | 与 chat_id 同格式或 UUID | 待定 | `schedule` 模块生成，保证全局唯一 |
 | `execution_id` | 与 chat_id 同格式或 UUID | 待定 | `schedule` 模块生成，保证全局唯一 |
 
-**子 Agent chat ID**（`GenerateChildChatID`）：
-```
-格式：{parentChatID}_{HHMMSSmmm}_{random4}_{agentName}
-示例：20260610143022123_143025456_a3f9_qa-agent
-```
-同一毫秒内并发生成时采用"随机起点 + 同毫秒自增"策略避免碰撞（详见 `internal/memory/idgen.go`）。
+`chat_id` 对所有来源使用同一种格式：接口发起的顶层对话、子 Agent 的执行、定时任务执行、定时任务通知。同一毫秒内并发生成时采用"随机起点 + 同毫秒自增"策略避免碰撞，同一进程内严格不重复（详见 `internal/memory/idgen.go`）。
 
 ### 1.7 抽象层路线
 
@@ -319,7 +315,7 @@ internal/schedule/
 | 原则 | 说明 |
 |---|---|
 | **MySQL / PostgreSQL 表结构一致** | 同一张表、同样的列、同样的索引、同样的语义。数据类型、默认值、UPSERT 语法的差异由方言层吸收，schema 本身不分叉 |
-| **主键策略：业务键优先，代理键次选** | `cluster_members` / `memory_sessions` / `memory_chats` / `shared_resources` 用业务键直接做主键（reg_id / session_id / chat_id / path）；`schedule_tasks` / `schedule_executions` 因数据量大、可能被关联，沿用 BIGINT 自增代理键 + 业务键唯一约束 |
+| **主键策略：业务键优先，代理键次选** | `cluster_members` / `memory_sessions` / `memory_chats` / `shared_resources` 用业务键直接做主键（reg_id / session_id / (session_id, chat_id) / path）；`schedule_tasks` / `schedule_executions` 因数据量大、可能被关联，沿用 BIGINT 自增代理键 + 业务键唯一约束 |
 | **时间戳统一 BIGINT 毫秒** | 不用 `DATETIME` / `TIMESTAMP` / `TIMESTAMPTZ`——它们在两个 DB 之间精度、时区、范围都不一致。统一用 BIGINT 毫秒戳（自 1970-01-01 UTC），由 Go 侧 `time.Now().UnixMilli()` 写入，读取时 `time.UnixMilli(...)` 转回。整套系统不依赖 DB 时区 |
 | **字符集统一 utf8mb4 / UTF8** | MySQL 强制 `utf8mb4`，默认 collation `utf8mb4_0900_ai_ci`（5.7 用 `utf8mb4_unicode_ci`）；PG 默认 UTF8。所有 VARCHAR 长度按字符数算 |
 | **大文本统一 LONGTEXT / TEXT** | 历史 JSON、chat 详情等不定长 UTF-8 文本：MySQL 用 `LONGTEXT`，PG 用 `TEXT`（PG 的 `TEXT` 无长度限制） |
@@ -339,7 +335,7 @@ internal/schedule/
 | `schedule_tasks` | `id`（auto） | ScheduleRepo | 百~千 | 低（用户操作） |
 | `schedule_executions` | `id`（auto） | ScheduleRepo | 万~十万 | 中（每次任务执行） |
 | `memory_sessions` | `session_id` | MemoryRepo | 千~万 | 中（每次新会话 / 每轮对话刷 round） |
-| `memory_chats` | `chat_id` | MemoryRepo | 万~百万 | 高（每次对话） |
+| `memory_chats` | `(session_id, chat_id)` | MemoryRepo | 万~百万 | 高（每次对话） |
 | `shared_resources` | `path` | ResourceRepo | 百~千 | 极低（push 时） |
 
 #### 1.9.3 cluster_members
@@ -532,7 +528,7 @@ LoadHistory(session_id):
 
 ```sql
 CREATE TABLE memory_chats (
-    chat_id            VARCHAR(64)  NOT NULL PRIMARY KEY,
+    chat_id            VARCHAR(64)  NOT NULL,
     session_id         VARCHAR(64)  NOT NULL,
     round              INT          NOT NULL,             -- 第几轮（在该 session 内），子 Agent 记录不占轮次
     agent_name         VARCHAR(64)  NOT NULL DEFAULT '',  -- 主 Agent 为空字符串，子 Agent 填 agent name
@@ -551,6 +547,7 @@ CREATE TABLE memory_chats (
     started_at         BIGINT       NOT NULL,
     finished_at        BIGINT       NULL,                 -- running 时为 NULL
 
+    PRIMARY KEY (session_id, chat_id),
     KEY idx_session_round (session_id, round),
     KEY idx_session_started (session_id, started_at DESC),
     KEY idx_started_at (started_at),
@@ -560,7 +557,7 @@ CREATE TABLE memory_chats (
 
 **字段语义**：
 
-- `chat_id`：业务 ID，主键。主 Agent 17 位毫秒时间戳；子 Agent 形如 `{父chatID}_{HHMMSSmmm}_{random4}_{agentName}`
+- `chat_id`：业务 ID，与 `session_id` 组成联合主键，在所属 session 内唯一。格式 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符，主 Agent 与子 Agent 的记录格式相同
 - `round`：本 chat 在所属 session 内的轮次（1-based）。**仅主 Agent 对话推进轮次**；子 Agent 记录沿用其父 chat 的 round（不递增 session.round）
 - `agent_name`：主 Agent 记录填空字符串 `''`；子 Agent 记录填对应 agent name
 - `caller`：调用来源标识，对应现有 `ChatRecord.Caller` 字段
@@ -591,7 +588,7 @@ CREATE TABLE memory_chats (
 
 **约束与索引**：
 
-- PK：`chat_id`（主 Agent 与子 Agent 的 chatID 形态不冲突，详见上文字段语义）
+- PK：`(session_id, chat_id)`。`chat_id` 的唯一范围是所属 session，不同 session 可以出现相同的 `chat_id`；定位一条记录需要同时给出两个值
 - `idx_session_round (session_id, round)`：按主 Agent 轮次回放/检索父子记录
 - `idx_session_started`：列出会话历史
 - `idx_started_at`：全局按时间范围扫描（管理用途，如运维 SQL 手动清理历史记录）
@@ -884,7 +881,7 @@ var ErrConflict = errors.New("schedule: version conflict")
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `ChatID` / `SessionID` / `Round` | string / string / int | 主键、所属 session、本 chat 在 session 内的轮次 |
+| `ChatID` / `SessionID` / `Round` | string / string / int | 对话 ID、所属 session（两者组成联合主键）、本 chat 在 session 内的轮次 |
 | `Prompt` | string | 本次调用携带的系统提示词，对应 `memory_chats.prompt` 列 |
 | `Instruction` / `Result` | string / string | 用户指令与最终回复 |
 | `Steps` | `[]Step` | ReAct 步骤数组，落库前序列化为 JSON |
@@ -937,8 +934,9 @@ type MemoryRepo interface {
     // session 不存在返回 ErrNotFound。
     SaveChat(ctx context.Context, rec *memory.ChatRecord) error
 
-    // GetChat 查询单条对话记录。不存在返回 ErrNotFound。
-    GetChat(ctx context.Context, chatID string) (*memory.ChatRecord, error)
+    // GetChat 查询会话 sessionID 内的单条对话记录（session_id = ? AND chat_id = ?）。
+    // 该会话内不存在返回 ErrNotFound。
+    GetChat(ctx context.Context, sessionID, chatID string) (*memory.ChatRecord, error)
 
     // LoadHistory 从 memory_chats 实时聚合对话历史（替代原 history.json）。
     // 返回该 session 下 status='completed' AND agent_name='' 的所有主 Agent chat，按 round 升序排列。
@@ -1168,5 +1166,12 @@ make build-all   # darwin-arm64 / linux-amd64 / windows-amd64
 - **调整**：`make build-all` 产出的三个平台二进制均具备完整 SQLite 能力。此前 Linux 与 Windows 产物因交叉编译默认 `CGO_ENABLED=0`，链接到的是 cgo 驱动的 `!cgo` 桩实现（`static_mock.go`），编译与启动均无报错，故障在数据库初始化时才以 `Binary was compiled with 'CGO_ENABLED=0', go-sqlite3 requires cgo to work. This is a stub` 暴露
 - **保留**：MySQL / PostgreSQL 行为、全部 DDL、方言适配层、Repository 接口均无改动；SQLite 数据文件格式兼容，既有 `~/.groot/groot.db` 可直接沿用
 
+### 2.3 2026-12-04 chat_id 统一格式与会话内主键
 
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
 
+- **调整**：`chat_id` 的格式由 `{YYYYMMDDHHMMSSmmm}`（17 位纯数字）调整为 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符。
+- **移除**：子 Agent chat ID 的单独格式 `{parentChatID}_{HHMMSSmmm}_{random4}_{agentName}` 与生成函数 `GenerateChildChatID`；子 Agent 的记录与主 Agent 的记录使用同一种格式。
+- **调整**：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`，`chat_id` 的唯一范围由全表调整为所属 session。
+- **调整**：`MemoryRepo.GetChat` 增加 `sessionID` 参数，查询带 `session_id` 条件。
+- **数据**：主键变化不提供升级路径，已有的开发库按《数据库建表策略设计文档》1.4 删除后重启重建。

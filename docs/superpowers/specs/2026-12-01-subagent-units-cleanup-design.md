@@ -12,7 +12,7 @@
 本设计统一子 Agent 调度链路里的长度计量口径与名称上限，并保持测试与文档同实现一致：
 
 1. **长度按字符计**：`call_agent` 的 `task` 上限、子 Agent 返回结果上限都按 Unicode 码点（字符）计量，截断不破坏 UTF-8 编码。中文、日文等场景下"字符"与"字节"的差异会直接决定配置值是否可用。
-2. **子 Agent 名称有上限**：子 Agent 名会拼进子 Agent 的 `chat_id`，而 `memory_chats.chat_id` 在 MySQL/PostgreSQL 上是 `VARCHAR(64)`。名称超过可用余量时，注册阶段跳过并报错，UI 创建阶段直接拒绝，避免运行期写入静默失败。
+2. **子 Agent 名称有上限**：子 Agent 名最多 31 个字符，这是 Agent 的命名规则。名称超过上限时，注册阶段跳过并报错，UI 创建阶段直接拒绝，让配置问题在源头显性化。
 3. **测试与文档一致**：Web 端与 Python 系统测试按当前工具结果约定渲染和断言；本模块的测试用例点汇总到 `tests/TEST_CASES.md`。
 
 ### 1.2 能力清单
@@ -36,12 +36,11 @@
 
 #### 1.3.2 子 Agent 名称长度
 
-子 chatID 格式：`{17 位父 chatID}_{9 位时间}_{4 位随机}_{agentName}`。固定部分 33 个字符，`VARCHAR(64)` 留给名称 31 个字符。
+子 Agent 名最多 31 个字符（Unicode 码点）。这是 Agent 的命名规则，由常量 `memory.MaxChildAgentNameLen` 定义，在 Agent 注册与 Web 文件面板创建时校验。
 
-- 常量：`memory.MaxChildAgentNameLen = 31`，定义在 `internal/memory/idgen.go`，与 `GenerateChildChatID` 放在一起，注释给出推导。
+- 常量：`memory.MaxChildAgentNameLen = 31`，定义在 `internal/memory/idgen.go`。
 - 启动扫描：`scanSubAgentDirs` 在"与主 Agent 同名"检查之后，跳过 `utf8.RuneCountInString(name) > MaxChildAgentNameLen` 的目录并记 ERROR（与其它非法目录一致，不阻断启动）。
 - UI 创建：`webfiles.Scaffold` 在现有名称正则之后，对 `kind == "agent"` 额外检查名称长度；超限返回 `ErrInvalid`。skill / mcp 不受影响。
-- 不在 `GenerateChildChatID` 内截断名称：截断会让 chatID 与 `agent_name` 不再对应，也可能产生新的碰撞；在源头拒绝并让配置问题显性化更安全。
 
 #### 1.3.3 测试与文档
 
@@ -60,3 +59,10 @@
 - 移除：Web 端与 Python 测试中的 `agent_error` 特殊处理（该事件约定已在上一次迭代移除）。
 - 修正：`tests/TEST_CASES.md` 中关于 GROOT.md 调度引导段、task 超限行为的过期描述，并补齐测试用例汇总。
 - 不变：OpenAI 兼容层对 `tools` / `tool_choice` 的处理、MCP 工具错误路径、子 Agent 调度提示词注入均不在本次范围。
+
+### 2.2 2026-12-04 chat_id 统一格式
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- 调整：31 个字符的上限此前由子 `chat_id` 的列宽推导而来（`{17 位父 chatID}_{9 位时间}_{4 位随机}_{agentName}` 的固定部分占 33 个字符，`VARCHAR(64)` 留给名称 31 个字符）。子 `chat_id` 调整为统一格式后不再包含 Agent 名，该上限成为独立的命名规则，数值与校验位置不变。
+- 移除：功能设计中由 `chat_id` 列宽推导上限的算式，以及「不在 `GenerateChildChatID` 内截断名称」的论述；`GenerateChildChatID` 已删除。

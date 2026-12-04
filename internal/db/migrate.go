@@ -81,7 +81,7 @@ func sqliteDDL() []string {
 		`CREATE INDEX IF NOT EXISTS idx_ms_tenant_user ON memory_sessions(tenant_id, user_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_ms_updated_at ON memory_sessions(updated_at)`,
 		`CREATE TABLE IF NOT EXISTS memory_chats (
-			chat_id           TEXT NOT NULL PRIMARY KEY,
+			chat_id           TEXT NOT NULL,
 			session_id        TEXT NOT NULL,
 			round             INTEGER NOT NULL,
 			parent_chat_id    VARCHAR(128) NOT NULL DEFAULT '',
@@ -100,13 +100,14 @@ func sqliteDDL() []string {
 			total_tokens      INTEGER NOT NULL DEFAULT 0,
 			duration_ms       INTEGER NOT NULL DEFAULT 0,
 			started_at        INTEGER NOT NULL,
-			finished_at       INTEGER
+			finished_at       INTEGER,
+			PRIMARY KEY (session_id, chat_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_session_round ON memory_chats(session_id, round)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_session_started ON memory_chats(session_id, started_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_started_at ON memory_chats(started_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_status ON memory_chats(status)`,
-		`CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(root_chat_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(session_id, root_chat_id)`,
 		`CREATE TABLE IF NOT EXISTS shared_resources (
 			path         TEXT NOT NULL PRIMARY KEY,
 			content      BLOB NOT NULL,
@@ -242,7 +243,7 @@ func mysqlDDL() []string {
 			KEY idx_updated_at (updated_at)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE IF NOT EXISTS memory_chats (
-			chat_id           VARCHAR(64)  NOT NULL PRIMARY KEY,
+			chat_id           VARCHAR(64)  NOT NULL,
 			session_id        VARCHAR(64)  NOT NULL,
 			round             INT          NOT NULL,
 			parent_chat_id    VARCHAR(128) NOT NULL DEFAULT '',
@@ -262,11 +263,12 @@ func mysqlDDL() []string {
 			duration_ms       BIGINT       NOT NULL DEFAULT 0,
 			started_at        BIGINT       NOT NULL,
 			finished_at       BIGINT,
+			PRIMARY KEY (session_id, chat_id),
 			KEY idx_session_round (session_id, round),
 			KEY idx_session_started (session_id, started_at DESC),
 			KEY idx_started_at (started_at),
 			KEY idx_status (status),
-			KEY idx_mc_root (root_chat_id)
+			KEY idx_mc_root (session_id, root_chat_id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE IF NOT EXISTS shared_resources (
 			path         VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
@@ -403,7 +405,7 @@ func postgresDDL() []string {
 		`CREATE INDEX IF NOT EXISTS idx_ms_tenant_user ON memory_sessions(tenant_id, user_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_ms_updated_at ON memory_sessions(updated_at)`,
 		`CREATE TABLE IF NOT EXISTS memory_chats (
-			chat_id           VARCHAR(64)  NOT NULL PRIMARY KEY,
+			chat_id           VARCHAR(64)  NOT NULL,
 			session_id        VARCHAR(64)  NOT NULL,
 			round             INTEGER      NOT NULL,
 			parent_chat_id    VARCHAR(128) NOT NULL DEFAULT '',
@@ -422,13 +424,14 @@ func postgresDDL() []string {
 			total_tokens      INTEGER      NOT NULL DEFAULT 0,
 			duration_ms       BIGINT       NOT NULL DEFAULT 0,
 			started_at        BIGINT       NOT NULL,
-			finished_at       BIGINT
+			finished_at       BIGINT,
+			PRIMARY KEY (session_id, chat_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_session_round ON memory_chats(session_id, round)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_session_started ON memory_chats(session_id, started_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_started_at ON memory_chats(started_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_mc_status ON memory_chats(status)`,
-		`CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(root_chat_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_mc_root ON memory_chats(session_id, root_chat_id)`,
 		`CREATE TABLE IF NOT EXISTS shared_resources (
 			path         VARCHAR(512) NOT NULL PRIMARY KEY,
 			content      BYTEA        NOT NULL,

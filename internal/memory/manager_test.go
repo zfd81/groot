@@ -111,3 +111,42 @@ func TestManager_ListExecutionsWrongSession(t *testing.T) {
 		}
 	}
 }
+
+func TestManager_SameChatIDInTwoSessions(t *testing.T) {
+	mgr := newTestManager(t)
+	base := time.UnixMilli(1700000000000)
+	for _, s := range []struct {
+		sid   string
+		total int
+	}{{"m-a", 11}, {"m-b", 500}} {
+		if err := mgr.CreateSession(s.sid, "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		root := &ChatRecord{ChatID: "root", Instruction: "q " + s.sid, Status: "completed", StartedAt: base, TotalTokens: s.total}
+		children := []*ChatRecord{{ChatID: "child", ParentChatID: "root", AgentName: "weather", Status: "completed", StartedAt: base.Add(time.Second), TotalTokens: 1}}
+		if err := mgr.SaveChatTree(s.sid, root, children); err != nil {
+			t.Fatalf("SaveChatTree(%s): %v", s.sid, err)
+		}
+	}
+	if err := mgr.CreateSession("m-empty", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	for sid, wantTotal := range map[string]int{"m-a": 12, "m-b": 501} {
+		rec, err := mgr.GetChatRecord(sid, "root")
+		if err != nil || rec.Instruction != "q "+sid {
+			t.Errorf("GetChatRecord(%s, root) = %+v, %v", sid, rec, err)
+		}
+		recs, sum, err := mgr.ListExecutions(sid, "root")
+		if err != nil || len(recs) != 2 || sum.Total != wantTotal {
+			t.Errorf("ListExecutions(%s, root) = %d records, total %d, %v; want 2 records, total %d", sid, len(recs), sum.Total, err, wantTotal)
+		}
+	}
+	if _, err := mgr.GetChatRecord("m-empty", "root"); err == nil {
+		t.Error("GetChatRecord(m-empty, root) should fail: the record belongs to other sessions")
+	}
+	recs, sum, err := mgr.ListExecutions("m-empty", "root")
+	if err != nil || recs == nil || len(recs) != 0 || sum.Total != 0 {
+		t.Errorf("ListExecutions(m-empty, root) = %+v, %+v, %v; want empty non-nil slice and zero sum", recs, sum, err)
+	}
+}

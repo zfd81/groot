@@ -29,28 +29,30 @@ Session（会话）
 
 ### 1.2 ID 格式
 
-四种 ID 由 `internal/memory/idgen.go` 生成。
+三种 ID 由 `internal/memory/idgen.go` 生成。
 
 | ID | 格式 | 示例 |
 |----|------|------|
 | `session_id` | `{YYYYMMDDHHMMSSmmm}_{random4}` | `20260418100000523_a1b2` |
-| `chat_id`（主 Agent） | `{YYYYMMDDHHMMSSmmm}`（17 位纯数字，无前缀） | `20260418100000523` |
+| `chat_id` | `{YYYYMMDDHHMMSSmmm}_{后缀}`（后缀为 4 位 base36，固定 22 个字符） | `20261204103000523_k3f9` |
 | `step_id` | `{YYYYMMDD}-{HHMMSSmmm}-{random6}` | `20260418-100005000-a1b2c3` |
-| `child_chat_id`（子 Agent） | `{parentChatID}_{HHMMSSmmm}_{random4}_{agentName}` | `20260418100000523_100002500_a1b2_db-agent` |
 
 - 时间戳精确到毫秒
 - `random4` / `random6` 由小写字母 + 数字组成
 - 随机源统一 `crypto/rand`
+- `chat_id` 对所有来源使用同一种格式：接口发起的顶层对话、被委派的执行、定时任务执行、定时任务通知。它只标识一次执行，记录之间的关系由 `parent_chat_id`、`root_chat_id`、`agent_name` 表达
 
-#### 1.2.1 子 Agent ID 防碰撞
+#### 1.2.1 chat_id 唯一性
 
-`GenerateChildChatID(parentChatID, agentName)` 在并发高频调用下保证唯一：
+`GenerateChatID()` 在同一进程内严格不重复，包括同一毫秒内并行发起的多次委派：
 
-- **每毫秒随机起点 + 同毫秒严格自增**：`random4 = base36((offset + counter) mod 36^4, 4)`
+- **每毫秒随机起点 + 同毫秒严格自增**：后缀 = `base36((offset + counter) mod 36^4, 4)`
 - 同一毫秒内 `counter` 严格递增，不重抽 offset
 - `offset` 仅在 ms 严格大于 lastMs 时重新随机
-- 系统时钟回退（`ms < lastMs`）时把 ms 钳到 lastMs，并重算 timeStr，避免与历史 ID 碰撞
+- 系统时钟回退（`ms < lastMs`）时用 lastMs 生成时间部分，`counter` 接着累加，避免与历史 ID 碰撞
 - 在锁内取 `time.Now()`，保证同一锁观察到的 ms 单调非递减
+
+`chat_id` 的唯一范围是所属会话：`memory_chats` 以 `(session_id, chat_id)` 为联合主键，不同会话可以出现相同的 `chat_id`。
 
 ### 1.3 数据载体
 
@@ -73,7 +75,7 @@ Session（会话）
 
 | 列 | 类型 | 含义 |
 |---|---|---|
-| `chat_id` | 主键 | 业务 ID |
+| `chat_id` | 与 `session_id` 组成联合主键 | 业务 ID，在所属会话内唯一 |
 | `session_id` / `round` | 外键风格 + INT | 所属 session + 该 session 内的轮次（主 Agent 推进 round；子 Agent 沿用父 round） |
 | `agent_name` | VARCHAR(64) | 主 Agent 为空字符串 `''`；子 Agent 为对应 agent name |
 | `caller` | VARCHAR(64) | `user` / `schedule` / `internal_system` 等 |
@@ -193,7 +195,7 @@ type Error     = repo.Error
 |---|---|
 | `GetSessionInfo` | `MemoryRepo.GetSession`，`ErrNotFound` 包装为 `会话不存在: {sid}` |
 | `GetHistory` | `MemoryRepo.GetSession` + `LoadHistory`，把 `[]ChatRecord` 转为 `History.Messages` |
-| `GetChatRecord` | `MemoryRepo.GetChat`，`ErrNotFound` 包装为 `对话记录不存在: {cid}` |
+| `GetChatRecord` | `MemoryRepo.GetChat(ctx, sessionID, chatID)`，查询条件为 `session_id = ? AND chat_id = ?`；`ErrNotFound` 包装为 `对话记录不存在: {cid}` |
 | `GetLatestChatRecord` | `LoadHistory` 取末位 |
 | `ExistsSession` | `MemoryRepo.ExistsSession` |
 | `GetRoundCount` | `MemoryRepo.GetSession` 取 `Round` |
@@ -232,7 +234,7 @@ memory:
 | 场景 | 处理 |
 |---|---|
 | 会话不存在（`MemoryRepo.GetSession` 返 `repo.ErrNotFound`） | `GetSessionInfo` / `GetHistory` 返回 `"会话不存在: {sessionID}"` |
-| 对话记录不存在（`MemoryRepo.GetChat` 返 `repo.ErrNotFound`） | `GetChatRecord` 返回 `"对话记录不存在: {chatID}"` |
+| 对话记录不存在（该会话内找不到这个 `chat_id`，`MemoryRepo.GetChat` 返 `repo.ErrNotFound`） | `GetChatRecord` 返回 `"对话记录不存在: {chatID}"` |
 | `SaveChat` 主 Agent 路径乐观锁失败（`UPDATE memory_sessions SET round=... WHERE round=cur_round` 0 行） | 返 `repo.ErrConflict`；调用方需重新 `GetSession` 获取最新 round 重试 |
 
 ### 1.12 实现约束
@@ -245,7 +247,7 @@ memory:
 
 **ID 生成**
 
-- 所有 ID 生成函数收敛到 `memory/idgen.go`：`GenerateSessionID` / `GenerateChatID` / `GenerateStepID` / `GenerateChildChatID`
+- 所有 ID 生成函数收敛到 `memory/idgen.go`：`GenerateSessionID` / `GenerateChatID` / `GenerateStepID`
 - 随机源统一 `crypto/rand`
 
 **活跃状态管理**
@@ -280,7 +282,7 @@ ChatRecord 与 Message 的 status 映射逻辑只在 executor 中出现一次，
 | `internal/memory/types.go` | `SessionInfo` / `Message` / `History` + ChatRecord 类型别名 |
 | `internal/memory/memory.go` | `Memory` 接口定义 |
 | `internal/memory/manager.go` | `Manager` 实现（持有 `MemoryRepo`） |
-| `internal/memory/idgen.go` | ID 生成器（4 种 ID） |
+| `internal/memory/idgen.go` | ID 生成器（3 种 ID） |
 | `internal/memory/session_rules.go` | `//go:embed` 加载 session_rules.md |
 | `internal/memory/session_rules.md` | 会话规则正文 |
 | `internal/config/config.go` | `MemoryConfig` 配置项 |
@@ -359,3 +361,13 @@ ChatRecord 与 Message 的 status 映射逻辑只在 executor 中出现一次，
 #### 附件接口
 
 - **保留**：`Memory` 接口不再包含附件相关方法（自上一版起就已经移除）；附件仅由 `internal/attachment/` 做请求级校验，不做持久化（详见 [附件与会话规则设计](2026-06-05-attachment-and-session-rules-design.md)）
+
+### 2.2 2026-12-04 chat_id 统一格式与会话内主键
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- **调整**：`chat_id` 由两种格式（主 Agent 的 17 位纯数字时间戳、子 Agent 的 `{parentChatID}_{HHMMSSmmm}_{random4}_{agentName}`）调整为一种格式 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符；ID 表由四种 ID 调整为三种。
+- **移除**：`GenerateChildChatID`、子 ID 的拼接规则，以及超长时的紧凑前缀。
+- **调整**：`GenerateChatID` 沿用原函数名，内部采用原先子 Agent ID 的「每毫秒随机起点 + 同毫秒自增」机制。
+- **调整**：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`。
+- **调整**：`MemoryRepo.GetChat` 增加 `sessionID` 参数，会话条件下沉到 SQL；此前由 `Manager` 读出记录后比对会话归属。

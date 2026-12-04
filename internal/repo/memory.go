@@ -3,17 +3,8 @@ package repo
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"time"
 )
-
-// CompactChildPrefix is the SHA-based parent representation used when a
-// generated child chat ID cannot retain its original parent prefix.
-func CompactChildPrefix(parentChatID string) string {
-	sum := sha256.Sum256([]byte(parentChatID))
-	return fmt.Sprintf("p%x", sum[:8])
-}
 
 // Session holds metadata for a chat session.
 type Session struct {
@@ -119,12 +110,17 @@ type MemoryRepo interface {
 	// 会话轮次只推进一次。任一插入冲突返回 ErrConflict 且整棵树都不写入；
 	// 会话不存在返回 ErrNotFound。
 	SaveChatTree(ctx context.Context, root *ChatRecord, children []*ChatRecord) error
-	// ListExecutions 返回 root_chat_id 等于 rootChatID 的全部记录（根记录与各级
-	// 委派记录），按 started_at、chat_id 升序。
-	ListExecutions(ctx context.Context, rootChatID string) ([]*ChatRecord, error)
-	// SumExecutionTokens 返回 ListExecutions 同一条件下的 token 合计（SQL SUM）。
-	SumExecutionTokens(ctx context.Context, rootChatID string) (TokenSum, error)
-	GetChat(ctx context.Context, chatID string) (*ChatRecord, error)
+	// ListExecutions 返回会话 sessionID 内 root_chat_id 等于 rootChatID 的全部记录
+	// （根记录与各级委派记录），按 started_at、chat_id 升序。查询限定在 sessionID
+	// 之内，其它会话中 root_chat_id 相同的记录不返回。
+	ListExecutions(ctx context.Context, sessionID, rootChatID string) ([]*ChatRecord, error)
+	// SumExecutionTokens 返回 ListExecutions 同一条件下的 token 合计（SQL SUM），
+	// 同样限定在 sessionID 之内。
+	SumExecutionTokens(ctx context.Context, sessionID, rootChatID string) (TokenSum, error)
+	// GetChat 返回会话 sessionID 内 chat_id 等于 chatID 的记录。查询限定在
+	// sessionID 之内，该会话内找不到时返回 ErrNotFound（即使其它会话存在相同的
+	// chat_id）。
+	GetChat(ctx context.Context, sessionID, chatID string) (*ChatRecord, error)
 	// GetLatestChat returns only the latest completed top-level record.
 	GetLatestChat(ctx context.Context, sessionID string) (*ChatRecord, error)
 	LoadHistory(ctx context.Context, sessionID string) ([]*ChatRecord, error)

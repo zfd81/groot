@@ -14,7 +14,7 @@
 1. **请求级工具开关**：调用方可以通过 OpenAI 标准字段 `tools: []` 或 `tool_choice: "none"` 要求本轮不使用任何工具，Groot 据此不挂载 MCP 工具、`call_agent` 与 skill 中间件。
 2. **错误一律终结本轮**：eino 的事件错误意味着 ReAct 图已经终止，本轮不再出现"空结果 + completed"的伪完成；所有 `NodeRunError`（含 MCP 工具错误与未识别错误）都写出唯一 error 事件并以 `failed` 落库。
 3. **子 Agent 调度引导**：`call_agent` 的 `agent_name` 参数带枚举约束；挂载该工具时向系统提示词追加一段子 Agent 名单与使用时机；未注册名称的调用记录可排障日志。
-4. **子 chat ID 长度保证**：子 chat ID 始终不超过 `VARCHAR(64)`；父 chat ID 过长（如定时任务）时用固定长度摘要替代父前缀。
+4. **子 chat ID 长度保证**：子 chat ID 使用统一格式，固定 22 个字符，长度与父 chat ID、Agent 名、委派层数无关，始终不超过 `VARCHAR(64)`。
 
 ### 1.2 能力清单
 
@@ -24,7 +24,7 @@
 - `agent_name` 的 JSON Schema 枚举已注册子 Agent 名。
 - 挂载 `call_agent` 时，系统提示词末尾包含子 Agent 名单、description、何时使用/不使用、task 自带上下文的说明。
 - 未注册名称的调用写 ERROR 日志，字段含 `agent_name`、可用名单、`parent_chat_id`、`session_id`。
-- `GenerateChildChatID` 返回值字符数恒 ≤64；父 ID 较短时保持 `{父ID}_{9}_{4}_{名称}` 格式，超长时父前缀替换为 `p` + 16 位十六进制摘要。
+- 子 chat ID 由 `memory.GenerateChatID()` 生成，格式 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符。
 
 ### 1.3 设计细节
 
@@ -51,9 +51,9 @@
 
 #### 1.3.4 子 chat ID 长度
 
-- 固定部分为 `_{9 位时间}_{4 位随机}_` 共 16 字符；agent 名上限 31 已在注册期约束。
-- 拼接后若字符数 ≤64，原样返回。
-- 超过 64 时，用 `p` + `sha256(parentChatID)` 前 8 字节的十六进制（17 字符）替代父前缀，结果恒 ≤64。该格式仅影响超长父 ID 的子记录；父前缀不再可见，关联通过 `memory_chats.agent_name` / session 与调用日志追踪。
+- 子 chat ID 由 `memory.GenerateChatID()` 生成：17 位毫秒时间戳、分隔符 `_`、4 位 base36 后缀（`0-9a-z`），共 22 个字符。
+- 长度固定，与父 chat ID 的长度、Agent 名、委派层数无关，`VARCHAR(64)` 的列宽始终够用。
+- 子记录与父记录的关联由 `memory_chats.parent_chat_id`、`root_chat_id` 与 `agent_name` 表达。
 
 ## 二、迭代说明
 
@@ -64,3 +64,10 @@
 - 新增：`agent_name` 枚举、子 Agent 调度提示段、未注册名称的排障日志。
 - 调整：子 chat ID 对超长父 ID 使用摘要前缀，保证 ≤64。
 - 文档：README、TEST_CASES 同步；统计数字按实际测试函数数更新。
+
+### 2.2 2026-12-04 chat_id 统一格式
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- 调整：子 chat ID 由 `GenerateChildChatID` 生成的 `{父ID}_{9}_{4}_{名称}` 调整为 `memory.GenerateChatID()` 生成的统一格式，固定 22 个字符。
+- 移除：`GenerateChildChatID`，以及超长父 ID 时用 `p` + 16 位十六进制摘要替代父前缀的规则；长度保证由固定长度的格式本身提供。

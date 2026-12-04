@@ -270,8 +270,7 @@ func isMainAgentName(name string) bool {
 }
 
 // validAgentName 判断 name 能否作为新建或改名后的 Agent 名：
-// 符合 scaffoldNameRe，不是默认 Agent 的名字，且不超过 memory.MaxChildAgentNameLen
-// 个字符（Agent 名会拼进 VARCHAR(64) 的 chat_id）。
+// 符合 scaffoldNameRe，不是默认 Agent 的名字，且不超过 memory.MaxChildAgentNameLen 个字符。
 func validAgentName(name string) bool {
 	return scaffoldNameRe.MatchString(name) &&
 		!isMainAgentName(name) &&

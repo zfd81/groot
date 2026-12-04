@@ -36,7 +36,15 @@ import pytest
 import requests
 import yaml
 
-from conftest import GROOT_BIN, TEST_AUTH_SECRET, TEST_USER_ID, SSEClient, _web_login, bootstrap_api_key
+from conftest import (
+    GROOT_BIN,
+    TEST_AUTH_SECRET,
+    TEST_USER_ID,
+    SSEClient,
+    _web_login,
+    assert_chat_id_format,
+    bootstrap_api_key,
+)
 
 
 # 真实 LLM 端点；与 test_real_llm.py / conftest.py 中默认值保持一致
@@ -640,8 +648,8 @@ class TestExecutionRecords:
     """每次执行一条记录；被委派记录带 parent_chat_id 与 root_chat_id。"""
 
     def test_delegated_record_links_to_parent_and_root(self):
-        """TC-MA-120: groot 委派 echo-agent 后，被委派记录的 chat_id 形如
-        <parent_chat_id>_<HHMMSSmmm>_<r4>_<agent_name>，parent_chat_id 与 root_chat_id
+        """TC-MA-120: groot 委派 echo-agent 后，被委派记录的 chat_id 为统一格式
+        （{YYYYMMDDHHMMSSmmm}_{后缀}，22 个字符），parent_chat_id 与 root_chat_id
         都是顶层 chat_id；顶层记录的 agent_name、parent_chat_id 为空，root_chat_id 等于自身。
 
         记录已入库（memory_chats 表），直接查 SQLite 验证。
@@ -708,13 +716,7 @@ class TestExecutionRecords:
                 )
             for chat_id, agent_name, child_parent, child_root, child_round in child_rows:
                 assert agent_name == "echo-agent"
-                assert chat_id.startswith(parent_chat_id + "_"), (
-                    f"被委派记录 chat_id {chat_id} 应以发起方 {parent_chat_id} 开头"
-                )
-                assert chat_id.endswith("_echo-agent"), (
-                    f"被委派记录 chat_id {chat_id} 应以 Agent 名结尾"
-                )
-                assert len(chat_id) <= 64
+                assert_chat_id_format(chat_id)
                 assert child_parent == parent_chat_id
                 assert child_root == parent_chat_id
                 assert child_round == root_round, "被委派记录沿用顶层记录的轮次"

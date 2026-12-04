@@ -248,7 +248,7 @@ func (e *AgentEntry) Build(ctx context.Context, req BuildRequest) (adk.Agent, re
 
 **执行 ID**
 
-每次执行有一个 `chat_id`。顶层执行的 `chat_id` 由请求入口生成；被委派执行的 `chat_id` 由 `memory.GenerateChildChatID(parentChatID, agentName)` 生成，父 ID 过长时自动使用 17 字符的紧凑前缀，任意深度下不超过 64 字符。
+每次执行有一个 `chat_id`，由 `memory.GenerateChatID()` 生成，格式为 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符。顶层执行的 `chat_id` 由请求入口生成；被委派执行的 `chat_id` 由 `call_agent` 在每次调用时生成。`chat_id` 在所属会话内唯一，只标识一次执行；执行之间的关系由 `parent_chat_id`、`root_chat_id`、`agent_name` 表达。
 
 **执行树**
 
@@ -302,16 +302,16 @@ func (e *AgentEntry) Build(ctx context.Context, req BuildRequest) (adk.Agent, re
 
 **查询**
 
-- 一次用户请求的整棵委派树：`WHERE root_chat_id = ?`，按 `started_at ASC, chat_id ASC`。
+- 一次用户请求的整棵委派树：`WHERE session_id = ? AND root_chat_id = ?`，按 `started_at ASC, chat_id ASC`。
 - 整棵树的 token 合计：对同一条件求和，在 SQL 中完成。
 - 普通历史、最近详情、搜索的"顶层已完成记录"条件为 `status = 'completed' AND parent_chat_id = ''`。
-- `GET /chat/{sid}/{cid}` 按明确的 `chat_id` 读取任意一条记录。
+- `GET /chat/{sid}/{cid}` 按 `(session_id, chat_id)` 读取任意一条记录。
 
 流式响应末尾的 usage chunk 是整棵树的 token 合计，取自执行树。执行出错或被取消时，只要已经消耗 token 同样下发，位于 error 事件（如有）之后、`[DONE]` 之前。
 
 **数据库**
 
-`memory_chats` 含 `root_chat_id VARCHAR(128) NOT NULL DEFAULT ''` 列，三种方言一致，并在 `(root_chat_id)` 上建索引 `idx_mc_root`。该列与索引都写在建表语句中，随建表一次建出。
+`memory_chats` 以 `(session_id, chat_id)` 为联合主键。表中含 `root_chat_id VARCHAR(128) NOT NULL DEFAULT ''` 列，三种方言一致，并在 `(session_id, root_chat_id)` 上建索引 `idx_mc_root`。主键、该列与索引都写在建表语句中，随建表一次建出。
 
 #### 1.4.8 Executor
 
@@ -332,7 +332,7 @@ Engine 负责运行 eino Agent、消费事件、把事件写给调用方并记�
 | `POST /chat/completions` | `agent_name` 省略或为 `groot` 时由 `groot` 执行；其他值必须命中注册表，否则 400 `unknown_agent` |
 | `GET /web/agents` | 列出注册表中的全部 Agent，`groot` 在首位，其余按名称排序；每项含 `name`、`description`、`skills`、`agents`（解析后的可委派名单）。`groot` 未写 `description` 时返回固定文案"默认 Agent" |
 | `GET /web/tools`、`GET /web/skills` | `X-Agent-Name` 省略时取 `groot`；数据来自注册表中对应条目。该 Agent 有可委派对象时 `/web/tools` 输出含 `call_agent` 的 `_builtin` 分组 |
-| `GET /chat/{sid}/{cid}/executions` | `cid` 为顶层记录的 `chat_id`。返回该请求的整棵委派树：`executions`（`root_chat_id = cid` 的全部记录，按 `started_at ASC, chat_id ASC`，字段与单条记录详情相同）与 `usage`（整棵树的 token 合计，SQL 求和）。归属校验与 `GET /chat/{sid}/{cid}` 相同；`cid` 不存在或不是顶层记录返回 404。`root_chat_id` 为空的顶层记录（补列之前写入）返回只含它自身的 `executions`，`usage` 取该记录的 token 用量。本接口只提供数据，Web 界面不使用 |
+| `GET /chat/{sid}/{cid}/executions` | `cid` 为顶层记录的 `chat_id`。返回该请求的整棵委派树：`executions`（会话 `sid` 内 `root_chat_id = cid` 的全部记录，按 `started_at ASC, chat_id ASC`，字段与单条记录详情相同）与 `usage`（整棵树的 token 合计，SQL 求和）。归属校验与 `GET /chat/{sid}/{cid}` 相同；`cid` 不存在或不是顶层记录返回 404。`root_chat_id` 为空的顶层记录（补列之前写入）返回只含它自身的 `executions`，`usage` 取该记录的 token 用量。本接口只提供数据，Web 界面不使用 |
 | `GET /web/agents/:name/definition` | 名称命中注册表后读取 `agents/{name}/agent.md`，`file` 字段恒为 `agent.md` |
 
 #### 1.4.10 `groot init`
@@ -433,6 +433,16 @@ Engine 负责运行 eino Agent、消费事件、把事件写给调用方并记�
   - Executor 不单独追加会话历史，历史由顶层记录派生。
 - **行为变化提示**：未写 `agents` 字段的 Agent 默认可委派给所有其他 Agent。需要保持"纯执行者"行为的 Agent 应写 `agents: []`。
 - **数据**：开发阶段不迁移用户文件；按新布局重新执行 `groot init` 并手工搬移已有定义。数据库的 `root_chat_id` 列与索引由建表语句建出，带旧结构的开发库删除后重启重建。
+
+### 2.2 2026-12-04 chat_id 统一格式与会话内主键
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- **调整**：被委派执行的 `chat_id` 由 `memory.GenerateChildChatID(parentChatID, agentName)` 生成的 `{发起方 chat_id}_{HHMMSSmmm}_{random4}_{agent_name}` 调整为与顶层执行相同的统一格式 `{YYYYMMDDHHMMSSmmm}_{后缀}`，由 `memory.GenerateChatID()` 生成，不再包含发起方 ID 与 Agent 名。
+- **移除**：`memory.GenerateChildChatID`，以及父 ID 过长时的 17 字符紧凑前缀。
+- **调整**：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`；索引 `idx_mc_root` 由 `(root_chat_id)` 调整为 `(session_id, root_chat_id)`。
+- **调整**：委派树与 token 合计的查询条件由 `root_chat_id = ?` 调整为 `session_id = ? AND root_chat_id = ?`；按 `chat_id` 读取单条记录的查询同样带 `session_id` 条件。
+- **数据**：主键变化不提供升级路径，带旧结构的开发库删除后重启重建。
 
 ## 三、方案选择
 

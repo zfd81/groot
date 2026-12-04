@@ -296,11 +296,11 @@ func (r *memoryRepo) insertChat(ctx context.Context, tx *sqlx.Tx, rec *repo.Chat
 	return nil
 }
 
-func (r *memoryRepo) ListExecutions(ctx context.Context, rootChatID string) ([]*repo.ChatRecord, error) {
+func (r *memoryRepo) ListExecutions(ctx context.Context, sessionID, rootChatID string) ([]*repo.ChatRecord, error) {
 	var rows []chatRow
 	q := r.db.Rebind(`SELECT ` + chatSelectCols + ` FROM memory_chats
-		 WHERE root_chat_id = ? ORDER BY started_at ASC, chat_id ASC`)
-	if err := r.db.SelectContext(ctx, &rows, q, rootChatID); err != nil {
+		 WHERE session_id = ? AND root_chat_id = ? ORDER BY started_at ASC, chat_id ASC`)
+	if err := r.db.SelectContext(ctx, &rows, q, sessionID, rootChatID); err != nil {
 		return nil, err
 	}
 	chats := make([]*repo.ChatRecord, len(rows))
@@ -310,20 +310,20 @@ func (r *memoryRepo) ListExecutions(ctx context.Context, rootChatID string) ([]*
 	return chats, nil
 }
 
-func (r *memoryRepo) SumExecutionTokens(ctx context.Context, rootChatID string) (repo.TokenSum, error) {
+func (r *memoryRepo) SumExecutionTokens(ctx context.Context, sessionID, rootChatID string) (repo.TokenSum, error) {
 	var sum repo.TokenSum
 	q := r.db.Rebind(`SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0)
-		 FROM memory_chats WHERE root_chat_id = ?`)
-	if err := r.db.QueryRowContext(ctx, q, rootChatID).Scan(&sum.Prompt, &sum.Completion, &sum.Total); err != nil {
+		 FROM memory_chats WHERE session_id = ? AND root_chat_id = ?`)
+	if err := r.db.QueryRowContext(ctx, q, sessionID, rootChatID).Scan(&sum.Prompt, &sum.Completion, &sum.Total); err != nil {
 		return repo.TokenSum{}, err
 	}
 	return sum, nil
 }
 
-func (r *memoryRepo) GetChat(ctx context.Context, chatID string) (*repo.ChatRecord, error) {
+func (r *memoryRepo) GetChat(ctx context.Context, sessionID, chatID string) (*repo.ChatRecord, error) {
 	var row chatRow
-	q := r.db.Rebind(`SELECT ` + chatSelectCols + ` FROM memory_chats WHERE chat_id=?`)
-	err := r.db.GetContext(ctx, &row, q, chatID)
+	q := r.db.Rebind(`SELECT ` + chatSelectCols + ` FROM memory_chats WHERE session_id=? AND chat_id=?`)
+	err := r.db.GetContext(ctx, &row, q, sessionID, chatID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, repo.ErrNotFound
 	}

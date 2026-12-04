@@ -3,6 +3,7 @@ package schedule
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -154,8 +155,8 @@ func TestRunner_Notify(t *testing.T) {
 			if fe.sessionID != "sess-1" {
 				t.Errorf("通知轮应在原会话执行，实际 session %q", fe.sessionID)
 			}
-			if fe.task.ID != "sess-1-notify" {
-				t.Errorf("通知轮 ID 应为 sess-1-notify，实际 %q", fe.task.ID)
+			if !regexp.MustCompile(`^\d{17}_[0-9a-z]{4}$`).MatchString(fe.task.ID) {
+				t.Errorf("通知轮 ID 应为统一格式的 chat_id，实际 %q", fe.task.ID)
 			}
 			if fe.task.Caller != notifyCaller || fe.task.ModelName != "m1" {
 				t.Errorf("Caller/ModelName 异常: %q / %q", fe.task.Caller, fe.task.ModelName)

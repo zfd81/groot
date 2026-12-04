@@ -202,12 +202,14 @@ func NewStorage(r ScheduleRepo, log *logger.Logger) *Storage
    sessionID = {taskID}-{YYYYMMDDTHHMMSS}-sched
 3. memoryMgr.CreateSession(sessionID, "")  ── userID 留空，失败 → 记 ERROR 返回
 4. detectTriggerType(task.Schedule)  → cron / once / interval
-5. 构造 agent.Task{ID=task.ID, Instruction, Prompt=SystemPrompt, ModelName=Model, Caller="schedule"}
+5. 构造 agent.Task{ID=memory.GenerateChatID(), Instruction, Prompt=SystemPrompt, ModelName=Model,
+   Caller="schedule", StartTime=startTime}
 6. executor.Execute(ctx, sessionID, agentTask, nil)
-7. duration_ms = time.Since(startTime).Milliseconds()
+7. finishedAt = time.Now()
+   duration_ms = finishedAt.Sub(startTime).Milliseconds()
    status = string(agentTask.Status)，空串兜底为 "completed"
    step_count = len(agentTask.Steps)
-8. 构造 ExecutionRecord（chat_id = startTime.Format("20060102150405")，
+8. 构造 ExecutionRecord（started_at = startTime，finished_at = finishedAt，chat_id = agentTask.ID，
    error = agentTask.Error.Message 若非 nil）
    storage.SaveExecution(task.ID, record)
 9. notify(task, sessionID, status, agentTask.Result, record.Error, ...)
@@ -220,14 +222,21 @@ func NewStorage(r ScheduleRepo, log *logger.Logger) *Storage
 
 执行状态枚举与 chat 一致：`'running' | 'completed' | 'failed' | 'cancelled'`，由 `agent.Executor` 在执行结束时填充。
 
+`agent.Task` 与 `ExecutionRecord` 中标识本次执行的字段：
+
+| 字段 | 取值 | 说明 |
+|---|---|---|
+| `agent.Task.ID` | `memory.GenerateChatID()`，格式 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符 | 本次执行在 `memory_chats` 中顶层记录的 `chat_id`；同一任务的每次执行各生成一个 |
+| `agent.Task.StartTime` | 本次触发的时刻 `startTime` | 写入顶层记录的 `started_at`，并与结束时间一起决定 `duration_ms`；与 `ExecutionRecord.StartedAt` 是同一个值 |
+| `ExecutionRecord.ChatID` | 任务轮的 `agent.Task.ID` | 通过它与 `session_id` 可以查到该次执行在 `memory_chats` 中的顶层记录 |
+
 #### 1.8.1 RunImmediate（rerun）
 
 `Manager.Rerun(taskID)` → `Runner.RunImmediate(task)` 直接执行一次，不走 gocron：
 
 - `trigger_type = "manual"`
-- 不设置 `chat_id`
 - 不做一次性任务归档
-- 其余流程与 `Run` 相同（创建 session、构造 agent.Task、executor.Execute、保存 ExecutionRecord、发送通知）
+- 其余流程与 `Run` 相同（创建 session、构造 agent.Task、executor.Execute、保存 ExecutionRecord、发送通知）；`agent.Task` 的 `ID` 与 `StartTime`、`ExecutionRecord` 的 `chat_id` 与 `finished_at` 按 1.8 的方式填写
 
 #### 1.8.2 任务执行与 Session
 
@@ -385,6 +394,7 @@ schedule:
 |---|---|
 | [`internal/schedule/storage_test.go`](../../../internal/schedule/storage_test.go) | Storage 各方法的端到端行为（背靠 SQLite in-memory 的 scheduledb 实现） |
 | [`internal/repo/scheduledb/schedule_test.go`](../../../internal/repo/scheduledb/schedule_test.go) | scheduledb 实现的 SQL 行为（SQLite in-memory） |
+| [`internal/schedule/runner_test.go`](../../../internal/schedule/runner_test.go) | `Run` 与 `RunImmediate` 各执行一次：两次的 `chat_id` 为统一格式且互不相同；`ExecutionRecord` 的 `chat_id` 等于任务轮的 `agent.Task.ID`；任务轮的 `StartTime` 等于 `ExecutionRecord` 的 `started_at`；通知轮有自己的 `chat_id` |
 
 ## 二、迭代说明
 
@@ -431,3 +441,18 @@ schedule:
 - **调整**：`NotificationConfig` 字段由渠道列表 `[]string` 改为自然语言通知要求 `string`；旧数组格式读取时视为空
 - **调整**：核心原则"消息层解耦"改为"通知交给 LLM"；`Runner` 不再依赖消息层，任务结束后执行收尾通知轮（`notify.go`），由 LLM 调用 MCP 工具发送
 - **移除**：`ExecutionRecord.Notifications` 字段与 `NotificationResult` 类型
+
+#### chat_id 统一格式（2026-12-04）
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- **调整**：任务轮 `agent.Task` 的 `ID` 由任务 ID（`task.ID`）调整为 `memory.GenerateChatID()` 生成的统一格式 `chat_id`，每次执行生成一个。
+- **修复**：同一定时任务从第二次执行起，顶层记录的 `chat_id` 与第一次相同，触发主键冲突，对话记录无法落库。
+- **修复**：`ExecutionRecord.ChatID` 此前为秒级时间戳（`startTime.Format("20060102150405")`），与 `memory_chats` 中的实际值不一致；`RunImmediate` 此前不填写该字段。现在两条路径都取任务轮的 `agent.Task.ID`。
+- **修复**：任务轮此前不设置 `agent.Task.StartTime`，顶层记录的 `started_at` 落库为零值时间，`duration_ms` 随之失真。现在取本次触发的时刻。
+- **新增**：`internal/schedule/runner_test.go`（`TestRunner_ChatIDPerExecution`、`TestRunner_NotifyRoundHasOwnChatID`）。
+
+#### 执行记录结束时间（2026-12-04）
+
+- **修复**：`Run` 与 `RunImmediate` 此前不给 `ExecutionRecord.FinishedAt` 赋值，执行历史中的 `finished_at` 恒为 `null`，`schedule_executions.finished_at` 列恒为 NULL。现在取执行器返回的时刻，`duration_ms` 由它与 `startTime` 计算。
+- **新增**：测试 `TestRunner_ExecutionRecordHasFinishedAt`。

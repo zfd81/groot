@@ -307,7 +307,7 @@ llm:
 │       └─ historyMessages = memory.GetContextMessages(sid, history_window)
 │
 ├─ 4. 生成 chatID + 注册活跃状态
-│   ├─ chatID = memory.GenerateChatID()（17 位 {YYYYMMDDHHMMSSmmm}）
+│   ├─ chatID = memory.GenerateChatID()（格式 {YYYYMMDDHHMMSSmmm}_{后缀}，固定 22 个字符）
 │   ├─ RuntimeState.Register(sessionID, chatID)（LoadOrStore 原子操作）
 │   │   └─ 已存在 → 返回 409 chat_limit_exceeded
 │   └─ 若是新会话则 memory.CreateSession(sessionID, userID)
@@ -1192,6 +1192,13 @@ logging:
 - 移除：消息层 `internal/message`（队列、worker、webhook sender）及配置模板中的 `message` 节，关闭流程去掉"关闭消息层 worker"一步。
 - 新增：4.8 节 Notify，定时任务结束后的收尾通知轮，由 LLM 按自然语言通知要求调用 MCP 工具发送。
 - 调整：架构图与组件表中的 Message 模块替换为 Notify；依赖关系改为 Schedule.Runner 复用 Executor 执行通知轮。
+
+### 9.3 chat_id 统一格式（2026-12-04）
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- 调整：`memory.GenerateChatID()` 生成的 `chat_id` 由 17 位纯数字时间戳调整为 `{YYYYMMDDHHMMSSmmm}_{后缀}`（后缀为 4 位 base36），固定 22 个字符。接口发起的顶层对话、被委派的执行、定时任务执行与定时任务通知都由它生成。
+- 调整：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`，`chat_id` 的唯一范围由全表调整为所属会话。
 
 ---
 

@@ -7,6 +7,7 @@ import pytest
 import requests
 import json
 import os
+import re
 import time
 import base64
 import subprocess
@@ -37,8 +38,10 @@ def generate_session_id() -> str:
 
 
 def generate_chat_id() -> str:
-    """生成测试用的 chat_id（格式：{YYYYMMDDHHMMSSmmm}，17 位纯数字，无前缀）"""
-    return datetime.now().strftime("%Y%m%d%H%M%S%f")[:17]
+    """生成测试用的 chat_id（格式：{YYYYMMDDHHMMSSmmm}_{后缀}，后缀为 4 位 0-9a-z，共 22 个字符，无前缀）"""
+    timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")[:17]  # YYYYMMDDHHMMSSmmm
+    suffix = "".join([chr(c) for c in [ord("a") + i % 26 for i in range(4)]])
+    return f"{timestamp}_{suffix}"
 
 
 def generate_step_id() -> str:
@@ -601,11 +604,14 @@ def assert_session_id_format(session_id: str):
 
 
 def assert_chat_id_format(chat_id: str):
-    """验证 chat_id 格式：{YYYYMMDDHHMMSSmmm}，17 位纯数字（见 memory/idgen.go GenerateChatID）"""
+    """验证 chat_id 格式：{YYYYMMDDHHMMSSmmm}_{后缀}，17 位毫秒时间戳 + 下划线 + 4 位 0-9a-z，
+    共 22 个字符。顶层对话、被委派执行、定时任务执行与通知使用同一种格式
+    （见 memory/idgen.go GenerateChatID）。"""
     assert chat_id, "chat_id 不能为空"
     assert not chat_id.startswith("chat_"), "chat_id 不应有 chat_ 前缀"
-    assert len(chat_id) == 17, f"chat_id 应为17位时间戳，实际: {len(chat_id)}"
-    assert chat_id.isdigit(), "chat_id 应为纯数字"
+    assert re.fullmatch(r"\d{17}_[0-9a-z]{4}", chat_id), (
+        f"chat_id 应为 17 位时间戳 + 下划线 + 4 位 0-9a-z，实际: {chat_id}"
+    )
 
 
 def assert_step_id_format(step_id: str):

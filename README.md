@@ -396,7 +396,7 @@ curl -X POST http://localhost:8080/chat/completions \
 
 ```json
 {
-  "id": "20260419103000523",
+  "id": "20260419103000523_k3f9",
   "object": "chat.completion",
   "created": 1762056000,
   "model": "qwen-max",
@@ -1051,7 +1051,7 @@ frontmatter 字段：
 - 服务启动时扫描 `agents/`，为每个合法目录加载一个 Agent。`agents/groot/` 或其 `agent.md` 缺失时，启动会创建目录、空的 `agent.md`、`mcp/` 与 `skills/`，`groot` 始终存在。`groot` 的 `agent.md` 存在但读取失败时，`groot` 以空定义加载并记 ERROR 日志。
 - 非 `groot` 的目录出现以下任一情况时被跳过并记 ERROR 日志，不影响其他 Agent 与服务启动：目录名超过 31 个字符、目录名与 `groot` 仅大小写不同、缺少 `agent.md`、`agent.md` 解析失败、缺少 `description`、MCP 或 Skills 资源构建失败。
 - `groot` 的 MCP 或 Skills 资源构建失败时以空工具集加载并记 ERROR 日志。
-- Agent 名最多 31 个字符：Agent 名会拼入被委派执行的 `chat_id`（见[附录 C](#c-id-格式说明)）。Web 文件面板的创建向导与改名会校验该长度；以其他方式创建的目录由启动时的加载规则把关。
+- Agent 名最多 31 个字符。Web 文件面板的创建向导与改名会校验该长度；以其他方式创建的目录由启动时的加载规则把关。
 
 **生效时机：**
 
@@ -1154,7 +1154,7 @@ curl -X POST http://localhost:8080/chat/completions \
 
 | 字段 | 顶层记录 | 被委派记录 |
 |------|---------|-----------|
-| `chat_id` | 本次请求的对话 ID | `{发起方 chat_id}_{时间}_{随机}_{agent_name}`，不超过 64 个字符（见[附录 C](#c-id-格式说明)） |
+| `chat_id` | 本次请求的对话 ID，格式 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符（见[附录 C](#c-id-格式说明)） | 该次被委派执行的 ID，格式与顶层记录相同：`{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符 |
 | `agent_name` | 由 `groot` 执行时为空字符串，由其他 Agent 执行时为该 Agent 名 | 执行者的 Agent 名 |
 | `parent_chat_id` | 空字符串 | 直接发起方的 `chat_id` |
 | `root_chat_id` | 等于自身的 `chat_id` | 所属顶层执行的 `chat_id` |
@@ -1696,7 +1696,7 @@ String sessionId = raw == null ? null : raw.convert(String.class);
 
 ```json
 {
-  "id": "20260419103000523",
+  "id": "20260419103000523_k3f9",
   "object": "chat.completion",
   "created": 1762056000,
   "model": "qwen-max",
@@ -2007,7 +2007,7 @@ for chunk in stream:
 
 ```json
 {
-  "id": "20260419103000523",
+  "id": "20260419103000523_k3f9",
   "object": "chat.completion.chunk",
   "created": 1760947200,
   "model": "kimi-k2.5",
@@ -2019,8 +2019,8 @@ for chunk in stream:
         "role": "assistant",
         "content": "北京今天晴，气温 18 到 27 度。",
         "agent_name": "weather",
-        "chat_id": "20260419103000523_103002118_k3f9_weather",
-        "parent_chat_id": "20260419103000523"
+        "chat_id": "20260419103002118_p7q2",
+        "parent_chat_id": "20260419103000523_k3f9"
       },
       "finish_reason": null
     }
@@ -2080,8 +2080,8 @@ data: [DONE]
 ```
 data: {"id":"chat_abc","object":"chat.completion.chunk","created":1760947200,"model":"qwen-max","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_d1","type":"function","function":{"name":"call_agent","arguments":"{\"agent_name\":\"weather\",\"task\":\"查询北京今天的天气\"}"}}]},"finish_reason":null}],"usage":null}
 data: {..., "choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
-data: {..., "model":"kimi-k2.5", "choices":[{"index":0,"delta":{"role":"assistant","content":"北京今天晴，18 到 27 度。","agent_name":"weather","chat_id":"chat_abc_103002118_k3f9_weather","parent_chat_id":"chat_abc"},"finish_reason":null}]}
-data: {..., "model":"kimi-k2.5", "choices":[{"index":0,"delta":{"agent_name":"weather","chat_id":"chat_abc_103002118_k3f9_weather","parent_chat_id":"chat_abc"},"finish_reason":"stop"}]}
+data: {..., "model":"kimi-k2.5", "choices":[{"index":0,"delta":{"role":"assistant","content":"北京今天晴，18 到 27 度。","agent_name":"weather","chat_id":"chat_def","parent_chat_id":"chat_abc"},"finish_reason":null}]}
+data: {..., "model":"kimi-k2.5", "choices":[{"index":0,"delta":{"agent_name":"weather","chat_id":"chat_def","parent_chat_id":"chat_abc"},"finish_reason":"stop"}]}
 data: {..., "choices":[{"index":0,"delta":{"role":"tool","tool_call_id":"call_d1","tool_name":"call_agent","content":"北京今天晴，18 到 27 度。","error":false},"finish_reason":null}]}
 data: {..., "choices":[{"index":0,"delta":{"role":"assistant","content":"北京今天天气晴朗，气温 18 到 27 度。"},"finish_reason":null}]}
 data: {..., "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
@@ -2501,7 +2501,7 @@ curl -X POST http://localhost:8080/plugins/asr-router \
   "status": "success",
   "session_id": "20260419103000523_a1b2",
   "chat": {
-    "chat_id": "20260419103000523",
+    "chat_id": "20260419103000523_k3f9",
     "round": 4,
     "status": "running",
     "progress": {
@@ -2529,7 +2529,7 @@ curl -X POST http://localhost:8080/plugins/asr-router \
   "round_count": 3,
   "last_message": {
     "round": 3,
-    "chat_id": "20260419102000123",
+    "chat_id": "20260419102000123_m4x8",
     "status": "completed"
   },
   "chat": null
@@ -2561,7 +2561,7 @@ curl -X POST http://localhost:8080/plugins/asr-router \
   "status": "success",
   "session_id": "20260419103000523_a1b2",
   "chat": {
-    "chat_id": "20260419103000523",
+    "chat_id": "20260419103000523_k3f9",
     "round": 1,
     "instruction": "用户指令内容",
     "result": "执行结果...",
@@ -2607,9 +2607,9 @@ curl -X POST http://localhost:8080/plugins/asr-router \
   "session_id": "20260419103000523_a1b2",
   "executions": [
     {
-      "chat_id": "20260419103000523",
+      "chat_id": "20260419103000523_k3f9",
       "round": 1,
-      "root_chat_id": "20260419103000523",
+      "root_chat_id": "20260419103000523_k3f9",
       "instruction": "规划周末去北京的行程",
       "result": "行程建议如下……",
       "status": "completed",
@@ -2622,11 +2622,11 @@ curl -X POST http://localhost:8080/plugins/asr-router \
       ]
     },
     {
-      "chat_id": "20260419103000523_103002118_k3f9_weather",
+      "chat_id": "20260419103002118_p7q2",
       "round": 1,
       "agent_name": "weather",
-      "parent_chat_id": "20260419103000523",
-      "root_chat_id": "20260419103000523",
+      "parent_chat_id": "20260419103000523_k3f9",
+      "root_chat_id": "20260419103000523_k3f9",
       "instruction": "查询北京周末的天气",
       "result": "北京周末晴，18 到 27 度。",
       "status": "completed",
@@ -2665,7 +2665,7 @@ curl -X POST http://localhost:8080/plugins/asr-router \
 **请求示例：**
 
 ```bash
-curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523/stop \
+curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523_k3f9/stop \
   -H "Authorization: Bearer 在Web界面创建的APIKey" \
   -H "user: alice"
 ```
@@ -2677,7 +2677,7 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
 {
   "status": "success",
   "session_id": "20260419103000523_a1b2",
-  "chat_id": "20260419103000523",
+  "chat_id": "20260419103000523_k3f9",
   "message": "对话已请求中止"
 }
 ```
@@ -2687,7 +2687,7 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
 {
   "status": "accepted",
   "session_id": "20260419103000523_a1b2",
-  "chat_id": "20260419103000523",
+  "chat_id": "20260419103000523_k3f9",
   "message": "中止请求已广播到集群"
 }
 ```
@@ -2745,7 +2745,7 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
     "messages": [
       {
         "round": 1,
-        "chat_id": "20260419100000123",
+        "chat_id": "20260419100000123_c8d2",
         "timestamp": "2026-04-19T10:00:00Z",
         "instruction": "帮我分析这个数据文件",
         "result": "好的，分析结果如下...",
@@ -2759,7 +2759,7 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
       },
       {
         "round": 2,
-        "chat_id": "20260419100500456",
+        "chat_id": "20260419100500456_w5n1",
         "timestamp": "2026-04-19T10:05:00Z",
         "instruction": "生成图表",
         "result": "图表已生成...",
@@ -2974,7 +2974,7 @@ user: alice
   "results": [
     {
       "session_id": "20260419103000523_a1b2",
-      "chat_id": "20260419103000523",
+      "chat_id": "20260419103000523_k3f9",
       "round": 2,
       "title": "帮我分析这个数据文件",
       "snippet": "…销售报表已生成完毕…",
@@ -3234,23 +3234,36 @@ curl -X DELETE http://localhost:8080/sess/20260419103000523_a1b2 \
 ```json
 [
   {
+    "execution_id": "daily-report-20261204T103000-9f3a1c7e",
     "task_id": "daily-report",
-    "exec_time": "2026-05-11T09:00:05Z",
+    "started_at": "2026-12-04T10:30:00.521734+08:00",
+    "finished_at": "2026-12-04T10:30:01.755734+08:00",
     "trigger_type": "cron",
-    "session_id": "daily-report-20260511T090005-sched",
+    "session_id": "daily-report-20261204T103000-sched",
+    "chat_id": "20261204103000523_k3f9",
     "status": "completed",
     "duration_ms": 1234,
-    "step_count": 3
+    "step_count": 3,
+    "error": ""
   }
 ]
 ```
 
+响应体是执行记录数组，没有外层包装；任务没有执行记录时返回空数组 `[]`。
+
 | 字段 | 说明 |
 |------|------|
+| `execution_id` | 执行记录的唯一标识，格式为 `{task_id}-{YYYYMMDDTHHMMSS}-{8 位十六进制}` |
+| `task_id` | 所属定时任务的 ID |
+| `started_at` | 本次执行的开始时间（RFC 3339，带时区偏移） |
+| `finished_at` | 本次执行的结束时间（RFC 3339，带时区偏移） |
 | `trigger_type` | 触发类型：`cron`（定时）/ `once`（一次性）/ `interval`（间隔）/ `manual`（手动重跑） |
 | `session_id` | 调度执行使用的会话 ID，以 `-sched` 后缀区分 |
+| `chat_id` | 该次执行顶层对话记录的 `chat_id`。定时任务会话的归属为空：Web 管理员配合 `session_id` 可用 `GET /chat/{sid}/{cid}` 查询，API Key 调用方查询返回 `404 session_not_found`（见 4.5 权限说明） |
 | `status` | 执行状态：`completed` / `failed` |
 | `duration_ms` | 执行耗时（毫秒） |
+| `step_count` | 本次执行的步骤数 |
+| `error` | 执行失败时的错误消息；成功时为空字符串 |
 
 ---
 
@@ -3707,14 +3720,15 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 | ID 类型 | 格式 | 示例 |
 |---------|------|------|
 | `session_id` | `{YYYYMMDDHHMMSSmmm}_{random4}` | `20260419103000523_a1b2` |
-| `chat_id`（顶层执行） | `{YYYYMMDDHHMMSSmmm}` | `20260419103000523` |
-| `chat_id`（被委派执行） | `{发起方 chat_id}_{HHMMSSmmm}_{random4}_{agent_name}` | `20260419103000523_103002118_k3f9_weather` |
+| `chat_id` | `{YYYYMMDDHHMMSSmmm}_{后缀}` | `20261204103000523_k3f9` |
 | `task_id` | 名称转 kebab-case | `daily-report` |
 
 **说明：**
 - `session_id`：会话唯一标识，毫秒级时间戳 + 4位随机字符
-- `chat_id`：单次对话标识，毫秒级时间戳
-- 被委派执行的 `chat_id`：发起方的 `chat_id` 加时间（时分秒毫秒）、4 位随机字符与 Agent 名，总长不超过 64 个字符。发起方的 `chat_id` 较长、拼接后会超过 64 个字符时（多层委派或定时任务），前缀使用 17 个字符的紧凑形式（`p` + 16 位十六进制摘要）。Agent 名最多 31 个字符即由此而来；记录之间的父子关系以 `parent_chat_id` 与 `root_chat_id` 字段为准，不依赖 `chat_id` 的前缀
+- `chat_id`：一次执行的标识，毫秒级时间戳 + `_` + 4 位后缀（字符集 `0-9a-z`），固定 22 个字符。所有来源使用同一种格式：接口发起的顶层对话、被委派的执行、定时任务执行、定时任务通知
+- `chat_id` 在所属会话内唯一，定位一条记录需要同时给出 `session_id` 与 `chat_id`（即接口路径中的 `{sid}` 与 `{cid}`）；不同会话可以出现相同的 `chat_id`
+- `chat_id` 只标识「哪一次执行」，不包含发起方、Agent 名或任务名。记录之间的父子关系以 `parent_chat_id` 与 `root_chat_id` 字段为准，执行者以 `agent_name` 字段为准
+- 定时任务的每次执行各有一个 `chat_id`；配置了通知时，通知是同一会话中的另一次执行，另有一个 `chat_id`
 - `task_id`：定时任务唯一标识，由任务名转 kebab-case 生成（仅保留小写字母、数字和连字符）；名称无法转换（如纯中文）时回退为 `task-{纳秒时间戳}`
 - 调度执行的会话 ID 格式：`{task_id}-{YYYYMMDDTHHMMSS}-sched`（`-sched` 后缀区分标识）
 
@@ -3858,7 +3872,29 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 
 MySQL/PostgreSQL 模式下，数据库镜像中旧路径（`skills/`、`mcp/`、`subagents/`、`GROOT.md`）的资源不在同步白名单内；搬移完成后在 Web 工作空间面板中把 `agents/` 推送到数据库，其他节点再拉取。
 
-### F. 联系与支持
+### F. 迭代说明：chat_id 统一格式
+
+本节说明 `chat_id` 统一格式与上一版的差异。格式本身的说明见[附录 C](#c-id-格式说明)。
+
+**格式**
+
+- 调整：顶层对话的 `chat_id` 由 17 位纯数字时间戳调整为 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符。响应体的 `id`、流式 chunk 的 `id` 与接口路径中的 `{cid}` 随之变化。
+- 调整：被委派执行的 `chat_id` 由 `{发起方 chat_id}_{HHMMSSmmm}_{random4}_{agent_name}` 调整为统一格式，不再包含发起方 ID 与 Agent 名，也不再有超长时的紧凑前缀（`p` + 16 位十六进制摘要）。依赖 `chat_id` 前缀或后缀判断父子关系、执行者的客户端，改为读取 `parent_chat_id`、`root_chat_id` 与 `agent_name` 字段。
+- 调整：定时任务执行的 `chat_id` 由任务 ID 调整为统一格式；定时任务通知的 `chat_id` 由 `{session_id}-notify` 调整为统一格式。
+- 调整：Agent 名最多 31 个字符的上限此前由 `chat_id` 的长度推导而来，现在是独立的命名规则，数值不变。
+
+**表结构**
+
+- 调整：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`，`chat_id` 的唯一范围由全表调整为所属会话；索引 `idx_mc_root` 由 `(root_chat_id)` 调整为 `(session_id, root_chat_id)`。
+- 主键变化不提供升级路径。已有数据库需删除后重启重建，做法见 [4.7 数据库配置](#47-数据库配置bootstrapyaml)的注意事项。
+
+**定时任务**
+
+- 修复：同一定时任务从第二次执行起，`chat_id` 与第一次相同，对话记录无法落库。现在每次执行有独立的 `chat_id`，每次执行的对话记录都能落库。
+- 修复：调度执行记录中的 `chat_id` 此前与对话记录中的实际值不一致，手动触发的立即执行不填写该字段。现在两条路径都填写，且等于该次执行顶层对话记录的 `chat_id`。
+- 修复：定时任务执行的顶层对话记录此前开始时间为零值、耗时失真。现在开始时间为本次触发的时刻，耗时按开始到结束计算。
+
+### G. 联系与支持
 
 - GitHub: https://github.com/zfd81/groot
 - 问题反馈: GitHub Issues

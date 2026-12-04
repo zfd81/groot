@@ -48,12 +48,12 @@ func TestSaveChat_ExplicitTopLevelAndChildRecords(t *testing.T) {
 	if err := r.SaveChat(ctx, &repo.ChatRecord{ChatID: "next-top", SessionID: "explicit", AgentName: "db", Status: "completed", StartedAt: now.Add(time.Second)}); err != nil {
 		t.Fatalf("SaveChat(next-top): %v", err)
 	}
-	got, err := r.GetChat(ctx, "parent_123456789_vga5_weather")
+	got, err := r.GetChat(ctx, "explicit", "parent_123456789_vga5_weather")
 	if err != nil || got.ParentChatID != "parent" || got.Round != 1 || got.SessionID != "explicit" {
 		t.Errorf("child = %#v, err=%v; parent must be preserved and round taken from the root", got, err)
 	}
 	for i, id := range []string{"parent", "next-top"} {
-		got, err := r.GetChat(ctx, id)
+		got, err := r.GetChat(ctx, "explicit", id)
 		if err != nil || got.ParentChatID != "" || got.Round != i+1 {
 			t.Errorf("top %s = %#v, err=%v; want parent empty and round %d", id, got, err, i+1)
 		}

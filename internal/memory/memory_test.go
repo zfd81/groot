@@ -63,22 +63,6 @@ func TestGenerateSessionID_Uniqueness(t *testing.T) {
 	}
 }
 
-func TestGenerateChatID(t *testing.T) {
-	id := GenerateChatID()
-
-	// 验证格式: {YYYYMMDDHHMMSSmmm}（纯时间戳，17位，无前缀）
-	if len(id) != 17 {
-		t.Errorf("GenerateChatID() 长度错误: got %d, want 17, id=%s", len(id), id)
-	}
-
-	// 验证全为数字
-	for i, c := range id {
-		if c < '0' || c > '9' {
-			t.Errorf("GenerateChatID() 第 %d 个字符不是数字: got %c, id=%s", i, c, id)
-		}
-	}
-}
-
 func TestGenerateStepID(t *testing.T) {
 	id := GenerateStepID()
 

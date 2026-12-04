@@ -2,160 +2,115 @@ package memory
 
 import (
 	"regexp"
-	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
 
-func TestGenerateChildChatID_Format(t *testing.T) {
-	parent := "chat_20260524103000523"
-	got := GenerateChildChatID(parent, "db-agent")
+var chatIDPattern = regexp.MustCompile(`^\d{17}_[0-9a-z]{4}$`)
 
-	// 前缀必须是父 chatID + "_"
-	if !strings.HasPrefix(got, parent+"_") {
-		t.Fatalf("child chatID must start with parent+'_': got %q", got)
+const chatIDSuffixSpan = 36 * 36 * 36 * 36
+
+func suffixValue(t *testing.T, id string) uint64 {
+	t.Helper()
+	v, err := strconv.ParseUint(id[18:], 36, 32)
+	if err != nil {
+		t.Fatalf("suffix of %q is not base36: %v", id, err)
 	}
-	// 整体格式: chat_{14digits3}_{9digits}_{4lowerAlnum}_{agentName}
-	re := regexp.MustCompile(`^chat_\d{17}_\d{9}_[a-z0-9]{4}_db-agent$`)
-	if !re.MatchString(got) {
-		t.Fatalf("child chatID format mismatch: %q", got)
+	return v
+}
+
+var fixedNow = time.Date(2026, 12, 4, 10, 30, 0, 523_000_000, time.Local)
+
+func TestGenerateChatID_Format(t *testing.T) {
+	id := GenerateChatID()
+	if len(id) != 22 || !chatIDPattern.MatchString(id) {
+		t.Fatalf("GenerateChatID() = %q, want 22 chars matching %s", id, chatIDPattern)
 	}
 }
 
-func TestGenerateChildChatID_MaxNameFitsColumn(t *testing.T) {
-	parent := "20260101120000000" // GenerateChatID 的固定 17 位形态
-	for _, name := range []string{
-		strings.Repeat("a", MaxChildAgentNameLen),
-		strings.Repeat("中", MaxChildAgentNameLen),
-	} {
-		id := GenerateChildChatID(parent, name)
-		if got := utf8.RuneCountInString(id); got != 64 {
-			t.Errorf("child chat id for %d-char name = %d chars, want 64: %q", MaxChildAgentNameLen, got, id)
+func TestChatIDGenerator_TimePartIsLocalMillisecond(t *testing.T) {
+	g := &chatIDGenerator{}
+	if id := g.next(fixedNow); !strings.HasPrefix(id, "20261204103000523_") {
+		t.Fatalf("id = %q, want prefix 20261204103000523_", id)
+	}
+}
+
+func TestChatIDGenerator_SameMillisecondIncrements(t *testing.T) {
+	g := &chatIDGenerator{}
+	a, b, c := g.next(fixedNow), g.next(fixedNow), g.next(fixedNow)
+	base := suffixValue(t, a)
+	if suffixValue(t, b) != (base+1)%chatIDSuffixSpan || suffixValue(t, c) != (base+2)%chatIDSuffixSpan {
+		t.Fatalf("suffixes %q %q %q are not consecutive", a[18:], b[18:], c[18:])
+	}
+}
+
+func TestChatIDGenerator_SuffixWrapsAround(t *testing.T) {
+	g := &chatIDGenerator{}
+	g.next(fixedNow)
+	g.offset, g.counter = chatIDSuffixSpan-1, 0
+	if got := g.next(fixedNow)[18:]; got != "zzzz" {
+		t.Fatalf("suffix = %q, want zzzz", got)
+	}
+	if got := g.next(fixedNow); got[18:] != "0000" || len(got) != 22 {
+		t.Fatalf("id after wrap = %q, want 22 chars ending in 0000", got)
+	}
+}
+
+func TestChatIDGenerator_ClockRollbackKeepsLastMillisecond(t *testing.T) {
+	g := &chatIDGenerator{}
+	first := g.next(fixedNow)
+	second := g.next(fixedNow.Add(-5 * time.Second))
+	if second[:17] != "20261204103000523" {
+		t.Errorf("time part after rollback = %q, want 20261204103000523", second[:17])
+	}
+	if suffixValue(t, second) != (suffixValue(t, first)+1)%chatIDSuffixSpan {
+		t.Errorf("suffix after rollback %q does not follow %q", second[18:], first[18:])
+	}
+}
+
+func TestChatIDGenerator_MillisecondAdvanceUpdatesTimePart(t *testing.T) {
+	g := &chatIDGenerator{}
+	first := g.next(fixedNow)
+	second := g.next(fixedNow.Add(time.Millisecond))
+	if first[:17] != "20261204103000523" {
+		t.Errorf("first time part = %q, want 20261204103000523", first[:17])
+	}
+	if second[:17] != "20261204103000524" {
+		t.Errorf("time part after advancing one millisecond = %q, want 20261204103000524", second[:17])
+	}
+	for _, id := range []string{first, second} {
+		if !chatIDPattern.MatchString(id) {
+			t.Errorf("id %q does not match %s", id, chatIDPattern)
 		}
 	}
 }
 
-func TestGenerateChildChatID_UniqueWithinMillisecond(t *testing.T) {
-	parent := "chat_20260524103000523"
-	seen := make(map[string]struct{}, 1000)
-	deadline := time.Now().Add(50 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		id := GenerateChildChatID(parent, "x")
+func TestGenerateChatID_ConcurrentNoDuplicates(t *testing.T) {
+	const workers, perWorker = 64, 2000
+	ids := make(chan string, workers*perWorker)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < perWorker; j++ {
+				ids <- GenerateChatID()
+			}
+		}()
+	}
+	wg.Wait()
+	close(ids)
+	seen := make(map[string]struct{}, workers*perWorker)
+	for id := range ids {
+		if !chatIDPattern.MatchString(id) {
+			t.Fatalf("id %q does not match %s", id, chatIDPattern)
+		}
 		if _, dup := seen[id]; dup {
-			t.Fatalf("duplicate child chatID generated: %s", id)
+			t.Fatalf("duplicate chat id: %s", id)
 		}
 		seen[id] = struct{}{}
-	}
-	if len(seen) < 100 {
-		t.Fatalf("too few samples generated (%d), test environment too slow?", len(seen))
-	}
-}
-
-func TestGenerateChildChatID_ConcurrentNoDuplicates(t *testing.T) {
-	t.Parallel()
-	// 提示运行时使用全部 CPU，最大化跨毫秒乱序触发竞态的概率。
-	runtime.GOMAXPROCS(runtime.NumCPU())
-	const goroutines = 64
-	const perGoroutine = 500
-	parent := "chat_20260524103000523"
-
-	type result struct {
-		ids []string
-	}
-	results := make(chan result, goroutines)
-
-	var wg sync.WaitGroup
-	for g := 0; g < goroutines; g++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ids := make([]string, perGoroutine)
-			for i := 0; i < perGoroutine; i++ {
-				ids[i] = GenerateChildChatID(parent, "x")
-			}
-			results <- result{ids: ids}
-		}()
-	}
-	wg.Wait()
-	close(results)
-
-	seen := make(map[string]struct{}, goroutines*perGoroutine)
-	for r := range results {
-		for _, id := range r.ids {
-			if _, dup := seen[id]; dup {
-				t.Fatalf("duplicate child chatID under concurrency: %s", id)
-			}
-			seen[id] = struct{}{}
-		}
-	}
-	if len(seen) != goroutines*perGoroutine {
-		t.Fatalf("expected %d unique IDs, got %d", goroutines*perGoroutine, len(seen))
-	}
-}
-
-// TestGenerateChildChatID_StressManyMs 极端压力测试：高并发覆盖跨毫秒边界。
-// 历史 bug：goroutine 调度延迟导致「老毫秒」在锁内被当作「新毫秒」重置 counter，
-// 生日悖论让 offset 重抽碰撞复现历史 ID。该测试用更高并发量提升竞态触发概率。
-func TestGenerateChildChatID_StressManyMs(t *testing.T) {
-	if testing.Short() {
-		t.Skip("stress test")
-	}
-	const goroutines = 128
-	const perGoroutine = 1000
-	parent := "chat_20260524103000523"
-
-	type result struct{ ids []string }
-	results := make(chan result, goroutines)
-	var wg sync.WaitGroup
-	for g := 0; g < goroutines; g++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ids := make([]string, perGoroutine)
-			for i := 0; i < perGoroutine; i++ {
-				ids[i] = GenerateChildChatID(parent, "x")
-			}
-			results <- result{ids: ids}
-		}()
-	}
-	wg.Wait()
-	close(results)
-
-	seen := make(map[string]struct{}, goroutines*perGoroutine)
-	for r := range results {
-		for _, id := range r.ids {
-			if _, dup := seen[id]; dup {
-				t.Fatalf("duplicate child chatID under stress: %s", id)
-			}
-			seen[id] = struct{}{}
-		}
-	}
-	if len(seen) != goroutines*perGoroutine {
-		t.Fatalf("expected %d unique IDs, got %d", goroutines*perGoroutine, len(seen))
-	}
-}
-
-func TestGenerateChildChatID_LongParentCompacts(t *testing.T) {
-	longParent := strings.Repeat("task-check-daily-report-", 3) // > 17 字符
-	name := strings.Repeat("a", MaxChildAgentNameLen)
-	id := GenerateChildChatID(longParent, name)
-	if got := utf8.RuneCountInString(id); got > 64 {
-		t.Fatalf("child chat id must fit 64 chars, got %d: %q", got, id)
-	}
-	if !strings.HasPrefix(id, "p") {
-		t.Fatalf("long parent should be replaced by a compact token: %q", id)
-	}
-	short := GenerateChildChatID("20260101120000000", "weather")
-	if !strings.HasPrefix(short, "20260101120000000_") {
-		t.Fatalf("short parent must keep the readable prefix: %q", short)
-	}
-}
-
-func TestCompactChildPrefixUsesFullParentSHA(t *testing.T) {
-	if got, want := CompactChildPrefix("plain-parent-id"), "pf5db79598554bdba"; got != want {
-		t.Errorf("CompactChildPrefix = %q, want independently derived SHA-256/8-byte prefix %q", got, want)
 	}
 }

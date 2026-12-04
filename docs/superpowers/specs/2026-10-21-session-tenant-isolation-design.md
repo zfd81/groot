@@ -122,7 +122,7 @@ Web Cookie 凭证路径（管理员登录）不注入 `tenant_id` 与 `user_id`�
 - `SearchChats(ctx, owner *SessionOwner, keyword string, limit int)`：同上。原"userID 为空字符串时不过滤"的语义移除，空字符串是合法的等值匹配值（匹配定时任务会话），只有 nil 表示不过滤。
 - `memory.Manager` 新增 `OwnsSession(sessionID, tenantID, userID string) bool`：会话存在且归属匹配返回 true，供 `/chat` 续聊、`/chat/status`、`/chat/{sid}`、`/chat/{sid}/{cid}` 使用，替代原来裸的 `ExistsSession` 调用。`ExistsSession` 保留供定时任务等内部路径使用。
 - `memory.Manager.ListSessions(owner *repo.SessionOwner, limit, offset int)`、`Search(owner *repo.SessionOwner, keyword string, limit int)` 相应增加参数。
-- `memory.Manager.GetChatRecord(sessionID, chatID)` 在返回前比对记录的 `SessionID` 与传入的 sessionID，不一致视为未找到。
+- `memory.Manager.GetChatRecord(sessionID, chatID)` 把两个参数原样传给仓储层的 `GetChat(ctx, sessionID, chatID)`。会话条件写在仓储层的查询中（`WHERE session_id=? AND chat_id=?`），该会话内没有这个 `chat_id` 时仓储层返回 `repo.ErrNotFound`，`GetChatRecord` 视为未找到。
 
 ### 1.10 API Key 管理
 
@@ -175,3 +175,9 @@ Web 管理界面 `ApiKeysPanel.vue` 的创建表单增加"租户"输入框（必
 - 调整：`GET /chat/{sid}/{cid}` 增加 cid 归属 sid 的校验。
 - 调整：`CreateSession`、`ListSessions`、`SearchChats` 等接口签名增加租户/用户参数。
 - 调整：README 中 `X-User-ID` 由"可选"改为会话类接口"必填"，并补充租户说明与 API Key 创建参数。
+
+### 2.2 2026-12-04 chat_id 统一格式与会话内主键
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- 调整：`GET /chat/{sid}/{cid}` 中 cid 归属 sid 的比对，由 `memory.Manager.GetChatRecord` 读出记录后比对 `SessionID`，调整为仓储层 `GetChat(ctx, sessionID, chatID)` 的查询条件（`WHERE session_id=? AND chat_id=?`）；`GetChatRecord` 把两个参数原样传给仓储层。

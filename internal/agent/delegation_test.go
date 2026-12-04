@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -592,6 +593,12 @@ func TestDelegation_ParallelSameAgent(t *testing.T) {
 	}
 	if len(ids) != 2 {
 		t.Errorf("b chat_ids = %v, want two distinct IDs", ids)
+	}
+	chatIDPattern := regexp.MustCompile(`^\d{17}_[0-9a-z]{4}$`)
+	for _, rec := range children {
+		if !chatIDPattern.MatchString(rec.ChatID) {
+			t.Errorf("delegated chat_id = %q, want %s", rec.ChatID, chatIDPattern)
+		}
 	}
 	if !tasks["one"] || !tasks["two"] {
 		t.Errorf("b instructions = %v, want one and two", tasks)

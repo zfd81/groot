@@ -1071,3 +1071,24 @@ func TestExecutor_MissingSkillsDirStillExecutes(t *testing.T) {
 		}
 	}
 }
+
+// TestExecutor_ZeroStartTimeUsesExecutionStart 任务未设置开始时间时，
+// 落库的 started_at 是执行开始的时刻，耗时不失真。
+func TestExecutor_ZeroStartTimeUsesExecutionStart(t *testing.T) {
+	fx := newExecutorFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: []", "groot 的提示词"),
+	})
+	fx.setModel("m-groot", answerModel("回答"))
+
+	before := time.Now().Truncate(time.Millisecond)
+	fx.run(t, &Task{ID: "chat-zero-start", Instruction: "问题"})
+	after := time.Now()
+
+	rec := fx.record(t, "chat-zero-start")
+	if rec.StartedAt.Before(before) || rec.StartedAt.After(after) {
+		t.Errorf("started_at = %v, want between %v and %v", rec.StartedAt, before, after)
+	}
+	if rec.DurationMs < 0 || rec.DurationMs > 10_000 {
+		t.Errorf("duration_ms = %d, want a real duration under 10s", rec.DurationMs)
+	}
+}

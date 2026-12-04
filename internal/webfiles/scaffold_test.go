@@ -105,7 +105,7 @@ func TestScaffold_AgentNameGrootCaseVariantInvalid(t *testing.T) {
 	}
 }
 
-// TestScaffold_AgentNameTooLongInvalid 验证 Agent 名称 31 字符上限（拼入 VARCHAR(64) 的 chat_id）；
+// TestScaffold_AgentNameTooLongInvalid 验证 Agent 名称 31 字符上限；
 // skill / mcp 仍是 64 字符上限。
 func TestScaffold_AgentNameTooLongInvalid(t *testing.T) {
 	svc, home := newServiceForTest(t)

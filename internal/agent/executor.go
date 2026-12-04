@@ -126,6 +126,7 @@ func delegationLimits(cfg config.SubAgentConfig) (maxDepth int, execTimeout time
 
 // Execute 执行一次顶层请求，结束后把状态、结果、错误与实际模型回写到 task。
 // events 为事件写出目标（SSE / 聚合 / 丢弃）；传 nil 时按 NopEventWriter 处理。
+// task.StartTime 为零值时取当前时间并回写到 task。
 func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Task, events EventWriter) {
 	if events == nil {
 		events = NopEventWriter()
@@ -155,6 +156,10 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 	rootAgentName := task.AgentName
 	if found {
 		rootAgentName = entry.Name
+	}
+	// 调用方未设置开始时间时，以执行开始的时刻为准，落库的 started_at 与耗时才真实
+	if task.StartTime.IsZero() {
+		task.StartTime = time.Now()
 	}
 	// 根节点先于装配登记：装配会把实际模型记到它上面
 	tree := NewExecutionTree(task.ID, rootAgentName, task.Instruction, task.StartTime)

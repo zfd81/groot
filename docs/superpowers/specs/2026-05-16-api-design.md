@@ -58,9 +58,10 @@ ID 生成实现见 [`internal/memory/idgen.go`](../../../internal/memory/idgen.g
 | ID 类型 | 格式 | 示例 |
 |---------|------|------|
 | `session_id` | `{YYYYMMDDHHMMSSmmm}_{random4}` | `20260418103000523_a1b2` |
-| `chat_id` | `{YYYYMMDDHHMMSSmmm}`（17 位纯数字） | `20260418103000523` |
+| `chat_id` | `{YYYYMMDDHHMMSSmmm}_{后缀}`（后缀为 4 位 base36，固定 22 个字符） | `20260418103000523_k3f9` |
 | `step_id` | `{YYYYMMDD}-{HHMMSSmmm}-{random6}` | `20260418-103000000-a1b2c3` |
-| 子 Agent `chat_id` | `{parentChatID}_{HHMMSSmmm}_{random4}_{agentName}` | — |
+
+`chat_id` 由 `memory.GenerateChatID()` 生成。所有来源使用同一种格式：接口发起的顶层对话、子 Agent 的执行、定时任务执行、定时任务通知。`chat_id` 在所属会话内唯一，定位一条记录需要同时给出 `session_id` 与 `chat_id`。
 
 路径中的 `:sid` 为 `session_id`，`:cid` 为 `chat_id`，`:id` 为调度任务 ID。
 
@@ -253,7 +254,7 @@ POST /chat 请求到达
   │     └─ 续接：round = GetRoundCount + 1；GetContextMessages 取 history_window 条
   │
   ├─ 4. 注册活跃对话
-  │     ├─ 生成 chat_id（GenerateChatID）
+  │     ├─ 生成 chat_id（memory.GenerateChatID()，格式 {YYYYMMDDHHMMSSmmm}_{后缀}，固定 22 个字符）
   │     ├─ RuntimeState.Register（LoadOrStore；冲突 → 409）
   │     └─ 注册成功后再 memory.CreateSession（如果是新会话），写入 user_id
   │
@@ -967,3 +968,11 @@ attachment:
   - 通用 500 错误码代码中是字面量 `"error"`，文档原本未列出。
 - **请求体大小**：从「200MB 用于附件」改为带代码引用的精确说明。
 - **结构调整**：按 CLAUDE.md「功能设计 vs 迭代说明」规范，正文统一改为正面陈述；所有「新增 / 保留 / 相比之前」类描述集中在本节。
+
+### 3.2 2026-12-04 chat_id 统一格式
+
+详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
+
+- **调整**：`chat_id` 由 17 位纯数字时间戳调整为 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符；接口响应中的 `chat_id` 与路径中的 `:cid` 随之变化。
+- **移除**：ID 格式表中子 Agent `chat_id` 的单独一行（`{parentChatID}_{HHMMSSmmm}_{random4}_{agentName}`）；子 Agent 的执行与顶层对话使用同一种格式。
+- **调整**：`chat_id` 的唯一范围由全表调整为所属会话，`memory_chats` 的主键调整为 `(session_id, chat_id)`。
