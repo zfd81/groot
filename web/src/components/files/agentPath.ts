@@ -50,3 +50,10 @@ export function offersDirUpload(path: string): boolean {
   if (segs.length === 2) return false
   return !(segs.length === 3 && segs[2] === 'mcp')
 }
+
+// 上传成功提示是否说明「重启服务后生效」（设计文档 §1.4.4、§2.4）。
+// 只对 agents 下的上传判断：把每个相对路径拼成落盘后的完整路径，复用 savedNeedsRestart。
+export function uploadNeedsRestart(dir: string, relpaths: string[]): boolean {
+  if (lowerSegs(dir)[0] !== 'agents') return false
+  return relpaths.some((relpath) => savedNeedsRestart(dir ? `${dir}/${relpath}` : relpath))
+}

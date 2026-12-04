@@ -12,6 +12,7 @@ import {
   lowerSegs,
   offersDirUpload,
   offersFileUpload,
+  uploadNeedsRestart,
 } from './agentPath'
 import { useFilesStore } from '../../stores/files'
 
@@ -160,7 +161,9 @@ function isDirectSkillFile(path: string): boolean {
   return parts.length >= 5 && parts[0] === 'agents' && parts[2] === 'skills'
 }
 
-// 与后端 sync.ValidateSyncPath 保持一致，避免用户点了同步却收到 400
+// 与后端 sync.ValidateSyncPath 保持一致，避免用户点了同步却收到 400。
+// 这里刻意不做大小写归一化：后端白名单是字面匹配，放宽会让大小写变体的目录
+// 出现一个点了必然返回 400 的「同步此项」入口。
 function isSyncable(path: string): boolean {
   const inWhitelist = SYNCABLE_ROOTS.some((root) => path === root || path.startsWith(root + '/'))
   return inWhitelist && !isDirectSkillFile(path)
@@ -265,7 +268,12 @@ async function onUploadChange(e: Event) {
   input.value = '' // 允许连续上传同一个文件
   if (!file) return
   if (uploading.value) return // 目录上传进行中，不混入单文件上传
-  await run(() => filesApi.upload(uploadDir.value, file))
+  const dir = uploadDir.value
+  if (await run(() => filesApi.upload(dir, file))) {
+    ElMessage.success(
+      t(uploadNeedsRestart(dir, [file.name]) ? 'files.uploadOkNeedsRestart' : 'files.uploadOk')
+    )
+  }
 }
 
 const dirInput = ref<HTMLInputElement | null>(null)
@@ -347,7 +355,15 @@ async function onDirChange(e: Event) {
       }
       progress.value.done++
     }
-    ElMessage.success(t('files.uploadDirDone', { total: items.length }))
+    const restart = uploadNeedsRestart(
+      dir,
+      items.map((f) => f.webkitRelativePath),
+    )
+    ElMessage.success(
+      t(restart ? 'files.uploadDirDoneNeedsRestart' : 'files.uploadDirDone', {
+        total: items.length,
+      }),
+    )
   } finally {
     uploading.value = false
     files.refresh() // 无论成败都刷新一次，让已传部分立即可见

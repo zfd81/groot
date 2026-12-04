@@ -6,7 +6,7 @@
 
 在 Web 工作空间面板中提供集群共享配置的双向同步能力。用户在浏览器里查看本地 `~/.groot/` 与数据库之间的配置差异，逐条了解每个文件的状态，然后自行决定推送到数据库还是从数据库拉取。
 
-同步的资源范围是白名单内的集群共享配置：`config.yaml`、`skills/`、`subagents/`、`mcp/`、`GROOT.md`。`env.yaml` 属于单机环境配置，不参与同步。
+同步的资源范围是 `agents/` 目录：各 Agent 的定义文件 `agents/<name>/agent.md`、MCP 配置 `agents/<name>/mcp/` 与 skill `agents/<name>/skills/`，skill 以整个目录为单位同步。`bootstrap.yaml` 是节点本地的启动配置，`env.yaml` 属于单机环境配置，均不参与同步。
 
 数据库中的资源记录带状态标识，删除操作只修改记录状态并更新修改时间，记录本身保留。这使得"远端从未有过这个文件"与"远端曾有此文件但已被删除"成为两种可区分的情况，用户据此判断某个差异是自己新建的还是他人删除的。
 
@@ -56,7 +56,7 @@
 status TEXT NOT NULL DEFAULT 'active'   -- 'active' | 'deleted'
 ```
 
-默认值 `active` 使已有数据在加列后语义正确。
+`status` 默认 `active`，未显式写入状态时记录按有效记录处理。
 
 删除操作将记录状态置为 `deleted`，同时清空内容、大小与哈希，并把 `updated_at` 更新为删除时刻。内容清空后不占用存储，`updated_at` 统一表达"这条记录最后一次变更的时间"，不区分变更是修改还是删除。
 
@@ -108,7 +108,7 @@ SQLite 模式下 `NewSyncManager` 返回禁用实现，所有方法回 `ErrSyncD
 
 服务端不保存差异快照。用户确认后，`Push` 与 `Pull` 内部重新计算差异再执行，以执行那一刻的真实状态为准，不存在过期快照问题。提交的路径若已不在最新差异内，说明该资源已被同步或已改回一致，跳过即可。
 
-勾选部分资源使推送与拉取不再是完整镜像：未勾选的资源在对侧保持原样。此自由度由用户主动勾除触发，默认全选即等价于整体同步。
+勾选部分资源时，推送与拉取只作用于勾选的资源，未勾选的资源在对侧保持原样。默认全选即等价于整体同步。
 
 响应结构在三个端点间共用：
 
@@ -118,15 +118,14 @@ SQLite 模式下 `NewSyncManager` 返回禁用实现，所有方法回 `ErrSyncD
   "inSync": false,
   "needsRestart": true,
   "entries": [
-    {"path": "skills/weather/SKILL.md", "status": "A", "remoteDeleted": true, "needsRestart": false, "remoteUpdatedAt": 1757745000000},
-    {"path": "subagents/db-agent/agent.md", "status": "A", "remoteDeleted": false, "needsRestart": true},
-    {"path": "config.yaml", "status": "M", "remoteDeleted": false, "needsRestart": true, "remoteUpdatedAt": 1757734800000},
-    {"path": "mcp/github/config.json", "status": "D", "remoteDeleted": false, "needsRestart": true, "remoteUpdatedAt": 1757808300000}
+    {"path": "agents/db-agent/agent.md", "status": "A", "remoteDeleted": false, "needsRestart": true},
+    {"path": "agents/groot/mcp/github.json", "status": "D", "remoteDeleted": false, "needsRestart": true, "remoteUpdatedAt": 1757808300000},
+    {"path": "agents/groot/skills/weather/SKILL.md", "status": "A", "remoteDeleted": true, "needsRestart": false, "remoteUpdatedAt": 1757745000000}
   ]
 }
 ```
 
-`status` 使用单字母，与界面显示一致。`remoteDeleted` 区分两种 `A`。`remoteUpdatedAt` 为毫秒时间戳，远端无记录时整个字段省略。`inSync` 表示是否无任何差异。`needsRestart` 由服务端根据路径前缀判定，条目级与整体级各一份。
+`status` 使用单字母，与界面显示一致。`remoteDeleted` 区分两种 `A`。`remoteUpdatedAt` 为毫秒时间戳，远端无记录时整个字段省略。`inSync` 表示是否无任何差异。`needsRestart` 由服务端按资源路径判定：整个 Agent 目录 `agents/{name}`、`agent.md`、`mcp/` 下的任何文件属于需要重启，skill 目录内的文件不需要；条目级与整体级各一份。
 
 推送与拉取执行成功后返回 `{"status": "success"}`；界面关闭对话框并提示结果，无需再次展示差异。
 
@@ -158,19 +157,17 @@ SQLite 模式下 `NewSyncManager` 返回禁用实现，所有方法回 `ErrSyncD
 
 **类型图标。** 复用文件树的 `iconFor` 规则，两处保持一致的视觉语言：目录为 `Folder`，`.md` 为 `Memo`，`.json` 与 `.yaml` 为 `Tickets`，图片扩展名为 `Picture`，其余为 `Document`。
 
-图标按节点是目录还是文件判定，与该行是否可勾选无关。`skills/{name}` 是可勾选的终端行，但它是目录，取 `Folder`。判定依据不能是"有无子节点"，因为 skill 目录在无内部变更明细时也没有子行。聚合结构在构建时即标记每个节点的类型，图标据此选取。
+图标按节点是目录还是文件判定，与该行是否可勾选无关。`agents/{agent}/skills/{skill}` 是可勾选的终端行，但它是目录，取 `Folder`。判定依据不能是"有无子节点"，因为 skill 目录在无内部变更明细时也没有子行。聚合结构在构建时即标记每个节点的类型，图标据此选取。
 
 `D` 状态的文件在本地已不存在，图标仍按路径中的扩展名选取，不因缺少本地文件而降级为通用图标。
 
-**原子单元与勾选粒度。** 树的终端行是可勾选的最小单位，其取值集合与 `ValidateSyncPath` 的合法取值完全一致：
+**原子单元与勾选粒度。** 树的终端行是可勾选的最小单位，其取值都在 `ValidateSyncPath` 的合法取值范围内，因此勾选结果可直接作为 `paths` 提交：
 
 | 终端行 | 说明 |
 |---|---|
-| `config.yaml`、`GROOT.md` | 白名单根即文件 |
-| `skills/{name}` | skill 目录整体，不再展开出可勾选子项 |
-| `subagents/{name}/skills/{skill}` | 子代理下的 skill 目录整体 |
-| `subagents/{name}/agent.md` | 子代理定义文件 |
-| `mcp/{name}/{file}`、`subagents/{name}/mcp/{file}` | MCP 配置文件 |
+| `agents/{agent}/agent.md` | Agent 定义文件 |
+| `agents/{agent}/skills/{skill}` | skill 目录整体；其内部文件只作为不可勾选的明细行 |
+| `agents/{agent}/mcp/{file}` | MCP 配置文件 |
 
 skill 目录不展开出可勾选子项，使"只同步 skill 的一部分"在界面上无法表达，避免数据库中出现不完整的 skill。此约束由界面结构保证，而非依赖用户判断或错误提示拦截。
 
@@ -178,7 +175,7 @@ skill 目录行可展开查看内部变更的文件及其状态，这些子行�
 
 **勾选状态。** 默认全部勾选，此时点击推送或拉取等价于整体同步。终端行为二态。聚合行（目录行与表头）为三态，由其名下终端行的勾选情况推导：全部勾中显示勾选，部分勾中显示半选，均未勾中显示未勾选。点击聚合行的复选框对其名下全部终端行批量勾选或批量取消。
 
-**默认展开状态。** 对话框打开时所有目录行折叠，只显示顶层（`config.yaml`、`GROOT.md` 与 `skills`、`mcp`、`subagents` 等类别目录行）。默认全选配合默认折叠，打开即见整体概览，点击推送或拉取即整体同步；需要细看或勾除时再逐层展开。目录折叠不影响其名下终端行的勾选状态与提交结果。
+**默认展开状态。** 对话框打开时所有目录行折叠，只显示顶层（全量差异时顶层是 `agents` 目录行）。默认全选配合默认折叠，打开即见整体概览，点击推送或拉取即整体同步；需要细看或勾除时再逐层展开。目录折叠不影响其名下终端行的勾选状态与提交结果。
 
 提交时收集勾中的终端行路径。全部勾中时省略 `paths` 走全量路径。
 
@@ -216,7 +213,7 @@ Go 单元测试覆盖：
 - `internal/api/handler/sync`：三个端点的正常返回、`sync_disabled` 的 409、非法路径的 400；`paths` 只同步指定资源而不触碰同类别下未指定的资源；`paths` 携带已不在最新差异中的路径时跳过而不报错
 
 前端逻辑测试覆盖差异条目到树结构的聚合，以及勾选状态的三态推导。项目当前无前端测试框架，此部分以 `npx vue-tsc -b` 的类型检查与手工验证为准，不引入新测试工具。
-- `internal/db/migrate`：建表语句中 `status` 列的存在与默认值（各历史库加列测试已随「只新建」策略移除）
+- `internal/db/migrate`：建表语句中 `status` 列的存在与默认值
 
 系统测试由用户在 `tests/python/` 下自行运行。
 

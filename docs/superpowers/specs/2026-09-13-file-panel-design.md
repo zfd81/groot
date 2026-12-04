@@ -9,7 +9,7 @@
 
 文件面板是 Groot Web 对话界面中的文件管理器，让用户在不离开对话的情况下浏览、查看和管理 Groot home 目录（`~/.groot`，或 `GROOT_HOME` 指向的目录）中的内容。
 
-它解决的问题：Groot 的 skill、subagent、MCP 配置、全局记忆（GROOT.md）等都以文件形式存放在 home 目录中，此前只能通过终端或本地文件管理器修改；文件面板把这些能力搬进 Web 界面，用户在与 agent 对话的同时即可查看 agent 的运行环境、编辑 skill 和配置、创建新的 skill/mcp/agent。
+它解决的问题：Groot 的全部 Agent 定义、skill 与 MCP 配置都以文件形式存放在 home 目录的 `agents/<name>/` 下，只能通过终端或本地文件管理器修改；文件面板把这些能力搬进 Web 界面，用户在与 agent 对话的同时即可查看 Agent 的运行环境、编辑 skill 和配置、创建新的 skill / mcp / agent。
 
 ### 1.2 能力清单
 
@@ -17,14 +17,14 @@
 2. **预览**：单击文件在面板内只读预览（Markdown 渲染、代码高亮、图片显示、二进制提示下载）
 3. **编辑**：在大弹窗中用代码编辑器编辑文本文件，Markdown 支持左右分屏实时预览
 4. **语义化创建**：一键创建 skill、mcp、agent，按各自的目录/文件模板生成骨架并直接进入编辑
-5. **文件管理**：重命名、删除（文件与空的非一级目录）、下载；在 home 根以外的任意已存在子目录内上传单个文件或整个本地目录
+5. **文件管理**：重命名、删除（文件、空目录，以及非默认 Agent 的整个目录）、下载；在 home 根以外的任意已存在子目录内上传单个文件或整个本地目录，入口按目录用途显示
 6. **安全边界**：所有操作限制在 home 目录内；数据库文件对用户完全不可见；核心配置文件只读
 
 ### 1.3 界面设计
 
 #### 1.3.1 入口与面板形态
 
-- 对话页顶栏、日志图标右侧新增文件夹图标按钮
+- 对话页顶栏、日志图标右侧有文件夹图标按钮
 - 点击后从主区右侧推入**抽屉面板**，挤压（非遮盖）对话区宽度；再次点击收起
 - 面板默认宽 390px，左边缘可拖动调节（280–600px）
 - 面板开关状态与宽度持久化到 localStorage，刷新后保持
@@ -35,7 +35,7 @@
    - 创建 skill（实心闪电，`BoltIcon.vue` 内联 SVG，琥珀黄填充 + 深色描边，17px）
    - 创建 mcp（实心扳手，`WrenchIcon.vue` 内联 SVG，钢灰填充 + 深色描边，17px）
    - 创建 agent（🤖 emoji，15px）
-   - 三个创建按钮的图标语义与对话区步骤行首的技能 ⚡ / 工具 🔧 / 子 Agent 🤖 一致；闪电与扳手因 emoji 在系统字体下笔画偏细，改为实心 SVG 手绘以获得与 🤖 相当的视觉体量
+   - 三个创建按钮的图标语义与对话区步骤行首的技能 ⚡ / 工具 🔧 / 子 Agent 🤖 一致；闪电与扳手以实心 SVG 手绘，避免系统字体下 emoji 笔画偏细，视觉体量与 🤖 相当
    - 全屏（面板临时扩展为覆盖整个主区，再点恢复）
    - 收起面板
    - 头部按钮的悬浮提示统一使用 `el-tooltip`（`show-after` 200ms，向下弹出），不用原生 `title`：原生提示的出现延迟由浏览器固定约 1 秒，偏慢
@@ -101,34 +101,32 @@
 
 对话框内容：
 
-- **所属 Agent**（仅 skill / mcp）：下拉选择，首项为主 Agent「groot（主 Agent）」，其余为 `subagents/` 下每个一级目录（即已存在的子 Agent）。默认选主 Agent；若打开对话框时正在预览或编辑某子 Agent 目录内的文件，则默认选中该子 Agent。`subagents/` 目录不存在时下拉只有主 Agent 一项
-- **名称**：前端校验与后端 `scaffoldNameRe` 一致（ASCII 字母开头，不能以数字开头，之后仅字母、数字、下划线、连字符，≤64 字符），非法时按钮禁用并显示提示；回车即提交
-- 创建 agent 没有「所属 Agent」字段：子 Agent 不能嵌套
+- **所属 Agent**（仅 skill / mcp）：下拉选择，首项为默认 Agent「groot（默认 Agent）」，其余为 `agents/` 下默认 Agent 之外的每个一级目录。默认选默认 Agent；若打开对话框时正在预览或编辑某个 Agent 目录内的文件，则默认选中该 Agent。`agents/` 下只有默认 Agent 时下拉只有一项
+- **名称**：格式与后端 `scaffoldNameRe` 一致（ASCII 字母开头，不能以数字开头，之后仅字母、数字、下划线、连字符）；skill / mcp 不超过 64 字符，创建 Agent 时不超过 31 字符。格式或长度不合法时按钮禁用并显示提示；创建 Agent 时使用默认 Agent 名 `groot`（大小写不敏感）会由后端拒绝并提示错误。回车即提交
+- 创建 agent 没有「所属 Agent」字段：Agent 不能嵌套
 
-Skill 与 MCP 的归属决定生成位置：主 Agent 的资源在 home 根下的 `skills/`、`mcp/`，子 Agent 的资源在 `subagents/<agent>/skills/`、`subagents/<agent>/mcp/`，与子 Agent 加载器按固定名称查找的目录一致，创建后重载即可被对应 Agent 使用。
+Skill 与 MCP 的归属决定生成位置：都生成在 `agents/<agent>/skills/`、`agents/<agent>/mcp/` 下，与 Agent 加载器按固定名称查找的目录一致，创建后重载即可被对应 Agent 使用。
 
 生成模板：
 
 | 按钮 | 生成内容 |
 |---|---|
-| 创建 skill（主 Agent） | `skills/<名称>/SKILL.md`，frontmatter 含 `name`、`description` 占位 |
-| 创建 skill（子 Agent） | `subagents/<agent>/skills/<名称>/SKILL.md`，模板同上 |
-| 创建 mcp（主 Agent） | `mcp/<名称>.json`，含 `name`/`type`/`description`/`isActive`/`command`/`args` 骨架 |
-| 创建 mcp（子 Agent） | `subagents/<agent>/mcp/<名称>.json`，模板同上 |
-| 创建 agent | `subagents/<名称>/agent.md`（frontmatter 含 `description` 占位）+ 空目录 `mcp/`、`skills/` |
+| 创建 skill | `agents/<agent>/skills/<名称>/SKILL.md`，frontmatter 含 `name`、`description` 占位 |
+| 创建 mcp | `agents/<agent>/mcp/<名称>.json`，含 `name`/`type`/`description`/`isActive`/`command`/`args` 骨架 |
+| 创建 agent | `agents/<名称>/agent.md`（frontmatter 含 `description` 占位）+ 空目录 `mcp/`、`skills/` |
 
 ### 1.4 后端设计
 
 #### 1.4.1 处理器与路由
 
-新增 `internal/api/handler/files.go`，`FilesHandler` 构造时注入 `homeDir`。全部路由挂在 `/web` 分组（WebSession 中间件保护，需登录会话）：
+`internal/api/handler/files.go` 提供文件操作接口，`FilesHandler` 构造时注入 `homeDir`。全部路由挂在 `/web` 分组（WebSession 中间件保护，需登录会话）：
 
 ```
 GET    /web/files/list?path=       目录单层列表（树懒加载）
 GET    /web/files/content?path=    读文件内容（含 readonly/binary 标记）
 PUT    /web/files/content          保存文件 {path, content}
 POST   /web/files/rename           重命名 {from, to}
-DELETE /web/files?path=            删除文件或空目录（一级目录除外）
+DELETE /web/files?path=            删除文件、空目录或非默认 Agent 的整个目录（一级目录除外）
 POST   /web/files/upload           上传（multipart：目标目录 + 文件 + 可选相对路径）
 POST   /web/files/upload/prepare   目录上传占位 {path, name}：创建目标根目录
 GET    /web/files/download?path=   下载（attachment 流式输出）
@@ -137,7 +135,7 @@ POST   /web/files/scaffold         语义化创建 {kind: skill|mcp|agent, name,
 
 `list` 返回条目结构：`{name, type: dir|file, size, mtime, readonly}`。
 
-`scaffold` 的 `agent` 字段可选：为空或缺省时 skill / mcp 创建到主 Agent 目录；非空时创建到 `subagents/<agent>/` 下，要求该目录已存在且是目录（否则 404），`agent` 名称与 `name` 同规则校验（否则 400）；`kind` 为 agent 时不接受 `agent` 字段（400）。
+`scaffold` 的 `agent` 字段可选：为空或缺省时 skill / mcp 创建到默认 Agent 目录 `agents/groot/`；非空时创建到 `agents/<agent>/` 下，要求该目录已存在且是目录（否则 404），`agent` 名称与 `name` 同规则校验（否则 400）；`kind` 为 agent 时不接受 `agent` 字段（400）。
 
 #### 1.4.2 路径安全（所有端点共用）
 
@@ -155,8 +153,8 @@ POST   /web/files/scaffold         语义化创建 {kind: skill|mcp|agent, name,
 |---|---|
 | 隐藏 | home 根目录下基名匹配 `groot.db*` 的文件（含 `-wal`、`-shm`）：列表中过滤，直接访问返回 404 |
 | 隐藏 | 所有目录下的 `.DS_Store`：仅列表过滤 |
-| 只读 | home 根目录下的 `env.yaml`、`config.yaml`：可列出（带 readonly 标记）、可读、可下载；保存/重命名/删除返回 403 |
-| 结构保护 | home 一级目录（skills/mcp/subagents/logs 等）与 `GROOT.md`：禁止重命名与删除（403）；GROOT.md 内容仍可编辑 |
+| 只读 | home 根目录下的 `bootstrap.yaml`，以及老部署迁移遗留的 `config.yaml`、`env.yaml`：可列出（带 readonly 标记）、可读、可下载；保存/重命名/删除返回 403 |
+| 结构保护 | home 下的一级目录、任一 Agent 的 `mcp`/`skills` 目录、默认 Agent 的目录与定义文件：禁止重命名与删除（403）；非默认 Agent 的 `agent.md` 不可改名、可以删除 |
 
 #### 1.4.4 上传范围
 
@@ -177,7 +175,9 @@ home 根目录不接受上传（文件与目录都不行，返回 403）：根�
 
 冲突检测的守卫在流程第 1 步，上传接口本身允许创建中间目录。客户端绕过第 1 步直接嵌套上传的后果是合并语义而非越权——每个文件仍经过全套路径校验——属可接受的边界。
 
-**占位与通用建目录的区别**：`upload/prepare` 是目录上传流程的内部原语，不是「新建目录」功能的回归（该功能在早前迭代中被有意移除，见 2.2）。它不在行菜单中提供入口，语义上仅服务于上传。
+单文件上传成功时提示「已上传」；目标是 Agent 定义文件 `agent.md` 或 MCP 配置文件（`agents/<agent>/mcp/` 下的 `.json`）时，提示为「已上传，重启服务后生效」。目录上传整批完成后提示已上传的文件数；上传目标是 `agents` 下的目录且本批包含上述两类文件时，提示同时说明重启服务后生效，其余目录的上传不做这一判断。
+
+**占位与通用建目录的区别**：`upload/prepare` 是目录上传流程的内部原语，不在行菜单中提供入口，语义上仅服务于上传流程的冲突检测。
 
 #### 1.4.5 限制与约束
 
@@ -186,39 +186,39 @@ home 根目录不接受上传（文件与目录都不行，返回 403）：根�
 - 目录上传单批：≤ 500 个文件，超出前端直接提示不发起上传（服务端逐文件受理，看不到整批，此限制为前端兜底）
 - 目录上传跳过项：相对路径中任一段以 `.` 开头的文件（`.DS_Store`、`.git/` 内容等）由前端过滤，不发起请求——与列表接口过滤隐藏项的行为一致；空目录不会被上传（浏览器目录选择只上报文件）
 - 目录上传中途失败：保留已上传部分，提示失败位置与已传数量，由用户删除目标目录后重试；不自动清理
-- 删除：仅文件与空目录；home 一级目录与 GROOT.md 禁删（403），非空目录返回 409
-- 重命名：仅同目录；home 一级目录与 GROOT.md 禁改名（403）
+- 删除：文件、空目录，以及非默认 Agent 的整个目录；home 一级目录与受保护条目禁删（403），非空的其他目录返回 409
+- 重命名：仅同目录；home 一级目录、默认 Agent 的目录与定义文件、任一 Agent 的 `mcp`/`skills` 目录、任一 `agent.md` 禁改名（403）；非默认 Agent 的目录可改名为合法的 Agent 名
 - 内容读取对不可见字符/编码不做转换，按 UTF-8 处理；探测为二进制（含 NUL 字节）时 content 接口返回 binary 标记而非内容
 
 ### 1.5 前端设计
 
 #### 1.5.1 组件
 
-`web/src/components/files/` 下新增：
+`web/src/components/files/` 下的组件：
 
 | 组件 | 职责 |
 |---|---|
 | `FilePanel.vue` | 抽屉容器：工具栏、路径栏、宽度拖动、全屏、树/预览切换 |
-| `FileTree.vue` | 树渲染、懒加载、行悬停「⋯」菜单、重命名/删除/新建对话框；文件上传与目录上传各用一个隐藏 input（目录选择用 `webkitdirectory multiple`，从 `webkitRelativePath` 取相对路径），目录上传顺序逐文件提交并显示「正在上传 n/N」进度 |
+| `FileTree.vue` | 树渲染、懒加载、行悬停「⋯」菜单、重命名/删除对话框；文件上传与目录上传各用一个隐藏 input（目录选择用 `webkitdirectory multiple`，从 `webkitRelativePath` 取相对路径），目录上传顺序逐文件提交并显示「正在上传 n/N」进度 |
 | `FilePreview.vue` | 面板内只读预览（md/代码/图片/二进制分派） |
 | `FileEditorModal.vue` | 大编辑弹窗：CodeMirror 动态加载、md 分屏预览、保存 |
 
 #### 1.5.2 状态与数据
 
-- 新增 Pinia store `stores/files.ts`：面板开关、宽度、全屏态、树节点缓存、当前预览路径、编辑状态
+- Pinia store `stores/files.ts`：面板开关、宽度、全屏态、树节点缓存、当前预览路径、编辑状态
 - API 封装加在 `api/client.ts` 之上的 `api/files.ts`；类型定义入 `api/types.ts`
 - localStorage 键：`groot-files-open`、`groot-files-width`
 
 #### 1.5.3 依赖
 
-- 新增 CodeMirror 6（`codemirror`、`@codemirror/lang-markdown`、`@codemirror/lang-yaml`、`@codemirror/lang-json`），仅在 `FileEditorModal` 内 `import()` 动态加载
+- 编辑器使用 CodeMirror 6（`codemirror`、`@codemirror/lang-markdown`、`@codemirror/lang-yaml`、`@codemirror/lang-json`），仅在 `FileEditorModal` 内 `import()` 动态加载
 - Markdown 预览、代码高亮复用现有 `MarkdownView.vue` / highlight.js，不引新库
 
 #### 1.5.4 ChatView 集成
 
-- 顶栏在日志按钮右侧加文件夹图标按钮（样式与 `topbar-logs` 一致，始终可用，不依赖会话）
-- 主区布局改为 `main` + `FilePanel` 水平排列，面板展开时对话区自然变窄
-- i18n：`zh-cn.ts` / `en.ts` 增加 `files.*` 文案组
+- 顶栏在日志按钮右侧有文件夹图标按钮（样式与 `topbar-logs` 一致，始终可用，不依赖会话）
+- 主区布局为 `main` + `FilePanel` 水平排列，面板展开时对话区自然变窄
+- i18n：`zh-cn.ts` / `en.ts` 提供 `files.*` 文案组
 
 ### 1.6 错误处理
 
@@ -233,12 +233,12 @@ Go 单元测试（`internal/api/handler/files_test.go`，必要时抽 `internal/
 
 - 路径安全：`../` 穿越、绝对路径注入、符号链接逃逸（链接指向 home 外）、NUL 字节
 - 隐藏规则：列表过滤 `groot.db*`；直接 GET/PUT/DELETE `groot.db` 返回 404
-- 只读规则：`env.yaml`/`config.yaml` 可读、写/删/改名 403
+- 只读规则：`bootstrap.yaml`、`env.yaml`/`config.yaml` 可读、写/删/改名 403
 - 白名单：各位置的新建/上传允许与拒绝矩阵
 - 目录上传占位：`Mkdir` 正常创建、目标已存在 409、父目录不存在 404、只读区域 403、非法名字 400
 - 嵌套路径上传：`relpath` 正常建出中间目录、`..` 段被拒、以 `.` 开头的段被拒、含非法字符的段被拒、目标文件已存在被拒、缺省 `relpath` 时与单文件上传行为一致
-- 删除：空的二级目录成功、一级目录 403、非空 409、文件成功
-- scaffold：三种模板生成正确、重名冲突报错；指定子 Agent 时生成到 `subagents/<agent>/` 下，子 Agent 不存在 404、agent 类型携带 agent 字段 400
+- 删除：空的二级目录成功、非默认 Agent 目录连同内容递归删除成功、一级目录与默认 Agent 目录 403、其余非空目录 409、文件成功
+- scaffold：三种模板生成正确、重名冲突报错；指定 Agent 时生成到 `agents/<agent>/` 下，Agent 不存在 404、agent 类型携带 agent 字段 400
 - 大小限制：超限读取/保存/上传被拒
 
 系统测试（Python，用户自行运行）：`tests/python/` 下补充文件面板 API 的端到端用例。
@@ -272,7 +272,7 @@ Go 单元测试（`internal/api/handler/files_test.go`，必要时抽 `internal/
 - 新增：创建 Skill / MCP 时可选择「所属 Agent」，资源可直接生成到子 Agent 的 `subagents/<agent>/skills/`、`subagents/<agent>/mcp/` 目录下；此前面板只能创建主 Agent 的 skill / mcp，子 Agent 的资源需要在终端手工建目录
 - 调整：`POST /web/files/scaffold` 请求体增加可选 `agent` 字段，服务层 `Scaffold(kind, name, agent)` 增加第三个参数；`agent` 缺省时行为不变
 - 调整：创建对话框由 `ElMessageBox.prompt` 单输入框改为独立组件 `ScaffoldDialog.vue`（名称 + 所属 Agent 下拉），以承载第二个字段；预览或编辑子 Agent 内文件时默认选中该子 Agent
-- 调整：创建成功后展开目录链从单个一级目录扩展为 `subagents/<agent>/<skills|mcp>` 整条路径，保证新条目可见
+- 调整：创建成功后展开目录链从单个一级目录扩展为 `subagents/<agent>/<skills|mcp>` 整条路径，保证新条目可见（该次迭代使用的 `subagents/` 布局已在统一 Agent 布局中改为 `agents/<name>/`，见 [统一 Agent 设计](2026-12-03-unified-agent-design.md)）
 - 调整：创建名称规则收紧为 ASCII 字母开头（不能以数字开头），之后仅字母、数字、下划线、连字符；不再接受 Unicode 字母与数字开头的名称，前后端校验与提示语同步
 
 ### 2.4 本次迭代
@@ -285,4 +285,5 @@ Go 单元测试（`internal/api/handler/files_test.go`，必要时抽 `internal/
   - 不允许的上传项**隐藏**（采用）还是**置灰**：采用隐藏，与菜单对「此处不适用」操作的既有处理一致（目录没有「下载」、不可同步的路径没有「同步此项」）；置灰能保持各目录菜单结构一致，但用户看到灰项得不到原因说明
   - `agents/<name>` 是否提供「上传文件」：提供（采用）。该目录下非默认 Agent 的 `agent.md` 可以删除，不提供上传的话，删除后除配置同步外在界面上无法补回，缺少 `agent.md` 的 Agent 重启后加载失败；备选是不提供上传并接受这一后果，或同时隐藏 `agent.md` 的「删除」
   - 前端控制（采用）还是前后端同时拦截：按需求只控制页面上看到的入口，后端不动；后端按落点拦截会让整体上传 Agent 目录的流程在中途失败并留下半截内容
-- 测试：前端无单元测试框架，本次不引入；两个路径判定函数用一次性 Node 断言核对各目录的取值，组件以 `vue-tsc` 类型检查与前端构建通过为验证，菜单显示由页面人工确认
+- 测试：前端无单元测试框架，本次不引入；路径与上传判定函数用一次性 Node 断言核对取值，组件以 `vue-tsc` 类型检查与前端构建通过为验证，菜单显示与上传提示由页面人工确认
+- 新增：单文件上传成功后提示「已上传」，目标为 Agent 定义文件或 MCP 配置文件时提示重启服务后生效；目录上传完成时，目标在 `agents` 下且本批包含这两类文件时，完成提示说明重启服务后生效
