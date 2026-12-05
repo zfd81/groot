@@ -311,7 +311,7 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 
 	// 加载全部 Agent（固定目录 {GROOT_HOME}/agents），各自带自己的 skills 与 MCP
 	agentsDir := filepath.Join(homeDir, agentdir.AgentsDir)
-	reg := agent.BuildAgentRegistry(context.Background(), agentsDir, cfg.SubAgent, modelService, log)
+	reg := agent.BuildAgentRegistry(context.Background(), agentsDir, cfg.Delegation, modelService, log)
 	log.Info("Agents 加载完成", zap.Strings("agents", reg.Names()), zap.String("dir", agentsDir))
 
 	// Create executor (used by API server)

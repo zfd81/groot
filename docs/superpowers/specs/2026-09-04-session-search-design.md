@@ -28,7 +28,7 @@ Groot Web 提供历史会话的全文搜索能力。用户点击左侧栏顶部�
 
 - 注册位置：`internal/api/router.go` 的 `apiGroup`（走现有认证与限流中间件）。
 - 参数：`q` 必填（去除首尾空白后非空，否则返回空结果）；`limit` 默认 20，上限 50。
-- 查询逻辑：`memory_chats` JOIN `memory_sessions`，只匹配主 Agent 的已完成轮次（`agent_name = ''` 且 `status = 'completed'`，与会话标题、历史加载的口径一致，避免子 Agent 的内部指令与失败轮次混入结果）；`WHERE instruction LIKE '%q%' OR result LIKE '%q%'`，对 `%`、`_`、`!` 转义；按轮次开始时间（`started_at`）倒序。
+- 查询逻辑：`memory_chats` JOIN `memory_sessions`，只匹配主 Agent 的已完成轮次（`agent_name = ''` 且 `status = 'completed'`，与会话标题、历史加载的口径一致，避免被委派 Agent 的内部指令与失败轮次混入结果）；`WHERE instruction LIKE '%q%' OR result LIKE '%q%'`，对 `%`、`_`、`!` 转义；按轮次开始时间（`started_at`）倒序。
 - 用户过滤：用户标识取请求头 `X-User-ID`（与 `/chat` 端点一致）；非空时限定该用户的会话，为空时不按用户过滤（与 `/sess/history` 的行为一致）。
 - SQL 兼容三种方言（SQLite / MySQL / Postgres），LIKE 语法通用，转义符用 `ESCAPE '!'` 显式声明（`!` 在三种方言的字符串字面量中均无特殊含义，规避反斜杠在 MySQL 字面量中的转义问题）。
 

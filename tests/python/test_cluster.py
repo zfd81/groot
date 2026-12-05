@@ -25,7 +25,7 @@ import sqlite3
 import subprocess
 import requests
 
-from conftest import GROOT_BIN, TEST_AUTH_SECRET
+from conftest import GROOT_BIN
 
 # 集群测试使用独立的 GROOT_HOME，避免与默认测试 server fixture 冲突
 CLUSTER_HOME = os.environ.get("GROOT_TEST_CLUSTER_HOME", "/tmp/groot_cluster_test")
@@ -44,10 +44,10 @@ _SPAWNED: list = []
 
 
 def _create_cluster_config(home: str, port: int) -> None:
-    """创建测试用的 config.yaml
+    """创建测试用的 bootstrap.yaml
 
-    注意：模型只存数据库（配置文件 llm 节已失效）；集群用例只测选举/心跳，
-    不发 /chat，无需创建模型。memory.directory / skills.hot_reload 配置已删除。
+    集群用例只测选举/心跳，不发 /chat，无需模型与业务配置；
+    业务项存数据库配置表，使用代码默认值。
     """
     os.makedirs(home, exist_ok=True)
     for d in ["agents/groot/skills", "agents/groot/mcp", "logs"]:
@@ -57,14 +57,9 @@ def _create_cluster_config(home: str, port: int) -> None:
     config = {
         "agent": {"name": "groot", "version": "1.0.0"},
         "server": {"host": "127.0.0.1", "port": port},
-        # 认证始终开启（新 JWT API Key 机制）；集群用例只访问免认证端点
-        "security": {"auth": {"secret": TEST_AUTH_SECRET}},
-        "memory": {"history_window": 20},
         "logging": {"level": "info", "format": "console", "output": ["stdout"]},
-        "attachment": {"max_size": 50, "max_total_size": 100, "max_count": 10,
-                       "allowed_types": ["txt"]},
     }
-    with open(os.path.join(home, "config.yaml"), "w") as f:
+    with open(os.path.join(home, "bootstrap.yaml"), "w") as f:
         yaml.dump(config, f)
 
 

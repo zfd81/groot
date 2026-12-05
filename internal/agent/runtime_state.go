@@ -18,8 +18,8 @@ import (
 //   - ctx / cancel / done：Register 时一次性写入，之后只读。ctx 由 parentCtx 派生，
 //     cancel 可被多次调用（context 保证幂等）；done 只由 Delete 关闭一次
 //     （LoadAndDelete 保证只有一个调用者命中），Wait 通过它感知对话结束。
-//   - Progress（含 SubAgents slice）：多个 call_agent 子工具并发 Add/RemoveSubAgent
-//     与 status handler 序列化并发，必须由 mu 串行化。AddSubAgent 用 copy+append
+//   - Progress（含 DelegatedAgents slice）：多个 call_agent 子工具并发 Add/RemoveDelegatedAgent
+//     与 status handler 序列化并发，必须由 mu 串行化。AddDelegatedAgent 用 copy+append
 //     而非原地 append，目的是让 SnapshotProgress 之前快照持有的旧底层数组不被污染。
 //
 // `json:"-"` 让 mu 不出现在 JSON 输出中（RWMutex 本身没有导出字段，encoding/json
@@ -55,14 +55,14 @@ func (c *ActiveChat) StatusSnapshot() string {
 
 // ChatProgress 对话进度
 type ChatProgress struct {
-	CurrentStep    int                `json:"current_step"`
-	StepsCompleted int                `json:"steps_completed"`
-	Percentage     int                `json:"percentage"`
-	SubAgents      []SubAgentProgress `json:"sub_agents,omitempty"`
+	CurrentStep     int                      `json:"current_step"`
+	StepsCompleted  int                      `json:"steps_completed"`
+	Percentage      int                      `json:"percentage"`
+	DelegatedAgents []DelegatedAgentProgress `json:"delegated_agents,omitempty"`
 }
 
-// SubAgentProgress 单个子 Agent 的运行时状态。
-type SubAgentProgress struct {
+// DelegatedAgentProgress 单个被委派执行的运行时状态。
+type DelegatedAgentProgress struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 }
@@ -195,7 +195,7 @@ func (r *RuntimeState) Delete(sessionID string) {
 	close(chat.done)
 }
 
-// SnapshotProgress 返回 Progress 的深拷贝；handler 拿到的 SubAgents slice 与
+// SnapshotProgress 返回 Progress 的深拷贝；handler 拿到的 DelegatedAgents slice 与
 // 内部脱钩，可安全并发遍历/序列化。session 不存在时返回 nil。
 func (r *RuntimeState) SnapshotProgress(sessionID string) *ChatProgress {
 	v, ok := r.activeChats.Load(sessionID)
@@ -209,9 +209,9 @@ func (r *RuntimeState) SnapshotProgress(sessionID string) *ChatProgress {
 		return &ChatProgress{}
 	}
 	cp := *chat.Progress
-	if len(chat.Progress.SubAgents) > 0 {
-		cp.SubAgents = make([]SubAgentProgress, len(chat.Progress.SubAgents))
-		copy(cp.SubAgents, chat.Progress.SubAgents)
+	if len(chat.Progress.DelegatedAgents) > 0 {
+		cp.DelegatedAgents = make([]DelegatedAgentProgress, len(chat.Progress.DelegatedAgents))
+		copy(cp.DelegatedAgents, chat.Progress.DelegatedAgents)
 	}
 	return &cp
 }
@@ -232,12 +232,12 @@ func (r *RuntimeState) RunningCount() int {
 	return count
 }
 
-// AddSubAgent 标记一个子 Agent 正在运行；不存在 active chat 时是 no-op。
+// AddDelegatedAgent 标记一个被委派执行正在运行；不存在 active chat 时是 no-op。
 //
 // 实现：分配新 slice 后 copy+append，而非原地 append。这样即使 SnapshotProgress
-// 已经返回了旧 SubAgents 的引用（持锁后逃逸到 handler 序列化期间），新的写入也
+// 已经返回了旧 DelegatedAgents 的引用（持锁后逃逸到 handler 序列化期间），新的写入也
 // 不会触碰旧底层数组——配合 mu.Lock() 共同保证读写隔离。
-func (r *RuntimeState) AddSubAgent(sessionID, name string) {
+func (r *RuntimeState) AddDelegatedAgent(sessionID, name string) {
 	v, ok := r.activeChats.Load(sessionID)
 	if !ok {
 		return
@@ -248,20 +248,20 @@ func (r *RuntimeState) AddSubAgent(sessionID, name string) {
 	if chat.Progress == nil {
 		chat.Progress = &ChatProgress{}
 	}
-	old := chat.Progress.SubAgents
-	next := make([]SubAgentProgress, 0, len(old)+1)
+	old := chat.Progress.DelegatedAgents
+	next := make([]DelegatedAgentProgress, 0, len(old)+1)
 	next = append(next, old...)
-	next = append(next, SubAgentProgress{Name: name, Status: "running"})
-	chat.Progress.SubAgents = next
+	next = append(next, DelegatedAgentProgress{Name: name, Status: "running"})
+	chat.Progress.DelegatedAgents = next
 }
 
-// RemoveSubAgent 从 list 中删除一个名为 name 的条目（最早加入的那个）。
+// RemoveDelegatedAgent 从 list 中删除一个名为 name 的条目（最早加入的那个）。
 // 同名 Agent 并行运行时每次结束只移除一条，其余仍显示为运行中。
 // 不存在 active chat 或 Progress 为 nil 时是 no-op。
 //
 // 实现：分配新 slice，不复用底层数组——并发场景下其它 goroutine 可能正在通过
 // SnapshotProgress 持有旧 slice 进行序列化，原地覆盖会让它们读到不一致状态。
-func (r *RuntimeState) RemoveSubAgent(sessionID, name string) {
+func (r *RuntimeState) RemoveDelegatedAgent(sessionID, name string) {
 	v, ok := r.activeChats.Load(sessionID)
 	if !ok {
 		return
@@ -272,8 +272,8 @@ func (r *RuntimeState) RemoveSubAgent(sessionID, name string) {
 	if chat.Progress == nil {
 		return
 	}
-	old := chat.Progress.SubAgents
-	filtered := make([]SubAgentProgress, 0, len(old))
+	old := chat.Progress.DelegatedAgents
+	filtered := make([]DelegatedAgentProgress, 0, len(old))
 	removed := false
 	for _, sp := range old {
 		if !removed && sp.Name == name {
@@ -282,5 +282,5 @@ func (r *RuntimeState) RemoveSubAgent(sessionID, name string) {
 		}
 		filtered = append(filtered, sp)
 	}
-	chat.Progress.SubAgents = filtered
+	chat.Progress.DelegatedAgents = filtered
 }

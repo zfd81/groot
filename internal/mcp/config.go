@@ -11,16 +11,16 @@ const (
 
 // MCPConfig represents a single MCP configuration
 type MCPConfig struct {
-	Name         string            `json:"name"`
-	Type         MCPType           `json:"type"`
-	Description  string            `json:"description"`
-	IsActive     bool              `json:"isActive"`
-	Command      string            `json:"command,omitempty"`
-	Args         []string          `json:"args,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	BaseURL      string            `json:"baseUrl,omitempty"`
-	Headers      map[string]string `json:"headers,omitempty"`
-	Tools        []ToolDefinition  `json:"tools,omitempty"`
+	Name        string            `json:"name"`
+	Type        MCPType           `json:"type"`
+	Description string            `json:"description"`
+	IsActive    bool              `json:"isActive"`
+	Command     string            `json:"command,omitempty"`
+	Args        []string          `json:"args,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	BaseURL     string            `json:"baseUrl,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Tools       []ToolDefinition  `json:"tools,omitempty"`
 }
 
 // ToolDefinition represents a tool's definition in MCP config

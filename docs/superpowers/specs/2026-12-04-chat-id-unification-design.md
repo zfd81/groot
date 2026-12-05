@@ -134,7 +134,7 @@
 
 #### 1.4.6 Agent 名长度
 
-Agent 名最多 31 个字符。这是 Agent 的命名规则，由常量 `memory.MaxChildAgentNameLen` 定义，在 Agent 注册与 Web 文件面板创建时校验。它与 `chat_id` 的长度无关。
+Agent 名最多 31 个字符。这是 Agent 的命名规则，由常量 `memory.MaxAgentNameLen` 定义，在 Agent 注册与 Web 文件面板创建时校验。它与 `chat_id` 的长度无关。
 
 #### 1.4.7 错误处理
 

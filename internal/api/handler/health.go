@@ -27,7 +27,7 @@ type PluginStatusProvider interface {
 	Status() plugin.Status
 }
 
-// HealthHandler handles GET /health
+// HealthHandler handles GET /web/health
 type HealthHandler struct {
 	config        config.Config
 	homeDir       string

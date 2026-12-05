@@ -91,7 +91,7 @@ MySQL 的 `~` 运算结果为无符号 64 位整数，与 SQLite、PostgreSQL �
 | 方法 | 规则 |
 |---|---|
 | `Resolve(ctx, name, flag)` | `name` 非空按名称取；为空取 `flag` 类型的默认模型。模型不存在返回 `ErrModelNotFound`，禁用返回 `ErrModelDisabled`，无该类型默认返回 `ErrNoDefaultModel`（错误信息区分类型）。APIKey 中的 `${ENV_VAR}` 展开 |
-| `GetByName(ctx, name)` | 等价于 `Resolve(ctx, name, DefaultChat)`，对话与子 Agent 使用 |
+| `GetByName(ctx, name)` | 等价于 `Resolve(ctx, name, DefaultChat)`，对话与被委派 Agent 使用 |
 | `Create` | 库中无模型时，新模型获得 `DefaultChat` 并强制启用 |
 | `Update` | 持有任一默认类型的模型不可禁用，返回 `ErrDefaultProtected` |
 | `Delete` | 持有任一默认类型的模型不可删除，返回 `ErrDefaultProtected` |

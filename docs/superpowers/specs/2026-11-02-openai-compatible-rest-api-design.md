@@ -23,7 +23,7 @@ Groot 在对话上有一项 OpenAI 没有的能力：会话由服务端维护，
 | 服务端会话 | 扩展字段 `session_id`，不传即新建会话、传了即续接，上下文由服务端维护 |
 | 调用方拼接上下文 | 标准 `messages` 参数被完整接受，其中非系统消息接在服务端上下文之后 |
 | 多模态输入 | 文本、图片、音频、文件四类内容片段，遵循 OpenAI 的 content parts 格式 |
-| Agent 选择 | 扩展字段 `agent_name`，指定由哪个子 Agent 执行本轮对话 |
+| Agent 选择 | 扩展字段 `agent_name`，指定由哪个 Agent 执行本轮对话 |
 | 模型列举 | `GET /models`，返回 OpenAI 的列表格式，条目为 Groot 中配置的模型逻辑名 |
 | 语音转录 | `POST /audio/transcriptions`，上游返回什么格式就转发什么格式 |
 | 语音合成 | `POST /audio/speech`，`voice` 为必填 |
@@ -193,7 +193,7 @@ data: [DONE]
 | `stream_options.include_usage` | 否 | 为 `true` 时在流末尾下发 token 用量 chunk |
 | `session_id` | 否 | 扩展字段。为空则新建会话；非空则在既有会话上继续 |
 | `no_history` | 否 | 扩展字段。为 `true` 时本轮仍归入 `session_id` 指定的会话并正常留档，但不把该会话的历史作为上下文；缺省或 `false` 时按会话历史构建上下文。未传 `session_id` 时无实际影响 |
-| `agent_name` | 否 | 扩展字段。指定执行本轮对话的子 Agent 名称；为空或等于主 Agent 名时走编排流程 |
+| `agent_name` | 否 | 扩展字段。指定执行本轮对话的 Agent 名称；为空或等于 `groot` 时由 `groot` 执行 |
 | `user` | 否 | 终端用户标识，作为会话归属的 `user`。仅允许字母、数字、下划线、连字符，长度 1..64 |
 | `n` | 否 | 仅支持 `1`，其它取值报 400 |
 | `stream` 之外的采样参数 | 否 | `temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`response_format`、`tools`、`tool_choice`、`logprobs`、`top_logprobs` 全部被接受但不生效，采样参数以模型记录中的配置为准 |
@@ -234,7 +234,7 @@ Groot 的附件校验按文件名校验扩展名，而 OpenAI 的内容片段不
 
 一次对话请求最终交给 Agent 引擎的消息序列按以下顺序组装：
 
-1. **系统指令**：由 Agent 引擎按既有规则生成，包含 GROOT.md（编排模式）或子 Agent 定义（Solo 模式）、会话级记忆、以及本次请求的系统提示。
+1. **系统指令**：由 `AgentEntry.Build` 按统一规则生成，包含该 Agent 的 `agent.md` 正文、本次请求的 `system` 消息（仅顶层）、以及挂载 `call_agent` 时的委派说明。
 2. **服务端上下文**：续接既有会话时，按 `memory.history_window` 与模型的 `max_context_tokens` 取出该会话的历史轮次。请求中 `no_history` 为 `true` 时这一步为空，模型只收到调用方提供的消息。
 3. **调用方历史**：`messages` 中除 `system` 与最后一条 `user` 之外的消息，按原顺序追加。
 4. **本次用户消息**：`messages` 的最后一条 `user`，其文本部分为 `instruction`，内容片段为多模态输入。
@@ -301,7 +301,7 @@ Web Cookie 调用方视为管理员，不受 `(tenant_id, user)` 限制。
 | `choices[0].message.content` | 模型输出的正文 |
 | `choices[0].message.reasoning_content` | 扩展字段。模型的思考过程；模型未产出思考内容时不出现 |
 | `choices[0].finish_reason` | 上游给出的结束原因，如 `stop`、`length`、`tool_calls` |
-| `usage` | 全轮（主 Agent 与子 Agent 汇总）的 token 用量；无用量时不出现 |
+| `usage` | 整棵执行树（顶层与被委派执行）汇总的 token 用量；无用量时不出现 |
 
 Agent 执行失败时返回 200，`choices[0].finish_reason` 为 `"error"`，`choices[0].message.content` 为空字符串，错误详情通过扩展字段 `choices[0].message.error` 给出，结构为 `{"message":"..."}`。
 
@@ -309,15 +309,15 @@ Agent 执行失败时返回 200，`choices[0].finish_reason` 为 `"error"`，`ch
 
 | 输出 | 来源 |
 |---|---|
-| `content` | 全部 `WriteMessage` 事件按到达顺序拼接，主 Agent 与子 Agent 的正文都计入 |
-| `reasoning_content` | 全部 `WriteThinking` 事件按到达顺序拼接，模型未产出思考内容时不出现 |
-| `finish_reason` | 最后一个非空的 `WriteFinish` 原因 |
-| `usage` | 全轮（主 Agent 与子 Agent）汇总，与流式 `include_usage` chunk 同源 |
+| `content` | 顶层执行者的 `WriteMessage` 事件按到达顺序拼接；被委派执行的正文不计入 |
+| `reasoning_content` | 顶层执行者的 `WriteThinking` 事件按到达顺序拼接，模型未产出思考内容时不出现 |
+| `finish_reason` | 顶层执行者最后一个非空的 `WriteFinish` 原因 |
+| `usage` | 整棵执行树汇总，与流式 `include_usage` chunk 同源 |
 | `id`、`session_id`、`model` | 本轮执行的对话 ID、会话 ID、实际模型名 |
 
-`content` 的取值口径与读流式 chunk 的方式一致：把同一次请求的 SSE `delta.content` 依次拼接，得到的就是非流式响应的 `content`。子 Agent 的正文在流式路径中以 `agent_name` 标注，在非流式路径中不加区分地拼入，两者的文本内容相同。同一个请求无论 `stream` 取何值，正文都一致。
+`content` 只取顶层执行者的正文。流式路径中，被委派执行的事件在 `delta` 内带 `chat_id`（以及 `agent_name`、`parent_chat_id`）；排除这些带 `chat_id` 的 `delta.content` 后依次拼接，得到的就是非流式响应的 `content`。因此同一个请求无论 `stream` 取何值，最终回答的文本一致。
 
-`content` 同时与 `Task.Result`（写入会话记忆、由 `GET /chat/{sid}/{cid}` 返回的正文）使用同一口径，两者都来自同一次 `WriteMessage` 序列，不会出现同一轮对话在 `/chat/completions` 与会话详情里内容不一致的情况。
+`content` 同时与 `Task.Result`（写入会话记忆、由 `GET /chat/{sid}/{cid}` 返回的正文）使用同一口径，两者都只取顶层执行者的正文，不会出现同一轮对话在 `/chat/completions` 与会话详情里内容不一致的情况。
 
 本轮未产出任何正文时，`content` 沿用既有的兜底文本「任务执行完成，但未获得明确结果」，与 `Task.Result` 保持一致。
 
@@ -370,7 +370,7 @@ Connection: keep-alive
 | 工具结果 | `{"role":"tool","tool_call_id":"...","content":"...","tool_name":"...","error":false}` |
 | 结束 | `{}`，同时 `finish_reason` 为具体原因 |
 
-来自子 Agent 的 chunk 在 `delta` 中额外带 `agent_name` 字段，为主 Agent 时不出现。
+来自被委派执行的 chunk 在 `delta` 中额外带 `agent_name`、`chat_id`、`parent_chat_id` 字段；顶层执行者的事件不带这些字段。
 
 `tool_name` 与 `error` 是 Groot 的扩展字段：Groot 的 Agent 编排在服务端完成，工具调用与工具结果都通过流下发，便于界面展示执行过程。标准客户端读到不认识的 `delta` 字段会忽略。
 
@@ -416,7 +416,7 @@ Connection: keep-alive
 7. 内容片段逐条解析：`type` 不认识 → 400 `invalid_request`；`data:` URL 不是合法 Base64 → 400 `invalid_request`（细分原因只出现在 `message` 里）；`input_audio.format` 不是 `wav`/`mp3` → 400 `invalid_request`；`file` 的内容不是文本类 → 400 `unsupported_file_type`。
 8. 附件配置读取失败 → 500 `internal_error`；附件数量、单文件体积、总体积、类型白名单校验不通过 → 附件模块内部错误码统一映射为对外公开码：数量超限、文件名/内容缺失、Base64 解码失败 → 400 `invalid_request`；类型不在白名单 → 400 `unsupported_type`；单文件或总体积超限 → 413 `file_too_large`。细分原因只出现在 `message` 里。
 9. 模型解析：`models.GetByName(model)`。模型不存在、已禁用、未配置默认对话模型 → 400 `model_not_found`。
-10. `agent_name` 非空且不是已注册的子 Agent → 400 `invalid_request`，`code` 为 `unknown_agent`。
+10. `agent_name` 非空且不是已注册的 Agent → 400 `invalid_request`，`code` 为 `unknown_agent`。
 11. 会话归属检查：Web 调用方通过；API Key 调用方缺少租户 → 403 `tenant_not_bound`；`user` 缺失或非法 → 400 `invalid_request`，`param` 为 `user`。
 12. 会话忙 → 409 `chat_limit_exceeded`。
 
@@ -734,11 +734,21 @@ Web 界面端点保持 Cookie 会话鉴权，路径与用途不变：
 | 错误体的放置位置 | `internal/api/errbody` | handler 与 middleware 都要用；放在 handler 下会让 middleware 反向依赖 handler |
 | `user` 的传递位置 | 请求头 `user`；`/chat/completions` 用请求体 | 无请求体的接口（`GET`/`DELETE`）只能走请求头；`/chat/completions` 是 OpenAI 标准接口，`user` 本就属于请求体 |
 | `PATCH /sess/{sid}`、`POST /chat/{sid}/{cid}/stop` 的 `user` | 请求头 | 与其它会话类接口一致，不因是否有请求体而换位置 |
-| 非流式 `content` 的聚合范围 | 主 Agent 与子 Agent 的正文全部拼接 | 与流式路径的 `delta.content` 拼接结果一致；若只取主 Agent，同一个请求换 `stream` 会得到不同正文 |
+| 非流式 `content` 的聚合范围 | 只取顶层执行者的正文 | 与顶层记录的 `Task.Result` 同源；流式路径按 `chat_id` 排除被委派执行的事件后得到相同文本 |
 | 非流式无正文时的兜底 | 沿用「任务执行完成，但未获得明确结果」 | 该文本同时写入 `Task.Result`，两条路径必须同源；单独改聚合器会让响应与对话记录分叉 |
 | Web 朗读音色为空 | 界面提示先填写，不发请求 | 服务端不再为对外接口提供默认音色；服务端按入口区分默认值是隐藏的第二套规则 |
 | Web 转录的 `response_format` | 固定 `json` | 界面按 `{"text": "..."}` 解析，透传语义下必须显式要求 JSON |
 
-### 2.4 移除 Agent 定时任务层（2026-12-05）
+### 2.4 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- 调整：`agent_name` 可指定任意已注册 Agent；不再区分 Solo / 编排两种模式，`groot` 只是默认执行者。
+- 调整：系统指令由该 Agent 的 `agent.md` 正文、请求 `system` 消息与委派说明组成；不再读取 `GROOT.md` 或 `session_rules.md`。
+- 调整：非流式 `content`、`reasoning_content` 与 `Task.Result` 只取顶层执行者的输出，不再拼接被委派执行的正文。
+- 调整：`usage` 是整棵执行树（顶层与全部被委派执行）的合计。
+- 调整：流式事件中，被委派执行的事件带 `agent_name`、`chat_id`、`parent_chat_id`；顶层事件不带。
+
+### 2.5 移除 Agent 定时任务层（2026-12-05）
 
 - 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。

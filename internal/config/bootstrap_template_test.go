@@ -40,7 +40,7 @@ func TestGenerateBootstrapTemplate_Parses(t *testing.T) {
 // 在文件里配置已迁入配置表的业务项。
 func TestGenerateBootstrapTemplate_NoBusinessSections(t *testing.T) {
 	tpl := GenerateBootstrapTemplate()
-	for _, banned := range []string{"react:", "attachment:", "subagent:", "memory:", "senders:", "secret:"} {
+	for _, banned := range []string{"react:", "attachment:", "delegation:", "memory:", "senders:", "secret:"} {
 		if strings.Contains(tpl, banned) {
 			t.Errorf("模板不应包含已迁入配置表的 %q", banned)
 		}

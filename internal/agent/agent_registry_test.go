@@ -42,7 +42,7 @@ func agentDefWith(description, agentsLine string) string {
 func buildRegistryAt(t *testing.T, agentsDir string, maxConc int) (*AgentRegistry, *observer.ObservedLogs) {
 	t.Helper()
 	log, logs := logger.NewObserved()
-	reg := BuildAgentRegistry(context.Background(), agentsDir, config.SubAgentConfig{MaxConcurrency: maxConc}, nil, log)
+	reg := BuildAgentRegistry(context.Background(), agentsDir, config.DelegationConfig{MaxConcurrency: maxConc}, nil, log)
 	t.Cleanup(func() { reg.Close() })
 	return reg, logs
 }
@@ -671,7 +671,7 @@ func TestResolveModel_EmptyNameUsesDefaultChatModel(t *testing.T) {
 			t.Fatalf("Create %s: %v", name, err)
 		}
 	}
-	reg := BuildAgentRegistry(ctx, t.TempDir(), config.SubAgentConfig{}, models, logger.NewNop())
+	reg := BuildAgentRegistry(ctx, t.TempDir(), config.DelegationConfig{}, models, logger.NewNop())
 	t.Cleanup(func() { reg.Close() })
 
 	m, name, err := reg.ResolveModel(ctx, "", time.Second)

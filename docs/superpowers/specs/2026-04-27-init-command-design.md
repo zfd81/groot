@@ -4,7 +4,7 @@
 
 ### 1.1 功能概述
 
-`groot init` 是初始化命令，负责为 Groot Agent 准备好运行所需的工作目录、启动配置模板和主 Agent 全局指导文件。用户首次安装 Groot 后必须先运行 `groot init` 完成初始化，然后直接 `groot` 启动服务；模型等业务配置在 Web 设置面板中维护，不需要在启动前编辑任何文件。
+`groot init` 是初始化命令，负责为 Groot 准备好运行所需的工作目录、启动配置模板与默认 Agent 的定义目录。用户首次安装 Groot 后必须先运行 `groot init` 完成初始化，然后直接 `groot` 启动服务；模型等业务配置在 Web 设置面板中维护，不需要在启动前编辑任何文件。
 
 初始化命令解决以下问题：
 
@@ -30,23 +30,25 @@ groot init [选项]
 `RunInit(homeDir)` 的执行顺序如下（实现见 [`internal/cmd/init.go`](../../../internal/cmd/init.go)）：
 
 1. 创建工作目录根目录（`homeDir`）
-2. 依次创建子目录：`skills/`、`mcp/`、`subagents/`、`logs/`
-3. 创建启动配置模板 `bootstrap.yaml`（默认全注释）
-4. 创建主 Agent 全局指导文件 `GROOT.md`（空文件）
+2. 创建默认 Agent 的目录：`agents/groot/` 及其 `mcp/`、`skills/`，以及 `logs/`
+3. 创建空的 `agents/groot/agent.md`（默认 Agent 的定义文件）
+4. 创建启动配置模板 `bootstrap.yaml`（默认全注释）
 5. 输出"下一步"操作指引
 
 子目录的用途：
 
 | 目录 | 用途 |
 |------|------|
-| `skills/` | 共享配置：技能集 |
-| `mcp/` | 共享配置：MCP 服务定义 |
-| `subagents/` | 共享配置：子 Agent 定义 |
+| `agents/groot/` | 默认 Agent 的定义目录 |
+| `agents/groot/mcp/` | 默认 Agent 的 MCP 服务定义 |
+| `agents/groot/skills/` | 默认 Agent 的技能集 |
 | `logs/` | 运行日志 |
+
+其他 Agent 通过在 `agents/` 下新建目录并写入 `agent.md` 添加。
 
 会话/对话、定时任务（已于 2026-12-05 移除，旧数据原样保留）、集群成员等运行时数据存储在数据库（SQLite/MySQL/PostgreSQL）中，不再以本地目录形式存在。SQLite 模式下数据库文件为 `~/.groot/groot.db`，由首次启动时自动创建。
 
-**目录与文件检查逻辑**：每个目录和文件单独处理，已存在则提示"已存在，跳过创建"，不存在则创建并提示"创建成功"，永远不会覆盖用户已有内容。`bootstrap.yaml` 文件以 `0600` 权限创建（可能承载数据库凭据），`GROOT.md` 以 `0644`、目录以 `0755` 创建。
+**目录与文件检查逻辑**：每个目录和文件单独处理，已存在则提示"已存在，跳过创建"，不存在则创建并提示"创建成功"，永远不会覆盖用户已有内容。`bootstrap.yaml` 文件以 `0600` 权限创建（可能承载数据库凭据），`agents/groot/agent.md` 以 `0644`、目录以 `0755` 创建。
 
 **输出示例**（首次执行，工作目录不存在）：
 
@@ -54,12 +56,12 @@ groot init [选项]
 初始化 Groot 工作目录...
 
 工作目录 ~/.groot 创建成功
-目录 skills /Users/alice/.groot/skills 创建成功
-目录 mcp /Users/alice/.groot/mcp 创建成功
-目录 subagents /Users/alice/.groot/subagents 创建成功
+目录 agents/groot /Users/alice/.groot/agents/groot 创建成功
+目录 agents/groot/mcp /Users/alice/.groot/agents/groot/mcp 创建成功
+目录 agents/groot/skills /Users/alice/.groot/agents/groot/skills 创建成功
 目录 logs /Users/alice/.groot/logs 创建成功
+agents/groot/agent.md 创建成功
 配置文件 bootstrap.yaml 创建成功
-GROOT.md 创建成功
 
 初始化完成
 
@@ -69,8 +71,9 @@ GROOT.md 创建成功
   2. 启动服务
      groot
   3. 打开 Web 界面，在设置面板中配置模型与其他业务项
-  4. （可选）编辑 GROOT.md，填写主 Agent 需始终遵守的规则、风格、目标，每轮对话作为 system 提示注入
-     vim ~/.groot/GROOT.md
+  4. （可选）编辑 agents/groot/agent.md，填写默认 Agent 的系统提示词；在 agents/ 下新建目录并写入 agent.md 即可新增 Agent
+     vim ~/.groot/agents/groot/agent.md
+  5. （可选）启用 Python 插件：groot plugins init
 ```
 
 工作目录根目录在输出中会被缩写为 `~/.groot`（前提是它位于 `$HOME` 下），子目录则保留完整路径，缩写规则见 `shortenPath`。
@@ -87,9 +90,9 @@ GROOT.md 创建成功
 
 JWT 签名密钥不在此文件中，由服务首次启动时生成并存入数据库配置表。配置项的划分依据与完整字段语义见 [启动配置设计](2026-09-27-bootstrap-config-design.md)。
 
-#### 1.4.2 `GROOT.md`
+#### 1.4.2 `agents/groot/agent.md`
 
-主 Agent 全局指导文件，每次对话都会作为 system 提示注入。`init` 创建的是一个空文件：文件内容会原样进入模型上下文，任何预置的占位说明都是无效输入，而空文件在 `grootmd.GetContent` 中视为「不注入」。文件的用途与填写方式在 `init` 结束时的「下一步」提示中告知用户（第 4 条）。子 Agent 调用约束由 `call_agent` 工具自身的参数描述承载，不放在此文件中。
+默认 Agent `groot` 的定义文件，Markdown 正文即该 Agent 的系统提示词，每次执行时拼接到系统指令中。`init` 创建的是一个空文件：正文会原样进入模型上下文，任何预置的占位说明都是无效输入，空文件视为「不注入」。文件的用途与填写方式在 `init` 结束时的「下一步」提示中告知用户（第 4 条）。其他 Agent 的定义文件为 `agents/{name}/agent.md`，格式见 [统一 Agent 机制设计](2026-12-03-unified-agent-design.md)。
 
 ### 1.5 启动时的配置加载
 
@@ -116,10 +119,13 @@ vim ~/.groot/bootstrap.yaml
 # 3. （可选）设置 DSN 中引用的环境变量
 export GROOT_DB_PASSWORD="your-password"
 
-# 4. 启动服务
+# 4. （可选）编辑默认 Agent 的系统提示词
+vim ~/.groot/agents/groot/agent.md
+
+# 5. 启动服务
 groot
 
-# 5. 打开 Web 界面，在设置面板中配置模型与其他业务项
+# 6. 打开 Web 界面，在设置面板中配置模型与其他业务项
 ```
 
 ## 二、迭代说明
@@ -137,3 +143,11 @@ groot
 - **调整** 启动期 LLM 校验，增强为细分错误：models 为空、base_url/api_key 为空、环境变量未设置、参数超出范围等，错误信息中给出具体修复操作
 - **调整** `env.yaml` 模板：原先只给一个通用 `database` 块（`driver: sqlite` + 通用 `${DB_DSN}` 占位），改为 MySQL 与 PostgreSQL 两个完整示例块，DSN 按驱动写好，用户二选一取消注释；SQLite 不再出现在模板中（默认零配置即 SQLite）
 - **调整** 文档与当前实现对齐：`init` 产出物为 `bootstrap.yaml`（启动配置，全注释）与空 `GROOT.md`，不再有 `config.yaml` / `env.yaml`；原 1.4.1、1.4.2 两节合并为 `bootstrap.yaml` 一节，1.5 节从 LLM 校验改为 `LoadBootstrap` 加载流程（模型配置已迁入数据库，不在启动期校验），1.3 示例输出与 1.6 使用流程按当前"下一步"提示重写。文件形态变更本身的设计见 [启动配置设计](2026-09-27-bootstrap-config-design.md)
+
+### 2.2 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- **调整**：`groot init` 的产出由根目录 `skills/`、`mcp/`、`subagents/` 与 `GROOT.md` 调整为 `agents/groot/`（含 `agent.md`、`mcp/`、`skills/`）与 `logs/`。
+- **移除** `GROOT.md`：默认 Agent 的系统提示词改为 `agents/groot/agent.md` 的正文。
+- **调整** 「下一步」提示指向 `agents/groot/agent.md`，并说明在 `agents/` 下新建目录即可添加 Agent。

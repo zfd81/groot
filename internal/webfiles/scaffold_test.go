@@ -82,6 +82,22 @@ func TestScaffold_AgentUnderAgentsDir(t *testing.T) {
 	}
 }
 
+// TestScaffold_AgentDefinitionHasNoTemplateComment 验证模板正文不写入说明性注释。
+// agent.md 的正文是 Agent 的系统提示词，模板里的引导文字会成为模型输入。
+func TestScaffold_AgentDefinitionHasNoTemplateComment(t *testing.T) {
+	svc, home := newServiceForTest(t)
+	if _, err := svc.Scaffold("agent", "helper", ""); err != nil {
+		t.Fatalf("Scaffold: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "agents/helper/agent.md"))
+	if err != nil {
+		t.Fatalf("agent.md 未生成: %v", err)
+	}
+	if got, want := string(data), "---\ndescription: \"\"\n---\n"; got != want {
+		t.Errorf("agent.md = %q, want %q", got, want)
+	}
+}
+
 // TestScaffold_AgentNameGrootCaseVariantInvalid 验证不能新建名为 groot（含大小写变体）的 Agent。
 func TestScaffold_AgentNameGrootCaseVariantInvalid(t *testing.T) {
 	// 默认 Agent 目录缺失的 home：拒绝必须来自名称规则，而不是"目录已存在"。

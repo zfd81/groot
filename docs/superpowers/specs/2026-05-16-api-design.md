@@ -1,5 +1,7 @@
 # Groot HTTP API 设计
 
+> **状态说明**：对外接口已改为 OpenAI 兼容形态，完整路由、请求 / 响应、鉴权与会话归属见 [OpenAI 兼容 REST API 设计](2026-11-02-openai-compatible-rest-api-design.md)。本文档保留旧 `/chat` 接口与 `X-*` 请求头的设计记录；其中 Agent 相关行为按 [统一 Agent 机制设计](2026-12-03-unified-agent-design.md) 表述。
+
 ## 一、功能设计
 
 ### 1.1 概述
@@ -30,19 +32,21 @@ Groot 提供 RESTful HTTP API，客户端通过 API 与 AI Agent 交互。核心
 
 | 端点 | 方法 | 用途 | 响应类型 |
 |------|------|------|---------|
-| `/health` | GET | 健康检查 | JSON |
+| `/web/health` | GET | 健康检查（免登录） | JSON |
 | `/chat` | POST | 执行对话 | SSE 流 |
 | `/chat/status/:sid` | GET | 查询最新对话状态 | JSON |
 | `/chat/:sid` | GET | 查询最新对话详情（含步骤） | JSON |
 | `/chat/:sid/:cid` | GET | 查询指定对话详情 | JSON |
 | `/sess/:sid` | GET | 查询会话详情（全量历史） | JSON |
 | `/sess/history` | GET | 查询会话列表 | JSON（分页） |
-| `/agents` | GET | 列出可调用 Agent（含其 Skills） | JSON |
-| `/skills` | GET | 列出可用 Skill | JSON |
-| `/tools` | GET | 列出可用 MCP 工具（按 MCP 分组） | JSON |
+| `/web/agents` | GET | 列出全部 Agent（含可委派名单与 Skills） | JSON |
+| `/web/skills` | GET | 列出指定 Agent 的 Skill | JSON |
+| `/web/tools` | GET | 列出指定 Agent 的 MCP 工具（按 MCP 分组） | JSON |
 | `/models` | GET | 列出已配置 LLM 模型 | JSON |
 
-`/health` 不经过认证 / 限流中间件，其余端点全部挂在带 `AuthMiddleware` + `RateLimitMiddleware` 的 group 下（见 [`router.go`](../../../internal/api/router.go) `apiGroup`）。
+`/web/health` 不经过认证 / 限流中间件；其余对外端点挂在带 `AuthMiddleware` + `RateLimitMiddleware` 的 group 下，`/web/*` 自用端点走 Web 登录会话（见 [`router.go`](../../../internal/api/router.go)）。
+
+> 表中的 `POST /chat` 为旧对话接口；当前对话入口是 `POST /chat/completions`。完整的当前路由见 [OpenAI 兼容 REST API 设计](2026-11-02-openai-compatible-rest-api-design.md)。
 
 #### 1.2.2 ID 格式约定
 
@@ -54,7 +58,7 @@ ID 生成实现见 [`internal/memory/idgen.go`](../../../internal/memory/idgen.g
 | `chat_id` | `{YYYYMMDDHHMMSSmmm}_{后缀}`（后缀为 4 位 base36，固定 22 个字符） | `20260418103000523_k3f9` |
 | `step_id` | `{YYYYMMDD}-{HHMMSSmmm}-{random6}` | `20260418-103000000-a1b2c3` |
 
-`chat_id` 由 `memory.GenerateChatID()` 生成。所有来源使用同一种格式：接口发起的顶层对话、子 Agent 的执行。`chat_id` 在所属会话内唯一，定位一条记录需要同时给出 `session_id` 与 `chat_id`。
+`chat_id` 由 `memory.GenerateChatID()` 生成。所有来源使用同一种格式：接口发起的顶层对话、被委派执行。`chat_id` 在所属会话内唯一，定位一条记录需要同时给出 `session_id` 与 `chat_id`。
 
 路径中的 `:sid` 为 `session_id`，`:cid` 为 `chat_id`。
 
@@ -70,7 +74,7 @@ ID 生成实现见 [`internal/memory/idgen.go`](../../../internal/memory/idgen.g
 | `X-Session-ID` | 会话 ID，用于续接已有会话（详见 1.4.4） |
 | `X-Model-Name` | 指定 LLM 模型名（详见 1.4.5） |
 | `X-User-ID` | 业务方传入的用户 ID，写入 `memory_sessions.user_id` |
-| `X-Agent-Name` | 选择主 / 子 Agent（详见 1.4.6） |
+| `X-Agent-Name` | 指定要查询的 Agent（仅 `/web/skills`、`/web/tools`；对话执行者使用请求体 `agent_name`，详见 1.4.6） |
 | `X-API-Key` | API Key（启用认证时必需，详见第二章 2.1） |
 
 #### 1.2.5 通用响应格式
@@ -86,10 +90,10 @@ ID 生成实现见 [`internal/memory/idgen.go`](../../../internal/memory/idgen.g
 
 以下端点不使用 `status` 包装：
 
-- `/health` — 自带 `status` 但作为聚合健康字段（`healthy` / `unhealthy`）。
-- `/agents` — 直接返回 `{"agents":[...]}`。
-- `/skills` — 直接返回 `{"skills":[...], "total":N}`。
-- `/tools` — 直接返回 `map[mcp_name]ToolsGroup`。
+- `/web/health` — 自带 `status` 但作为聚合健康字段（`healthy` / `unhealthy`）。
+- `/web/agents` — 直接返回 `{"agents":[...]}`。
+- `/web/skills` — 直接返回 `{"skills":[...], "total":N}`。
+- `/web/tools` — 直接返回 `map[mcp_name]ToolsGroup`。
 - `/models` — 直接返回 `{"models":[...], "default":"...", "total":N}`。
 
 错误响应包含 `status`（错误码）和 `message`（可读描述）：
@@ -123,7 +127,7 @@ ID 生成实现见 [`internal/memory/idgen.go`](../../../internal/memory/idgen.g
 | `duration_ms` | int64 | 执行耗时（毫秒） |
 | `caller` | string | 调用方标识 |
 | `steps` | []Step | 执行步骤列表 |
-| `agent_name` | string | 子 Agent 名（编排模式下子 Agent 步骤会写入；主 Agent 为空） |
+| `agent_name` | string | 执行者 Agent 名；顶层由 `groot` 执行时为空字符串 |
 | `model` | string | 实际使用的模型名 |
 | `prompt_tokens` | int | 输入 token 数 |
 | `completion_tokens` | int | 输出 token 数 |
@@ -142,7 +146,7 @@ ID 生成实现见 [`internal/memory/idgen.go`](../../../internal/memory/idgen.g
 | `status` | string | 执行状态：`completed` / `failed` / `cancelled` |
 | `duration` | int | 执行耗时（秒） |
 | `steps_count` | int | 步骤数量 |
-| `agent_name` | string | 子 Agent 名（可选） |
+| `agent_name` | string | 执行者 Agent 名（顶层由 `groot` 执行时为空） |
 | `error` | *Error | 错误信息（无错误时为 null） |
 
 **Step** — 单步执行记录。
@@ -193,7 +197,7 @@ ID 生成实现见 [`internal/memory/idgen.go`](../../../internal/memory/idgen.g
 | `X-Session-ID` | 否 | 会话 ID。为空或对应会话不存在则创建新会话 |
 | `X-Model-Name` | 否 | 指定模型名。为空使用 `llm.default_model`；模型不存在返回 400 |
 | `X-User-ID` | 否 | 业务方用户 ID，仅在创建新会话时写入 `memory_sessions.user_id` |
-| `X-Agent-Name` | 否 | Solo 模式入口：指向已注册子 Agent；空值或 `groot` 走主 Agent 编排模式；未注册返回 400 |
+| `X-Agent-Name` | 否 | 旧 `/chat` 接口的 Agent 选择头；当前对话接口使用请求体 `agent_name`（见 1.4.6） |
 | `X-API-Key` | 否* | API Key（启用认证时必需） |
 
 **请求体**
@@ -234,7 +238,7 @@ POST /chat 请求到达
   ├─ 1. 请求校验
   │     ├─ 解析 JSON body，instruction 非空
   │     ├─ 校验 X-Model-Name（不存在 → 400 invalid_model）
-  │     ├─ 校验 X-Agent-Name（非空且非 "groot" 时必须命中 SubAgentRegistry，否则 400 unknown_agent）
+  │     ├─ 校验 agent_name（省略或为 "groot" 时取 groot，其他值必须命中 Agent 注册表，否则 400 unknown_agent）
   │     └─ 附件校验（数量、类型、大小，详见第二章 2.3）
   │
   ├─ 2. 并发预检
@@ -314,18 +318,17 @@ llm:
 
 数据流：handler 把 `X-Model-Name` 写入 `Task.ModelName` → `Executor.Execute` 透传 → `Engine.Run` 调用 `llm.NewChatModel(ctx, llmConfig, modelName)`，每次请求独立创建模型实例（无缓存）。
 
-#### 1.4.6 Agent 选择 (`X-Agent-Name`)
+#### 1.4.6 Agent 选择 (`agent_name`)
 
-`X-Agent-Name` 决定本次对话由哪一个 Agent 处理。
+当前对话接口 `POST /chat/completions` 使用请求体字段 `agent_name` 指定本次执行者；`/web/skills`、`/web/tools` 使用请求头 `X-Agent-Name` 指定要查询的 Agent。
 
 | 取值 | 行为 |
 |------|------|
-| 空 / `groot`（`agent.MainAgentName`） | 主 Agent 编排模式：`Task.AgentName` 留空，主 Agent 通过 `call_agent` 工具按需调用子 Agent |
-| 已注册的子 Agent 名 | Solo 模式：`Task.AgentName` 写入子 Agent 名，绕过主 Agent 直接由子 Agent 处理；不挂 `call_agent` 工具 |
-| 任何未注册的非空值 | 400 `unknown_agent` |
-| 任何非空值且 `SubAgentRegistry` 未注入 | 400 `unknown_agent`，并打 error 日志 |
+| `agent_name` 省略 / 空 / `groot`（`agent.MainAgentName`） | 由默认 Agent `groot` 执行 |
+| 其他值 | 必须命中 Agent 注册表，否则 400 `unknown_agent` |
+| `X-Agent-Name` 省略 | 取 `groot` |
 
-`X-Agent-Name` 同样作用于 `/skills`、`/tools`，含义保持一致。
+任何 Agent（含 `groot`）都走同一条装配与执行路径；被委派的 Agent 在有可委派对象时同样持有 `call_agent`。`groot` 只发起委派，不接受委派。
 
 #### 1.4.7 SSE 响应协议
 
@@ -354,7 +357,7 @@ POST `/chat` 的响应是 SSE 流。所有事件格式为 `data: <JSON>\n\n`，�
 | `tool` | `tool_call_id` / `tool_name` / `content` / `error` | 工具执行结果 | `WriteToolResult` |
 | —（无 role） | `event:"error"`，`message` | 流内错误（如 LLM 服务连接失败） | `WriteError` |
 
-子 Agent 触发的事件会附加 `agent_name` 字段；主 Agent 不附加。
+被委派执行触发的事件会附加 `agent_name`、`chat_id`、`parent_chat_id` 字段；顶层执行者不附加。
 
 **`finish_reason` 取值**
 
@@ -444,13 +447,13 @@ data: [DONE]
       "current_step": 0,
       "steps_completed": 0,
       "percentage": 0,
-      "sub_agents": []
+      "delegated_agents": []
     }
   }
 }
 ```
 
-`progress` 由 `RuntimeState.SnapshotProgress` 深拷贝得到，`sub_agents` 列表反映当前活跃的子 Agent。
+`progress` 由 `RuntimeState.SnapshotProgress` 深拷贝得到，`delegated_agents` 列表反映当前正在运行的被委派执行。
 
 **响应（无活跃对话，会话存在）**
 
@@ -561,7 +564,7 @@ data: [DONE]
 
 ### 1.7 系统信息
 
-#### 1.7.1 GET `/health` — 健康检查
+#### 1.7.1 GET `/web/health` — 健康检查
 
 实现：[`internal/api/handler/health.go`](../../../internal/api/handler/health.go)。该端点不挂认证 / 限流中间件。
 
@@ -597,9 +600,9 @@ data: [DONE]
 
 LLM 检查失败时 `llm.status` 为 `unhealthy`、`info.error` 携带原因；其它组件即便采集异常也会被打日志而不会翻转整体 `status`。
 
-#### 1.7.2 GET `/agents` — Agent 列表
+#### 1.7.2 GET `/web/agents` — Agent 列表
 
-实现：[`internal/api/handler/agents.go`](../../../internal/api/handler/agents.go)。枚举所有可调用的 Agent：主 Agent `groot` 始终位于 `agents[0]`，子 Agent 按 `SubAgentRegistry.Names()` 字典序排列。每个 Agent 携带 skills 摘要（仅 `name`/`description`）。
+实现：[`internal/api/handler/agents.go`](../../../internal/api/handler/agents.go)。枚举注册表中的全部 Agent：`groot` 始终位于 `agents[0]`，其余按名称字典序排列。每项含 `name`、`description`、`skills`（仅 `name`/`description`）与 `agents`（该 Agent 作为顶层执行者时的可委派名单，没有可委派对象时为 `[]`）。`groot` 未写 `description` 时返回固定文案「默认 Agent」。
 
 **响应**
 
@@ -608,30 +611,32 @@ LLM 检查失败时 `llm.status` 为 `unhealthy`、`info.error` 携带原因；�
   "agents": [
     {
       "name": "groot",
-      "description": "默认 Agent（全局配置）",
+      "description": "默认 Agent",
       "skills": [
         {"name": "pdf_analyzer", "description": "分析 PDF 文档并生成摘要"}
-      ]
+      ],
+      "agents": ["weather-agent"]
     },
     {
       "name": "weather-agent",
       "description": "...",
-      "skills": []
+      "skills": [],
+      "agents": []
     }
   ]
 }
 ```
 
-子 Agent 的 `skill.Backend.List` 失败时降级为空数组（仍 200），并打日志。
+某个 Agent 的 `skill.Backend.List` 失败时降级为空数组（仍 200），并打日志。
 
-#### 1.7.3 GET `/skills` — Skill 列表
+#### 1.7.3 GET `/web/skills` — Skill 列表
 
 实现：[`internal/api/handler/skills.go`](../../../internal/api/handler/skills.go)。返回当前选定 Agent 的 Skill 列表。
 
 `X-Agent-Name` 路由约定：
 
-- 不传 / `groot` → 主 Agent backend
-- 已注册子 Agent → 该子 Agent 的 `SkillBK`
+- 不传 / `groot` → `groot` 的 backend
+- 已注册 Agent → 该 Agent 的 `SkillBK`
 - 未注册 → 400 `unknown_agent`
 - registry 未初始化时同 400，并打日志
 
@@ -649,13 +654,13 @@ LLM 检查失败时 `llm.status` 为 `unhealthy`、`info.error` 携带原因；�
 
 backend 为 nil 或 `List` 失败时返回 `{"skills":[], "total":0}`。
 
-#### 1.7.4 GET `/tools` — MCP 工具列表
+#### 1.7.4 GET `/web/tools` — MCP 工具列表
 
 实现：[`internal/api/handler/tools.go`](../../../internal/api/handler/tools.go)。按 MCP Server 名称分组返回所有可用工具。每个 MCP 作为顶层 key，对应 `ToolsGroup`：`tools` 数组 + `total` 计数。
 
-`X-Agent-Name` 路由约定与 `/skills` 一致。
+`X-Agent-Name` 路由约定与 `/web/skills` 一致。
 
-主 Agent 路径下，`call_agent` 内置工具会被合成为一个名为 `_builtin` 的 group 暴露出来（与 `Executor.Execute` 注入的 `ExtraTools` 行为一致）；Solo 模式不挂载。
+该 Agent 有可委派对象时，`call_agent` 会被合成为一个名为 `_builtin` 的 group 暴露出来；没有可委派对象时不出现。
 
 **响应示例**
 
@@ -869,7 +874,7 @@ attachment:
 |------|--------|------|
 | 400 | `invalid_request` | 请求参数无效 |
 | 400 | `invalid_model` | 模型名不存在 |
-| 400 | `unknown_agent` | `X-Agent-Name` 指向未注册子 Agent |
+| 400 | `unknown_agent` | `X-Agent-Name` 或请求体 `agent_name` 指向未注册 Agent |
 | 400 | `attachment_*` | 附件校验失败（详见 2.3） |
 | 401 | `unauthorized` | API Key 无效或缺失 |
 | 403 | `forbidden` | 权限不足 |
@@ -886,18 +891,18 @@ attachment:
 
 ### 3.1 与上一版差异（基于代码核对）
 
-- **新增端点 `/agents`**：列出主 Agent + 子 Agent，附 skills 摘要。原文档未描述。
+- **新增端点 `/agents`**：列出主 Agent + 被委派 Agent，附 skills 摘要。原文档未描述。
 - **新增请求头 `X-User-ID`**：`/chat` 在创建新会话时把它写入 `memory_sessions.user_id`（来自提交 `c1f854d`），原文档未描述。
 - **新增请求头 `X-Agent-Name`**：作用于 `/chat`、`/skills`、`/tools`，决定主 Agent 编排或 Solo 模式；未注册时返回 400 `unknown_agent`。
 - **`/schedule` 路径调整**：列表端点是 `/schedule/`（带尾斜杠），不再是 `/schedule`；列表支持 `?status=active|disabled|archive|all` 过滤（默认 `all`）。
 - **SSE 协议补充**：
   - `tool_result` 事件新增 `error: bool` 字段（用于客户端区分工具执行失败）。
-  - 子 Agent 触发的事件会附加 `agent_name` 字段。
+  - 被委派 Agent 触发的事件会附加 `agent_name` 字段。
   - 流内错误以 `event:"error"` + `message` 形式作为 `WriteError` 事件下发，原文档未描述。
 - **`ChatRecord` 字段补全**：新增 `prompt`、`duration_ms`、`agent_name`、`model`、`prompt_tokens`、`completion_tokens`、`total_tokens` 字段。
 - **`Message` 新增 `agent_name`**。
 - **`SessionInfo`**：移除 `path` 的实际语义，DB 模式下固定为空字符串；`last_active_at` 改为 `memory_sessions.updated_at` 派生（仅在 `round > 0` 时填）。
-- **`/chat/status/:sid`**：`progress` 来自 `RuntimeState.SnapshotProgress` 深拷贝，含 `sub_agents` 字段；不再保证带 `current_step / steps_completed / percentage` 的具体值（只是结构上存在）。
+- **`/chat/status/:sid`**：`progress` 来自 `RuntimeState.SnapshotProgress` 深拷贝，含 `delegated_agents` 字段；不再保证带 `current_step / steps_completed / percentage` 的具体值（只是结构上存在）。
 - **`/tools` 主 Agent 路径**：合成 `_builtin` 分组，把 `call_agent` 内置工具暴露给客户端；Solo 模式不挂载。
 - **认证权限映射收紧**：原文档列出的「`status` / `detail` / `session` / `history` / `skills` / `tools` / `schedule`」逐项与代码中的 `getRequiredPermission` 对齐；`/agents`、`/models` 等未在 switch 中分支的端点会落到默认 `all` 权限。
 - **限流 key 解析**：明确 `caller == "anonymous"` 也走 IP 分支；端口与 IPv6 方括号会被剥离；IP 缺失时退化为 `"anonymous"` 字面量。
@@ -913,9 +918,18 @@ attachment:
 详见 [chat_id 统一格式与会话内主键设计文档](2026-12-04-chat-id-unification-design.md)。
 
 - **调整**：`chat_id` 由 17 位纯数字时间戳调整为 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符；接口响应中的 `chat_id` 与路径中的 `:cid` 随之变化。
-- **移除**：ID 格式表中子 Agent `chat_id` 的单独一行（`{parentChatID}_{HHMMSSmmm}_{random4}_{agentName}`）；子 Agent 的执行与顶层对话使用同一种格式。
+- **移除**：ID 格式表中被委派 Agent `chat_id` 的单独一行（`{parentChatID}_{HHMMSSmmm}_{random4}_{agentName}`）；被委派 Agent 的执行与顶层对话使用同一种格式。
 - **调整**：`chat_id` 的唯一范围由全表调整为所属会话，`memory_chats` 的主键调整为 `(session_id, chat_id)`。
 
 ### 3.3 移除 Agent 定时任务层（2026-12-05）
 
 - 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。
+
+### 3.4 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- 调整：`/agents`、`/skills`、`/tools` 迁移到 Web 登录会话下的 `/web/agents`、`/web/skills`、`/web/tools`；`/health` 迁移到免登录的 `/web/health`。
+- 调整：对话接口为 `POST /chat/completions`，执行者由请求体 `agent_name` 指定；不再有 Solo / 编排两种模式，任何 Agent 都可作为执行者。
+- 调整：`SubAgentRegistry` 调整为 `AgentRegistry`，扫描 `agents/{name}/agent.md`；`subagents/` 目录移除。
+- 调整：`call_agent` 由“仅主 Agent 持有”改为“任何有可委派对象的 Agent 持有”，支持多层委派与调用链去重。

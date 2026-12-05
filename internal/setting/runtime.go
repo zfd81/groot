@@ -33,11 +33,11 @@ const (
 	KeyReactStepTimeout   = "react.step_timeout"
 	KeyReactErrorRetry    = "react.error_retry"
 
-	KeySubAgentMaxConcurrency  = "subagent.max_concurrency"
-	KeySubAgentExecTimeout     = "subagent.exec_timeout"
-	KeySubAgentMaxTaskLength   = "subagent.max_task_length"
-	KeySubAgentMaxResultLength = "subagent.max_result_length"
-	KeySubAgentMaxDepth        = "subagent.max_depth"
+	KeyDelegationMaxConcurrency  = "delegation.max_concurrency"
+	KeyDelegationExecTimeout     = "delegation.exec_timeout"
+	KeyDelegationMaxTaskLength   = "delegation.max_task_length"
+	KeyDelegationMaxResultLength = "delegation.max_result_length"
+	KeyDelegationMaxDepth        = "delegation.max_depth"
 
 	KeyAttachmentMaxSize      = "attachment.max_size"
 	KeyAttachmentMaxTotalSize = "attachment.max_total_size"
@@ -65,14 +65,14 @@ const (
 	MinReactErrorRetry    = 0
 	MaxReactErrorRetry    = 10
 
-	MinSubAgentMaxConcurrency = 1
-	MaxSubAgentMaxConcurrency = 100
-	MinSubAgentExecTimeout    = time.Second
-	MaxSubAgentExecTimeout    = 24 * time.Hour
-	MinSubAgentTextLength     = 1
-	MaxSubAgentTextLength     = 200000
-	MinSubAgentMaxDepth       = 1
-	MaxSubAgentMaxDepth       = 10
+	MinDelegationMaxConcurrency = 1
+	MaxDelegationMaxConcurrency = 100
+	MinDelegationExecTimeout    = time.Second
+	MaxDelegationExecTimeout    = 24 * time.Hour
+	MinDelegationTextLength     = 1
+	MaxDelegationTextLength     = 200000
+	MinDelegationMaxDepth       = 1
+	MaxDelegationMaxDepth       = 10
 
 	MinAttachmentSize      = 1
 	MaxAttachmentSize      = 1024
@@ -90,7 +90,7 @@ const (
 // 分类结构体复用 internal/config 中已有的类型，不重复定义，
 // 使调用方从 Settings 取到的值与配置表解码出来的是同一种类型。
 //
-// SubAgent.MaxConcurrency 的生效语义与其余项不同：它是全局 semaphore 的容量，
+// Delegation.MaxConcurrency 的生效语义与其余项不同：它是全局 semaphore 的容量，
 // 保存后只对随后新发起的委派生效，正在执行与正在排队的委派按旧上限
 // 走完。写入配置表之外还需调用 agent.AgentRegistry.SetMaxConcurrency
 // 替换信号量，详见该方法的注释。
@@ -101,7 +101,7 @@ const (
 type RuntimeSettings struct {
 	Memory     config.MemoryConfig
 	React      config.ReactConfig
-	SubAgent   config.SubAgentConfig
+	Delegation config.DelegationConfig
 	Attachment config.AttachmentConfig
 	RateLimit  config.RateLimitConfig
 }
@@ -130,30 +130,30 @@ func (r RuntimeSettings) Validate() error {
 		return err
 	}
 
-	if err := checkRange("subagent.max_concurrency", r.SubAgent.MaxConcurrency,
-		MinSubAgentMaxConcurrency, MaxSubAgentMaxConcurrency); err != nil {
+	if err := checkRange("delegation.max_concurrency", r.Delegation.MaxConcurrency,
+		MinDelegationMaxConcurrency, MaxDelegationMaxConcurrency); err != nil {
 		return err
 	}
 
-	d, err := time.ParseDuration(r.SubAgent.ExecTimeout)
+	d, err := time.ParseDuration(r.Delegation.ExecTimeout)
 	if err != nil {
-		return fmt.Errorf("%w: subagent.exec_timeout 不是合法的时长，应形如 5m、30s：%q",
-			ErrInvalidSetting, r.SubAgent.ExecTimeout)
+		return fmt.Errorf("%w: delegation.exec_timeout 不是合法的时长，应形如 5m、30s：%q",
+			ErrInvalidSetting, r.Delegation.ExecTimeout)
 	}
-	if d < MinSubAgentExecTimeout || d > MaxSubAgentExecTimeout {
-		return fmt.Errorf("%w: subagent.exec_timeout 应在 %s 与 %s 之间，当前为 %s",
-			ErrInvalidSetting, MinSubAgentExecTimeout, MaxSubAgentExecTimeout, d)
+	if d < MinDelegationExecTimeout || d > MaxDelegationExecTimeout {
+		return fmt.Errorf("%w: delegation.exec_timeout 应在 %s 与 %s 之间，当前为 %s",
+			ErrInvalidSetting, MinDelegationExecTimeout, MaxDelegationExecTimeout, d)
 	}
-	if err := checkRange("subagent.max_task_length", r.SubAgent.MaxTaskLength,
-		MinSubAgentTextLength, MaxSubAgentTextLength); err != nil {
+	if err := checkRange("delegation.max_task_length", r.Delegation.MaxTaskLength,
+		MinDelegationTextLength, MaxDelegationTextLength); err != nil {
 		return err
 	}
-	if err := checkRange("subagent.max_result_length", r.SubAgent.MaxResultLength,
-		MinSubAgentTextLength, MaxSubAgentTextLength); err != nil {
+	if err := checkRange("delegation.max_result_length", r.Delegation.MaxResultLength,
+		MinDelegationTextLength, MaxDelegationTextLength); err != nil {
 		return err
 	}
-	if err := checkRange("subagent.max_depth", r.SubAgent.MaxDepth,
-		MinSubAgentMaxDepth, MaxSubAgentMaxDepth); err != nil {
+	if err := checkRange("delegation.max_depth", r.Delegation.MaxDepth,
+		MinDelegationMaxDepth, MaxDelegationMaxDepth); err != nil {
 		return err
 	}
 
@@ -254,22 +254,22 @@ func reactFrom(base config.ReactConfig, vals map[string]string) config.ReactConf
 	return base
 }
 
-func subAgentFrom(base config.SubAgentConfig, vals map[string]string) config.SubAgentConfig {
-	if raw, ok := vals[KeySubAgentMaxConcurrency]; ok {
+func delegationFrom(base config.DelegationConfig, vals map[string]string) config.DelegationConfig {
+	if raw, ok := vals[KeyDelegationMaxConcurrency]; ok {
 		base.MaxConcurrency = parseInt(raw, base.MaxConcurrency)
 	}
-	if raw, ok := vals[KeySubAgentExecTimeout]; ok {
+	if raw, ok := vals[KeyDelegationExecTimeout]; ok {
 		if _, err := time.ParseDuration(raw); err == nil {
 			base.ExecTimeout = raw
 		}
 	}
-	if raw, ok := vals[KeySubAgentMaxTaskLength]; ok {
+	if raw, ok := vals[KeyDelegationMaxTaskLength]; ok {
 		base.MaxTaskLength = parseInt(raw, base.MaxTaskLength)
 	}
-	if raw, ok := vals[KeySubAgentMaxResultLength]; ok {
+	if raw, ok := vals[KeyDelegationMaxResultLength]; ok {
 		base.MaxResultLength = parseInt(raw, base.MaxResultLength)
 	}
-	if raw, ok := vals[KeySubAgentMaxDepth]; ok {
+	if raw, ok := vals[KeyDelegationMaxDepth]; ok {
 		base.MaxDepth = parseInt(raw, base.MaxDepth)
 	}
 	return base
@@ -327,11 +327,11 @@ func (r RuntimeSettings) rows() []*repo.Setting {
 		{KeyReactMaxIterations, strconv.Itoa(r.React.MaxIterations)},
 		{KeyReactStepTimeout, strconv.Itoa(r.React.StepTimeout)},
 		{KeyReactErrorRetry, strconv.Itoa(r.React.ErrorRetry)},
-		{KeySubAgentMaxConcurrency, strconv.Itoa(r.SubAgent.MaxConcurrency)},
-		{KeySubAgentExecTimeout, r.SubAgent.ExecTimeout},
-		{KeySubAgentMaxTaskLength, strconv.Itoa(r.SubAgent.MaxTaskLength)},
-		{KeySubAgentMaxResultLength, strconv.Itoa(r.SubAgent.MaxResultLength)},
-		{KeySubAgentMaxDepth, strconv.Itoa(r.SubAgent.MaxDepth)},
+		{KeyDelegationMaxConcurrency, strconv.Itoa(r.Delegation.MaxConcurrency)},
+		{KeyDelegationExecTimeout, r.Delegation.ExecTimeout},
+		{KeyDelegationMaxTaskLength, strconv.Itoa(r.Delegation.MaxTaskLength)},
+		{KeyDelegationMaxResultLength, strconv.Itoa(r.Delegation.MaxResultLength)},
+		{KeyDelegationMaxDepth, strconv.Itoa(r.Delegation.MaxDepth)},
 		{KeyAttachmentMaxSize, strconv.Itoa(r.Attachment.MaxSize)},
 		{KeyAttachmentMaxTotalSize, strconv.Itoa(r.Attachment.MaxTotalSize)},
 		{KeyAttachmentMaxCount, strconv.Itoa(r.Attachment.MaxCount)},
@@ -427,7 +427,7 @@ func (s *Settings) RuntimeStatic() RuntimeSettings {
 	return RuntimeSettings{
 		Memory:     defaultMemory(),
 		React:      defaultReact(),
-		SubAgent:   defaultSubAgent(),
+		Delegation: defaultDelegation(),
 		Attachment: defaultAttachment(),
 		RateLimit:  rl,
 	}

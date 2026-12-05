@@ -13,7 +13,7 @@ export interface ReactSettings {
   error_retry: number
 }
 
-export interface SubAgentSettings {
+export interface DelegationSettings {
   max_concurrency: number // 同时运行的被委派 Agent 数上限
   max_depth: number // 顶层 Agent 之下最多允许几层委派
   exec_timeout: string // Go duration 字面量，如 "5m"
@@ -39,7 +39,7 @@ export interface RateLimitSettings {
 export interface RuntimeSettings {
   memory: MemorySettings
   react: ReactSettings
-  subagent: SubAgentSettings
+  delegation: DelegationSettings
   attachment: AttachmentSettings
   rate_limit: RateLimitSettings
 }
@@ -51,9 +51,9 @@ export const runtimeLimits = {
   maxIterations: { min: 1, max: 200 },
   stepTimeout: { min: 1, max: 3600 },
   errorRetry: { min: 0, max: 10 },
-  subAgentConcurrency: { min: 1, max: 100 },
-  subAgentDepth: { min: 1, max: 10 },
-  subAgentTextLength: { min: 1, max: 200000 },
+  delegationConcurrency: { min: 1, max: 100 },
+  delegationDepth: { min: 1, max: 10 },
+  delegationTextLength: { min: 1, max: 200000 },
   attachmentSize: { min: 1, max: 1024 },
   attachmentCount: { min: 1, max: 100 },
   rateLimitQPS: { min: 0, max: 100000 },
@@ -66,7 +66,7 @@ export function defaultRuntimeSettings(): RuntimeSettings {
   return {
     memory: { history_window: 20 },
     react: { max_iterations: 20, step_timeout: 60, error_retry: 2 },
-    subagent: {
+    delegation: {
       max_concurrency: 5,
       max_depth: 3,
       exec_timeout: '5m',
@@ -95,12 +95,12 @@ export function cloneRuntimeSettings(s: RuntimeSettings): RuntimeSettings {
       step_timeout: s.react.step_timeout,
       error_retry: s.react.error_retry,
     },
-    subagent: {
-      max_concurrency: s.subagent.max_concurrency,
-      max_depth: s.subagent.max_depth,
-      exec_timeout: s.subagent.exec_timeout,
-      max_task_length: s.subagent.max_task_length,
-      max_result_length: s.subagent.max_result_length,
+    delegation: {
+      max_concurrency: s.delegation.max_concurrency,
+      max_depth: s.delegation.max_depth,
+      exec_timeout: s.delegation.exec_timeout,
+      max_task_length: s.delegation.max_task_length,
+      max_result_length: s.delegation.max_result_length,
     },
     attachment: {
       max_size: s.attachment.max_size,

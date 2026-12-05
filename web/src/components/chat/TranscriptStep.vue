@@ -9,7 +9,7 @@ const props = defineProps<{ step: ChatStep }>()
 const expanded = ref(false)
 
 // 从 call_agent / skill 工具的 JSON 入参里取出被委派的 Agent 名或技能名，
-// 与 TUI 的 extractSubAgentName / extractSkillName 行为一致；流式增量
+// 从 call_agent / skill 工具的 JSON 入参中解析；流式增量
 // 未解析完成时 JSON.parse 会失败，此时退回原始参数片段作为反馈。
 function extractArgName(raw: string, key: string): string {
   if (!raw) return ''
@@ -23,7 +23,7 @@ function extractArgName(raw: string, key: string): string {
 }
 
 // 是否为委派步（call_agent 工具）。
-const isSubAgent = computed(
+const isDelegationCall = computed(
   () => props.step.kind === 'tool' && props.step.tool.name === 'call_agent'
 )
 // 是否为技能调用步（skill 工具）。
@@ -35,7 +35,7 @@ const isSkill = computed(
 // 其余工具步取工具名。
 const label = computed(() => {
   if (props.step.kind === 'reasoning') return t('transcript.thinking')
-  if (isSubAgent.value) return t('transcript.callAgent')
+  if (isDelegationCall.value) return t('transcript.callAgent')
   if (isSkill.value) return t('transcript.callSkill')
   return props.step.tool.name || t('transcript.tool')
 })
@@ -43,7 +43,7 @@ const label = computed(() => {
 // 委派 / 技能步在标签后追加解析出的名称，便于在流式过程中第一时间识别。
 const subject = computed(() => {
   if (props.step.kind !== 'tool') return ''
-  if (isSubAgent.value) return extractArgName(props.step.tool.arguments, 'agent_name')
+  if (isDelegationCall.value) return extractArgName(props.step.tool.arguments, 'agent_name')
   if (isSkill.value) return extractArgName(props.step.tool.arguments, 'skill')
   return ''
 })
@@ -73,7 +73,7 @@ const state = computed<'thinking' | 'running' | 'done' | 'error'>(() => {
 // 笔画偏细，和 🤖 放在一起显得单薄。
 const iconKind = computed<'thinking' | 'agent' | 'skill' | 'tool'>(() => {
   if (props.step.kind === 'reasoning') return 'thinking'
-  if (isSubAgent.value) return 'agent'
+  if (isDelegationCall.value) return 'agent'
   if (isSkill.value) return 'skill'
   return 'tool'
 })

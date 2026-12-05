@@ -7,17 +7,17 @@
 Skills 是 Groot 的核心扩展机制，允许用户通过 Markdown 文件定义自定义技能，从而扩展 Agent 的能力边界。
 
 - **声明式定义**：通过 SKILL.md 文件以自然语言描述技能，无需编写代码
-- **自动注册**：启动时自动扫描并注册为 Agent 的 `skill` 工具
+- **自动注册**：启动时为每个 Agent 挂载 `skill` 工具，调用时实时扫描其 `skills/` 目录
 - **热插拔**：运行时动态添加、修改、删除 Skills，无需重启服务
 - **渐进披露**：Agent 先看到 Skill 概览（名称 + 描述），按需加载完整指令内容
-- **CLI 管理**：提供 `groot skills` 命令行工具进行 Skills 的安装、卸载、查看
-- **多 Agent 隔离**：主 Agent 与每个子 Agent 各自拥有独立的 Skills 目录与后端
+- **Web 管理**：通过 Web 工作台的文件面板与新建向导管理各 Agent 的 `skills/` 目录
+- **多 Agent 隔离**：每个 Agent 各自拥有独立的 Skills 目录与后端
 
 Skills 基于 eino 框架（[`github.com/cloudwego/eino/adk/middlewares/skill`](../../../go.mod)）的 skill 中间件实现，属于 Intelligence Layer（智能层）：
 
 ```
 Agent → ChatModelAgentMiddleware（skill 中间件）
-  ├── System Prompt 注入：列出可用 Skill 概览（仅主 Agent 自定义为 Markdown 表格）
+  ├── System Prompt 注入：列出可用 Skill 概览（`groot` 使用自定义 Markdown 表格）
   └── skill 工具注册：Agent 按需调用加载完整 SKILL.md
 ```
 
@@ -34,35 +34,35 @@ Agent → ChatModelAgentMiddleware（skill 中间件）
 
 | 路径 | 说明 |
 |------|------|
-| [`cmd/groot/main.go`](../../../cmd/groot/main.go) | 程序入口：`skills` 子命令分发 + 主 Agent Skills 后端/中间件初始化 |
-| [`internal/cmd/skills.go`](../../../internal/cmd/skills.go) | `groot skills` CLI 命令实现（list/install/uninstall） |
-| [`internal/cmd/skills_test.go`](../../../internal/cmd/skills_test.go) | CLI 单元测试 |
-| [`internal/api/handler/skills.go`](../../../internal/api/handler/skills.go) | `GET /skills` API 处理器，按 `X-Agent-Name` 选择主 Agent 或子 Agent 后端 |
+| [`cmd/groot/main.go`](../../../cmd/groot/main.go) | 程序入口：加载 Agent 注册表，各 Agent 各自构建 Skills 后端与中间件 |
+| [`internal/agent/agent_registry.go`](../../../internal/agent/agent_registry.go) | 启动时扫描 `agents/`，为每个 Agent 构建独立的 Skill Backend 与 Middleware |
+| [`internal/agent/agent_build.go`](../../../internal/agent/agent_build.go) | 装配时挂载该 Agent 的 skill 中间件 |
+| [`internal/api/handler/skills.go`](../../../internal/api/handler/skills.go) | `GET /web/skills` API 处理器，按 `X-Agent-Name` 选择 Agent，省略时取 `groot` |
 | [`internal/api/types/types.go`](../../../internal/api/types/types.go) | `SkillsResponse` / `SkillInfo` 类型定义 |
-| [`internal/agent/subagent_registry.go`](../../../internal/agent/subagent_registry.go) | 子 Agent 加载：为每个子 Agent 构建独立的 Skill Backend 与 Middleware |
-| [`internal/agent/executor.go`](../../../internal/agent/executor.go) | Solo 模式下用子 Agent 的 Skill Backend 重建中间件 |
 | [`internal/filesystem/symlink_backend.go`](../../../internal/filesystem/symlink_backend.go) | 包装 eino local backend，使 Glob 跟随符号链接，支持以软链方式安装 Skill |
 
 #### 数据目录
 
-主 Agent 的 Skills 目录固定为 `{GROOT_HOME}/skills`，每个子 Agent 拥有自己的 `{GROOT_HOME}/subagents/<agent>/skills/`：
+每个 Agent 的 Skills 目录固定为 `{GROOT_HOME}/agents/<agent>/skills/`：
 
 ```
 {GROOT_HOME}/
-├── skills/                       # 主 Agent 专属
-│   ├── pdf_analyzer/
-│   │   └── SKILL.md
-│   └── code_generator/
-│       └── SKILL.md
-└── subagents/
+└── agents/
+    ├── groot/
+    │   ├── agent.md
+    │   └── skills/               # groot 专属
+    │       ├── pdf_analyzer/
+    │       │   └── SKILL.md
+    │       └── code_generator/
+    │           └── SKILL.md
     └── researcher/
         ├── agent.md
-        └── skills/               # 子 Agent 专属
+        └── skills/               # researcher 专属
             └── web_search/
                 └── SKILL.md
 ```
 
-每个一级子目录下的 `SKILL.md` 即为一个 Skill 定义，eino 框架只扫描一级子目录。子 Agent 的 `skills/` 目录在加载时由 `os.MkdirAll` 兜底创建，目录为空即视为该子 Agent 没有专属 Skill。
+每个一级子目录下的 `SKILL.md` 即为一个 Skill 定义，eino 框架只扫描一级子目录。`groot init` 与新建 Agent 向导会创建 `skills/` 目录；目录不存在或为空即视为该 Agent 没有 Skill。
 
 ### 1.4 Skill 定义格式
 
@@ -96,25 +96,26 @@ model: gpt-4o              # 可选，指定执行模型
 | `agent` | string | 否 | 指定执行此 Skill 的 Agent 名称，空则使用默认 Agent |
 | `model` | string | 否 | 指定执行此 Skill 的 LLM 模型名称，空则使用默认模型 |
 
-`description` 字段支持带引号和不带引号两种写法，CLI 在解析时会自动去除两侧的 `"` 或 `'`（见 [`readSkillDescription`](../../../internal/cmd/skills.go)）。
+`description` 字段支持带引号和不带引号两种写法，由 eino 框架解析时去除两侧的引号。
 
 ### 1.5 加载与注册
 
-Skills 的加载、解析、注册由 eino 框架的 `skill` 中间件完成。Groot 只负责目录管理、符号链接支持以及为主 Agent 自定义 System Prompt 的渲染。
+Skills 的加载、解析、注册由 eino 框架的 `skill` 中间件完成。Groot 只负责目录管理、符号链接支持以及为 `groot` 自定义 System Prompt 的渲染。
 
-#### 主 Agent 初始化流程（[`cmd/groot/main.go`](../../../cmd/groot/main.go)）
+#### Agent 初始化流程（[`internal/agent/agent_registry.go`](../../../internal/agent/agent_registry.go)）
 
 ```
-程序启动
-  ├── os.MkdirAll({GROOT_HOME}/skills)
-  ├── local.NewBackend                                  # eino 提供的本地文件系统后端
-  ├── filesystem.NewSymlinkBackend(localBackend)        # 包装：让 Glob 跟随符号链接
-  ├── einoskill.NewBackendFromFilesystem
-  │     BaseDir = {GROOT_HOME}/skills
-  ├── einoskill.NewMiddleware
-  │     Backend = skillBackend
-  │     CustomSystemPrompt = 渲染 "## 可用 Skill" Markdown 表格
-  └── log "Skills 加载完成 count=N dir=..."
+启动时扫描 {GROOT_HOME}/agents/
+  └── 对每个 <agent>/
+      ├── os.MkdirAll(agents/<agent>/skills)
+      ├── local.NewBackend                                  # eino 提供的本地文件系统后端
+      ├── filesystem.NewSymlinkBackend(localBackend)        # 包装：让 Glob 跟随符号链接
+      ├── einoskill.NewBackendFromFilesystem
+      │     BaseDir = {GROOT_HOME}/agents/<agent>/skills
+      ├── einoskill.NewMiddleware
+      │     Backend = skillBackend
+      │     CustomSystemPrompt = 仅 groot 渲染 "## 可用 Skill" Markdown 表格
+      └── log "Skills 加载完成 agent=<name> count=N dir=..."
 ```
 
 注入的 System Prompt 形如：
@@ -136,38 +137,20 @@ Skills 的加载、解析、注册由 eino 框架的 `skill` 中间件完成。G
 
 `skillBackend.List` 出错或返回空时，`CustomSystemPrompt` 直接返回空字符串，不向 Prompt 注入任何内容。
 
-#### 子 Agent 初始化流程（[`internal/agent/subagent_registry.go`](../../../internal/agent/subagent_registry.go)）
+#### 每个 Agent 的 Skill 资源
 
-`buildSubAgentEntry` 为每个子 Agent 装配专属的 Skill 资源：
+`AgentEntry` 保存该 Agent 的 Skill 资源：
 
-```
-对每个 subagents/<name>/
-  ├── os.MkdirAll(<name>/skills)
-  ├── local.NewBackend
-  ├── filesystem.NewSymlinkBackend
-  ├── einoskill.NewBackendFromFilesystem(BaseDir = <name>/skills)
-  └── einoskill.NewMiddleware(Backend)            # 不附加 CustomSystemPrompt
-```
+- `SkillBK`：该 Agent 的 Skill Backend，供 `/web/skills` 查询元数据
+- `SkillMW`：该 Agent 的 skill 中间件，装配时挂载
 
-构建结果保存在 `SubAgentEntry` 上：
-
-- `SkillBK`：供 `/agents`、`/skills` API 查询元数据
-- `SkillMW`：在 Solo 模式下作为子 Agent 的中间件挂载
-
-#### 主 Agent vs 子 Agent 中间件挂载（[`internal/agent/executor.go`](../../../internal/agent/executor.go)）
-
-Executor 在每次 `Execute` 时根据 `task.AgentName` 决定挂哪个中间件：
-
-| 模式 | 触发条件 | 挂载的 Skill 中间件 |
-|------|---------|-------------------|
-| 编排模式 / 主 Agent | `task.AgentName` 为空或等于 `MainAgentName`（"groot"） | `Executor.middlewares`（启动期注入的主 Agent skill middleware） |
-| Solo 模式 | `task.AgentName` 命中已注册子 Agent | 临时基于 `entry.SkillBK` 重建一个 `einoskill.NewMiddleware`，用以在当前 `parentCtx` 下绑定子 Agent 的 Skill 后端；构建失败则降级为「无 skill」并 log error |
+`AgentEntry.Build` 在每次执行装配时把 `SkillMW` 加入中间件列表；顶层执行与被委派执行走同一条装配路径，不存在按 Agent 类型分叉的挂载逻辑。MCP 或 Skill 构建失败的非 `groot` Agent 跳过并记 ERROR；`groot` 的构建失败时以空工具集加载，保证默认入口可用。
 
 #### 渐进披露与执行流程
 
 Skill 中间件通过两个层面将 Skills 暴露给 Agent：
 
-1. **System Prompt 注入**：`BeforeAgent` 阶段注入当前可用的 Skills 概览（主 Agent 是自定义的 Markdown 表格，子 Agent 是 eino 默认渲染），使 Agent 知道有哪些 Skill 可用
+1. **System Prompt 注入**：`BeforeAgent` 阶段注入当前可用的 Skills 概览（`groot` 是自定义 Markdown 表格，其他 Agent 是 eino 默认渲染），使 Agent 知道有哪些 Skill 可用
 2. **skill 工具注册**：注册一个名为 `skill` 的工具，Agent 调用 `skill("<名称>")` 时，中间件从 Backend 加载完整的 SKILL.md 内容返回给 Agent
 
 ```
@@ -180,8 +163,8 @@ Agent 收到用户消息
   │     └── skillTool.InvokableRun(): 调用 Backend.Get("pdf_analyzer")
   │           │
   │           ├── inline 模式（默认）: 返回 SKILL.md 完整内容
-  │           ├── fork 模式: 创建子 Agent 执行，不带历史消息
-  │           └── fork_with_context 模式: 创建子 Agent 执行，带历史消息
+  │           ├── fork 模式: 创建独立 Agent 执行，不带历史消息
+  │           └── fork_with_context 模式: 创建独立 Agent 执行，带历史消息
   │
   └── Agent 根据 Skill 指令执行任务
 ```
@@ -211,114 +194,23 @@ Skills 热插拔由 eino Backend 天然支持，无需额外组件。
 
 > 热插拔是 eino Backend 无缓存设计的自然结果，不是独立功能。
 
-### 1.7 CLI 命令设计
+### 1.7 管理方式（Web 工作台）
 
-`groot CLI` 提供 Skills 管理子命令，支持列出、安装、卸载 Skill。CLI 直接操作 `{GROOT_HOME}/skills/` 目录（即主 Agent 的 Skills 目录），不依赖运行中实例，子 Agent 的 Skills 目录由用户手动维护，不在 CLI 管理范围内。
+Skill 的增删改通过 Web 工作台完成，不提供独立的 CLI 子命令：
 
-#### 命令用法
+- 文件面板直接编辑 `agents/{name}/skills/{skill}/` 下的文件、新建或删除 Skill 目录。保存后下一次请求即生效（见 1.6）。
+- 新建向导（`kind=skill`）在指定 Agent 的 `skills/` 下创建 Skill 目录与模板；`agent` 参数省略时取 `groot`。
+- 集群同步以 Skill 目录为最小单位，`agents/{name}/skills/{skill}/` 下的单个文件不可单独推送或拉取（见 [sync 设计](2026-06-08-sync-design.md)）。
 
-```
-groot skills <子命令> [选项]
-```
-
-| 子命令 | 参数 | 说明 |
-|--------|------|------|
-| `list` | 无 | 列出所有已安装的 Skills |
-| `install` | `<path>` | 安装 Skill（支持绝对/相对路径） |
-| `uninstall` | `<name>` | 卸载 Skill |
-
-`-h` / `--help` 显示帮助文档。
-
-#### list - 列出已安装 Skills
-
-扫描 `{GROOT_HOME}/skills/` 目录，以表格形式展示。
-
-- 只识别子目录，忽略普通文件
-- 读取每个子目录下的 `SKILL.md` 获取描述和最后修改时间
-- 缺少 `SKILL.md` 的子目录标记为「⚠ 缺少 SKILL.md」
-- 未安装任何 Skill 时显示「未安装任何 Skill」
-- Skills 目录不存在时也显示「未安装任何 Skill」
-- 表格末尾输出汇总行，例如：`共 3 个 Skill（2 个有效，1 个异常）`；全部有效时省略括号部分
-
-输出格式：
-
-```
-NAME             LAST_UPDATED         DESCRIPTION
----------------  -------------------  ----------------------------------
-web-search       2026-05-01 10:30     支持多搜索引擎的智能检索
-my-skill         2026-05-09 08:12     我的自定义技能
-broken-skill                          ⚠ 缺少 SKILL.md
-
-共 3 个 Skill（2 个有效，1 个异常）
-```
-
-列宽规则：
-- NAME 列宽：以 `"NAME"`（4）为初始下界，按最长 Skill 名称动态计算，上限 30
-- LAST_UPDATED 列宽：固定 16
-- DESCRIPTION 列宽：以 `"DESCRIPTION"`（11）为初始下界，按最长描述（按 rune 计）动态计算，上限 60；超出时按 rune 截断到 57 加 `...`
-
-#### install - 安装 Skill
-
-将源目录拷贝到 `{GROOT_HOME}/skills/<目录名>/`。
-
-安装流程：
-1. 如果是相对路径，通过 `os.Getwd()` 转为绝对路径
-2. 检查源路径存在且为目录
-3. 检查源目录下存在 `SKILL.md`
-4. 目标已存在时，先 `os.RemoveAll` 再拷贝（覆盖安装）
-5. 递归拷贝所有文件和子目录，保留文件权限（`os.Chmod` 同步源文件 Mode）
-6. 输出 `Skill "<name>" 安装成功` 与目标路径
-
-#### uninstall - 卸载 Skill
-
-删除 `{GROOT_HOME}/skills/<name>/` 目录。
-
-- 检查目录存在，且必须是目录
-- 直接 `os.RemoveAll`，无需确认
-- 已删除时再次执行报「Skill "<name>" 不存在」错误
-- 输出 `Skill "<name>" 已卸载`
-
-#### 错误处理
-
-| 场景 | 处理 |
-|------|------|
-| 缺少子命令 | 报「缺少子命令: list, install, uninstall」，exit 1 |
-| 未知子命令 | 报「未知子命令: X (可用: list, install, uninstall)」，exit 1 |
-| install 缺少路径 | 报「install 子命令需要指定 Skill 路径」，exit 1 |
-| install 多余位置参数 | 报「install 子命令只接受一个路径参数」，exit 1 |
-| install 源路径不存在 | 报「源路径不存在」，exit 1 |
-| install 源路径不是目录 | 报「源路径不是目录」，exit 1 |
-| install 缺少 SKILL.md | 报「源目录中缺少 SKILL.md 文件」，exit 1 |
-| uninstall 缺少名称 | 报「uninstall 子命令需要指定 Skill 名称」，exit 1 |
-| uninstall 多余位置参数 | 报「uninstall 子命令只接受一个名称参数」，exit 1 |
-| uninstall Skill 不存在 | 报「Skill "X" 不存在」，exit 1 |
-| list 收到额外参数 | 报「unexpected argument: X」，exit 1 |
-| 未知 flag | 报「unknown flag: X」，exit 1 |
-
-#### 核心数据结构
-
-```go
-type SkillsFlags struct {
-    Subcommand string // list, install, uninstall
-    Path       string // source path for install
-    Name       string // skill name for uninstall
-}
-
-type skillItem struct {
-    name        string
-    description string
-    valid       bool
-    lastUpdated string
-}
-```
+Skill 目录的结构与管理方式无关：一个一级子目录即一个 Skill，`SKILL.md` 为其定义。
 
 ### 1.8 API 端点
 
-`GET /skills` 返回当前 Skill 列表，请求头通过 `X-Agent-Name` 指定查询主 Agent 还是某个子 Agent 的 Skill 后端，详细约定见 [`SkillsHandler`](../../../internal/api/handler/skills.go)：
+`GET /web/skills` 返回指定 Agent 的 Skill 列表，请求头 `X-Agent-Name` 省略时取 `groot`，详细约定见 [`SkillsHandler`](../../../internal/api/handler/skills.go)：
 
-- 不传 / `X-Agent-Name == "groot"`：返回主 Agent 后端的 Skill 列表
-- 非空且非 `groot`：从 `SubAgentRegistry` 中查找对应子 Agent，未注册返回 400 `unknown_agent`
-- 后端为 nil 或 `List` 出错：降级返回 `200 + 空数组`，并通过 `logger.Info` 记录原因
+- 名称命中注册表：返回该 Agent 的 `SkillBK` 列表
+- 名称未命中注册表：返回 400 `unknown_agent`
+- 后端为 nil 或 `List` 出错：降级返回 `200 + 空数组`，并通过日志记录原因
 
 响应类型（[`internal/api/types/types.go`](../../../internal/api/types/types.go)）：
 
@@ -334,7 +226,7 @@ type SkillInfo struct {
 }
 ```
 
-> 完整 API 路由、Schema 见 [API 设计文档](2026-05-16-api-design.md)。Skills 热插拔基于 eino Backend 的无缓存设计，无需在 `config.yaml` 中配置。
+> 完整 API 路由、Schema 见 [API 设计文档](2026-05-16-api-design.md)。Skills 热插拔基于 eino Backend 的无缓存设计，无需额外配置。
 
 ### 1.9 Skill 示例
 
@@ -370,7 +262,7 @@ description: "分析PDF文档内容，提取关键信息并生成结构化摘要
 
 #### report_generator（fork 模式）
 
-使用 `context: fork` 创建独立子 Agent 执行，不带父 Agent 的历史消息：
+使用 `context: fork` 创建独立 Agent 执行，不带父 Agent 的历史消息：
 
 ```markdown
 ---
@@ -395,43 +287,16 @@ agent: default
 
 ### 1.10 测试
 
-CLI 测试见 [`internal/cmd/skills_test.go`](../../../internal/cmd/skills_test.go)，API Handler 测试见 [`internal/api/handler/skills_test.go`](../../../internal/api/handler/skills_test.go)，符号链接后端测试见 [`internal/filesystem/symlink_backend_test.go`](../../../internal/filesystem/symlink_backend_test.go)。
+API Handler 测试见 [`internal/api/handler/skills_test.go`](../../../internal/api/handler/skills_test.go)，符号链接后端测试见 [`internal/filesystem/symlink_backend_test.go`](../../../internal/filesystem/symlink_backend_test.go)，Scaffold 的 Skill 创建测试见 [`internal/webfiles/scaffold_test.go`](../../../internal/webfiles/scaffold_test.go)。
 
-#### CLI 测试要点（`internal/cmd/skills_test.go`）
-
-| 测试项 | 验证内容 |
-|--------|----------|
-| 参数解析 | list/install/uninstall 正确解析 |
-| 参数解析 | 无参数报错（`缺少子命令: list, install, uninstall`） |
-| 参数解析 | 未知子命令报错 |
-| 参数解析 | install 缺少路径报错 |
-| 参数解析 | uninstall 缺少名称报错 |
-| 参数解析 | install 多余参数报错 |
-| 参数解析 | list 多余参数报错 |
-| 参数解析 | 未知 flag 报错 |
-| SKILL.md 解析 | 带引号描述正确提取 |
-| SKILL.md 解析 | 不带引号描述正确提取 |
-| SKILL.md 解析 | 无 description 字段返回空 |
-| SKILL.md 解析 | 无 frontmatter 返回空 |
-| list | 表格输出包含 NAME/LAST_UPDATED/DESCRIPTION 列、有效/异常计数 |
-| list | 空目录显示「未安装任何 Skill」 |
-| list | 不存在目录显示「未安装任何 Skill」 |
-| install | 目录、子目录文件正确拷贝 |
-| install | 覆盖安装旧文件被清除 |
-| install | 源路径不存在报「源路径不存在」 |
-| install | 缺少 SKILL.md 报「缺少 SKILL.md」 |
-| uninstall | 目录正确删除 |
-| uninstall | Skill 不存在报错 |
-| 集成测试 | install → list → uninstall → list 完整流程 |
-
-#### API Handler 测试要点（`internal/api/handler/skills_test.go`）
+#### API Handler 测试要点
 
 | 测试项 | 验证内容 |
 |--------|----------|
-| `X-Agent-Name` 不存在的子 Agent | 返回 400 + `unknown_agent` |
-| `SubAgentRegistry == nil` 且指定子 Agent | 返回 400 + `unknown_agent`，且打印警告日志 |
-| 不传 / `X-Agent-Name = "groot"` | 返回主 Agent backend 的 Skill 列表 |
-| `X-Agent-Name = <子 Agent>` | 返回该子 Agent 专属 backend 的 Skill 列表 |
+| `X-Agent-Name` 不存在 | 返回 400 + `unknown_agent` |
+| 未传 `X-Agent-Name` | 返回 `groot` 的 Skill 列表 |
+| `X-Agent-Name = <已注册 Agent>` | 返回该 Agent 的 Skill 列表 |
+| 后端为 nil | 返回 `200 + 空 SkillsResponse` |
 | 后端 `List` 报错 | 降级返回 `200 + 空 SkillsResponse` |
 
 ## 二、迭代说明
@@ -451,3 +316,12 @@ CLI 测试见 [`internal/cmd/skills_test.go`](../../../internal/cmd/skills_test.
 - **移除**：原文中「Groot 使用 eino 提供的 `Backend` 接口，实现为 `filesystemBackend`」的说法（仓库内并无名为 `filesystemBackend` 的自定义实现，全部走 eino 框架）
 - **移除**：错误处理表中重复的「未知子命令」条目（已合并为单条带具体文案）
 - **移除**：散落在文末的孤立行 `internal/cmd/skills_test.go — CLI 参数解析测试`（已并入测试章节并补充链接）
+
+### 2.2 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- **调整**：Skill 目录由 `{GROOT_HOME}/skills`（主 Agent）与 `{GROOT_HOME}/subagents/<name>/skills`（子 Agent）统一为 `{GROOT_HOME}/agents/<name>/skills`。
+- **调整**：Skill Backend 与中间件由 `AgentRegistry` 为每个 Agent 构建，`AgentEntry.Build` 装配时按执行者挂载；移除 `SubAgentEntry.SkillBK/SkillMW` 与 Executor 的 Solo 分支。
+- **调整**：`GET /skills` 改为 `GET /web/skills`，`X-Agent-Name` 省略时取 `groot`。
+- **移除**：`groot skills list/install/uninstall` 子命令；Skill 的增删改由 Web 工作台文件面板与新建向导完成。

@@ -270,11 +270,11 @@ func isMainAgentName(name string) bool {
 }
 
 // validAgentName 判断 name 能否作为新建或改名后的 Agent 名：
-// 符合 scaffoldNameRe，不是默认 Agent 的名字，且不超过 memory.MaxChildAgentNameLen 个字符。
+// 符合 scaffoldNameRe，不是默认 Agent 的名字，且不超过 memory.MaxAgentNameLen 个字符。
 func validAgentName(name string) bool {
 	return scaffoldNameRe.MatchString(name) &&
 		!isMainAgentName(name) &&
-		utf8.RuneCountInString(name) <= memory.MaxChildAgentNameLen
+		utf8.RuneCountInString(name) <= memory.MaxAgentNameLen
 }
 
 // isAgentPath 判断归一化相对路径 n 是否恰好是 agents/<name>（两段）。

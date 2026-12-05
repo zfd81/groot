@@ -34,8 +34,8 @@ func TestRuntime_EmptyTableUsesDefaults(t *testing.T) {
 	if got.React != defaultReact() {
 		t.Errorf("React = %+v, want 默认值", got.React)
 	}
-	if got.SubAgent != defaultSubAgent() {
-		t.Errorf("SubAgent = %+v, want 默认值", got.SubAgent)
+	if got.Delegation != defaultDelegation() {
+		t.Errorf("Delegation = %+v, want 默认值", got.Delegation)
 	}
 	if got.Attachment.MaxSize != 50 || len(got.Attachment.AllowedTypes) != 0 {
 		t.Errorf("Attachment = %+v, want 默认值", got.Attachment)
@@ -79,7 +79,7 @@ func TestRuntime_DirtyValueFallsBack(t *testing.T) {
 	f := newFakeRepo()
 	s := New(staticCfg(), f)
 	f.data[key("global", "", KeyReactMaxIterations)] = "abc"
-	f.data[key("global", "", KeySubAgentExecTimeout)] = "5 分钟"
+	f.data[key("global", "", KeyDelegationExecTimeout)] = "5 分钟"
 	f.data[key("global", "", KeyAttachmentAllowedTypes)] = "not-json"
 
 	got, err := s.Runtime(context.Background())
@@ -89,8 +89,8 @@ func TestRuntime_DirtyValueFallsBack(t *testing.T) {
 	if got.React.MaxIterations != 20 {
 		t.Errorf("MaxIterations = %d, want 默认值 20", got.React.MaxIterations)
 	}
-	if got.SubAgent.ExecTimeout != "5m" {
-		t.Errorf("ExecTimeout = %q, want 默认值 \"5m\"", got.SubAgent.ExecTimeout)
+	if got.Delegation.ExecTimeout != "5m" {
+		t.Errorf("ExecTimeout = %q, want 默认值 \"5m\"", got.Delegation.ExecTimeout)
 	}
 	if len(got.Attachment.AllowedTypes) != 0 {
 		t.Errorf("AllowedTypes = %v, want 保持默认的空", got.Attachment.AllowedTypes)
@@ -104,9 +104,9 @@ func TestSetRuntime_RoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	in := RuntimeSettings{
-		Memory:   config.MemoryConfig{HistoryWindow: -1},
-		React:    config.ReactConfig{MaxIterations: 30, StepTimeout: 120, ErrorRetry: 0},
-		SubAgent: config.SubAgentConfig{MaxConcurrency: 8, ExecTimeout: "10m", MaxTaskLength: 100, MaxResultLength: 200, MaxDepth: 4},
+		Memory:     config.MemoryConfig{HistoryWindow: -1},
+		React:      config.ReactConfig{MaxIterations: 30, StepTimeout: 120, ErrorRetry: 0},
+		Delegation: config.DelegationConfig{MaxConcurrency: 8, ExecTimeout: "10m", MaxTaskLength: 100, MaxResultLength: 200, MaxDepth: 4},
 		Attachment: config.AttachmentConfig{
 			MaxSize: 20, MaxTotalSize: 60, MaxCount: 5, AllowedTypes: nil,
 		},
@@ -128,24 +128,24 @@ func TestSetRuntime_RoundTrip(t *testing.T) {
 	if got.React.MaxIterations != 30 || got.React.ErrorRetry != 0 {
 		t.Errorf("React = %+v, want 写入值", got.React)
 	}
-	if got.SubAgent.ExecTimeout != "10m" {
-		t.Errorf("ExecTimeout = %q, want \"10m\"", got.SubAgent.ExecTimeout)
+	if got.Delegation.ExecTimeout != "10m" {
+		t.Errorf("ExecTimeout = %q, want \"10m\"", got.Delegation.ExecTimeout)
 	}
 	// nil 切片写入后读回为空数组，语义是「不限制类型」
 	if len(got.Attachment.AllowedTypes) != 0 {
 		t.Errorf("AllowedTypes = %v, want 空", got.Attachment.AllowedTypes)
 	}
-	if got.SubAgent.MaxConcurrency != 8 {
-		t.Errorf("MaxConcurrency = %d, want 8", got.SubAgent.MaxConcurrency)
+	if got.Delegation.MaxConcurrency != 8 {
+		t.Errorf("MaxConcurrency = %d, want 8", got.Delegation.MaxConcurrency)
 	}
-	if got.SubAgent.MaxDepth != 4 {
-		t.Errorf("MaxDepth = %d, want 4", got.SubAgent.MaxDepth)
+	if got.Delegation.MaxDepth != 4 {
+		t.Errorf("MaxDepth = %d, want 4", got.Delegation.MaxDepth)
 	}
-	if v := f.data[key("global", "", "subagent.max_depth")]; v != "4" {
-		t.Errorf("表内 subagent.max_depth = %q, want \"4\"", v)
+	if v := f.data[key("global", "", "delegation.max_depth")]; v != "4" {
+		t.Errorf("表内 delegation.max_depth = %q, want \"4\"", v)
 	}
-	if v := f.data[key("global", "", "subagent.max_concurrency")]; v != "8" {
-		t.Errorf("表内 subagent.max_concurrency = %q, want \"8\"", v)
+	if v := f.data[key("global", "", "delegation.max_concurrency")]; v != "8" {
+		t.Errorf("表内 delegation.max_concurrency = %q, want \"8\"", v)
 	}
 	rl := got.RateLimit
 	if rl.Enabled != false {
@@ -177,7 +177,7 @@ func validCfg() RuntimeSettings {
 	return RuntimeSettings{
 		Memory:     config.MemoryConfig{HistoryWindow: 10},
 		React:      config.ReactConfig{MaxIterations: 20, StepTimeout: 300, ErrorRetry: 2},
-		SubAgent:   config.SubAgentConfig{MaxConcurrency: 3, ExecTimeout: "5m", MaxTaskLength: 5000, MaxResultLength: 8000, MaxDepth: 3},
+		Delegation: config.DelegationConfig{MaxConcurrency: 3, ExecTimeout: "5m", MaxTaskLength: 5000, MaxResultLength: 8000, MaxDepth: 3},
 		Attachment: config.AttachmentConfig{MaxSize: 50, MaxTotalSize: 100, MaxCount: 10},
 		RateLimit:  config.RateLimitConfig{Enabled: true, DefaultQPS: 100, DefaultConcurrency: 10},
 	}
@@ -205,13 +205,13 @@ func TestValidate_Rejects(t *testing.T) {
 		{"max_iterations 为 0 会使对话立刻终止", func(r *RuntimeSettings) { r.React.MaxIterations = 0 }},
 		{"step_timeout 为 0 会使每步即刻取消", func(r *RuntimeSettings) { r.React.StepTimeout = 0 }},
 		{"error_retry 为负", func(r *RuntimeSettings) { r.React.ErrorRetry = -1 }},
-		{"max_concurrency 为 0 会使子 Agent 永远排队", func(r *RuntimeSettings) { r.SubAgent.MaxConcurrency = 0 }},
-		{"max_concurrency 过大", func(r *RuntimeSettings) { r.SubAgent.MaxConcurrency = MaxSubAgentMaxConcurrency + 1 }},
-		{"exec_timeout 不是时长", func(r *RuntimeSettings) { r.SubAgent.ExecTimeout = "5 分钟" }},
-		{"exec_timeout 过短", func(r *RuntimeSettings) { r.SubAgent.ExecTimeout = "10ms" }},
-		{"exec_timeout 过长", func(r *RuntimeSettings) { r.SubAgent.ExecTimeout = "48h" }},
-		{"max_task_length 为 0", func(r *RuntimeSettings) { r.SubAgent.MaxTaskLength = 0 }},
-		{"max_result_length 过大", func(r *RuntimeSettings) { r.SubAgent.MaxResultLength = MaxSubAgentTextLength + 1 }},
+		{"max_concurrency 为 0 会使被委派执行永远排队", func(r *RuntimeSettings) { r.Delegation.MaxConcurrency = 0 }},
+		{"max_concurrency 过大", func(r *RuntimeSettings) { r.Delegation.MaxConcurrency = MaxDelegationMaxConcurrency + 1 }},
+		{"exec_timeout 不是时长", func(r *RuntimeSettings) { r.Delegation.ExecTimeout = "5 分钟" }},
+		{"exec_timeout 过短", func(r *RuntimeSettings) { r.Delegation.ExecTimeout = "10ms" }},
+		{"exec_timeout 过长", func(r *RuntimeSettings) { r.Delegation.ExecTimeout = "48h" }},
+		{"max_task_length 为 0", func(r *RuntimeSettings) { r.Delegation.MaxTaskLength = 0 }},
+		{"max_result_length 过大", func(r *RuntimeSettings) { r.Delegation.MaxResultLength = MaxDelegationTextLength + 1 }},
 		{"attachment max_size 为 0", func(r *RuntimeSettings) { r.Attachment.MaxSize = 0 }},
 		{"max_count 为 0", func(r *RuntimeSettings) { r.Attachment.MaxCount = 0 }},
 		{"总量小于单个上限", func(r *RuntimeSettings) { r.Attachment.MaxSize = 80; r.Attachment.MaxTotalSize = 60 }},
@@ -447,7 +447,7 @@ func TestNormalizeAllowedTypes_Dedup(t *testing.T) {
 func TestRuntimeValidate_MaxDepthRange(t *testing.T) {
 	for _, n := range []int{0, 11} {
 		r := validCfg()
-		r.SubAgent.MaxDepth = n
+		r.Delegation.MaxDepth = n
 		err := r.Validate()
 		if err == nil {
 			t.Errorf("max_depth=%d 应当被拒绝，却通过了校验", n)
@@ -459,23 +459,23 @@ func TestRuntimeValidate_MaxDepthRange(t *testing.T) {
 	}
 	for _, n := range []int{1, 10} {
 		r := validCfg()
-		r.SubAgent.MaxDepth = n
+		r.Delegation.MaxDepth = n
 		if err := r.Validate(); err != nil {
 			t.Errorf("max_depth=%d 应被接受: %v", n, err)
 		}
 	}
 }
 
-// 表中的 subagent.max_depth 覆盖基准值；脏数据退回基准值。
-func TestSubAgentFrom_MaxDepth(t *testing.T) {
-	base := config.SubAgentConfig{MaxDepth: 3}
+// 表中的 delegation.max_depth 覆盖基准值；脏数据退回基准值。
+func TestDelegationFrom_MaxDepth(t *testing.T) {
+	base := config.DelegationConfig{MaxDepth: 3}
 
-	got := subAgentFrom(base, map[string]string{"subagent.max_depth": "5"})
+	got := delegationFrom(base, map[string]string{"delegation.max_depth": "5"})
 	if got.MaxDepth != 5 {
 		t.Errorf("MaxDepth = %d, want 5", got.MaxDepth)
 	}
 
-	got = subAgentFrom(base, map[string]string{"subagent.max_depth": "abc"})
+	got = delegationFrom(base, map[string]string{"delegation.max_depth": "abc"})
 	if got.MaxDepth != 3 {
 		t.Errorf("MaxDepth = %d, want 保留 base 的 3", got.MaxDepth)
 	}

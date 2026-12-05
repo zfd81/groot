@@ -241,8 +241,8 @@ type ErrorResponse struct {
 	Message string `json:"message"`
 }
 
-// AgentInfo 列出 Agent 接口的单条信息（GET /agents 响应元素）。
-// 每个 Agent 携带其 skills 列表摘要；skills 仅包含 name/description，详情走 GET /skills。
+// AgentInfo 列出 Agent 接口的单条信息（GET /web/agents 响应元素）。
+// 每个 Agent 携带其 skills 列表摘要；skills 仅包含 name/description，详情走 GET /web/skills。
 type AgentInfo struct {
 	Name        string      `json:"name"`
 	Description string      `json:"description"`
@@ -250,7 +250,7 @@ type AgentInfo struct {
 	Agents      []string    `json:"agents"` // 当前可委派名单，空时为 []
 }
 
-// AgentsResponse 是 GET /agents 的完整响应体。
+// AgentsResponse 是 GET /web/agents 的完整响应体。
 // 默认 Agent（"groot"）位于 Agents[0]，其余按名称升序排列。
 type AgentsResponse struct {
 	Agents []AgentInfo `json:"agents"`
@@ -353,7 +353,7 @@ type SpeechRequest struct {
 type RuntimeSettingsPayload struct {
 	Memory     MemorySettings     `json:"memory"`
 	React      ReactSettings      `json:"react"`
-	SubAgent   SubAgentSettings   `json:"subagent"`
+	Delegation DelegationSettings `json:"delegation"`
 	Attachment AttachmentSettings `json:"attachment"`
 	// 指针：全零对该分区是合法值（关闭限流、各维度不限制），
 	// 需要区分「未携带」与「显式关闭」，未携带时拒绝而不是静默关掉限流。
@@ -372,9 +372,9 @@ type ReactSettings struct {
 	ErrorRetry    int `json:"error_retry"`
 }
 
-// SubAgentSettings 子 Agent 的执行限额。
-type SubAgentSettings struct {
-	MaxConcurrency  int    `json:"max_concurrency"` // 同时运行的子 Agent 数上限
+// DelegationSettings 委派执行的限额。
+type DelegationSettings struct {
+	MaxConcurrency  int    `json:"max_concurrency"` // 同时运行的被委派执行数上限
 	ExecTimeout     string `json:"exec_timeout"`    // Go duration 字面量，如 "5m"
 	MaxTaskLength   int    `json:"max_task_length"`
 	MaxResultLength int    `json:"max_result_length"`

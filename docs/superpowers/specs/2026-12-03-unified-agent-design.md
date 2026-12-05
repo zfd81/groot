@@ -19,7 +19,7 @@ Groot 中的每个 Agent 是一份磁盘上的定义。所有 Agent（含默认 
 2. 它只发起委派，不接受委派；
 3. 它的 `description` 可以省略；
 4. 它的定义不可删除、不可改名，缺失时启动自动补建；
-5. 内置定时任务工具只注册给它（已于 2026-12-05 移除，旧数据原样保留），健康检查接口报告的是它的 skill 与 MCP 状态。
+5. 健康检查接口报告的是它的 skill 与 MCP 状态。
 
 ### 1.2 目标与非目标
 
@@ -123,7 +123,7 @@ agents: [weather, booking]
 
 加载规则：
 
-- 非 `groot` 的目录出现以下任一情况时跳过并记 ERROR，不阻断启动：目录名超过 `memory.MaxChildAgentNameLen`（31 字符）、缺少 `agent.md`、解析失败、缺少 `description`。`groot` 的解析容错见 1.4.2。
+- 非 `groot` 的目录出现以下任一情况时跳过并记 ERROR，不阻断启动：目录名超过 `memory.MaxAgentNameLen`（31 字符）、缺少 `agent.md`、解析失败、缺少 `description`。`groot` 的解析容错见 1.4.2。
 - `agents/groot/` 或其 `agent.md` 缺失：启动时创建目录与空的 `agent.md` 后加载。`groot` 的 `agent.md` 存在但读取失败时，以空定义加载并记 ERROR 日志指出文件与原因。`groot` 的条目始终存在。
 - `Delegates` 依赖完整的 Agent 名单，在取用时由注册表中的 Agent 名单与已加载的定义解析；两者都在启动时确定，同一个 Agent 的可委派范围在进程运行期间保持一致。`agents` 中的无效项在全部条目加载后各记一条 ERROR。
 
@@ -168,7 +168,7 @@ func (e *AgentEntry) Build(ctx context.Context, req BuildRequest) (adk.Agent, re
   | 顶层执行 | 请求显式指定的模型 > `agent.md` 的 `model` > 系统默认模型 |
   | 被委派执行 | `agent.md` 的 `model` > 发起方本次执行实际使用的模型 |
 
-  "请求显式指定"指调用方在请求中给出了模型名（`/chat/completions` 的 `model`、定时任务定义中的模型（已于 2026-12-05 移除，旧数据原样保留））。请求入口在调用方给出模型名时校验其可用性，未给出时把空值交给装配，由装配按上表解析；请求入口不提前把空值替换成默认模型。"发起方实际使用的模型"是发起方按本表解析出的结果，因此逐层向下传递。
+  "请求显式指定"指调用方在请求中给出了模型名（`/chat/completions` 的 `model`）。请求入口在调用方给出模型名时校验其可用性，未给出时把空值交给装配，由装配按上表解析；请求入口不提前把空值替换成默认模型。"发起方实际使用的模型"是发起方按本表解析出的结果，因此逐层向下传递。
 - **推理参数**：最大迭代、单步超时、失败重试来自本次请求读取的运行时配置。
 - **工具**：该 Agent 的 MCP 工具，加上 `call_agent`（满足 1.4.5 的挂载条件时）。
 - **skill**：该 Agent 的 skill 中间件。
@@ -193,7 +193,7 @@ func (e *AgentEntry) Build(ctx context.Context, req BuildRequest) (adk.Agent, re
 
 **深度上限**
 
-`subagent.max_depth`（设置面板可改，默认 3，合法区间 1..10）是顶层执行之下允许的委派层数。默认值下 `groot → a → b → c` 合法，`c` 不持有 `call_agent`。
+`delegation.max_depth`（设置面板可改，默认 3，合法区间 1..10）是顶层执行之下允许的委派层数。默认值下 `groot → a → b → c` 合法，`c` 不持有 `call_agent`。
 
 **调用链**
 
@@ -203,11 +203,11 @@ func (e *AgentEntry) Build(ctx context.Context, req BuildRequest) (adk.Agent, re
 
 1. 解析入参；非法 JSON 返回 error。
 2. 校验 `agent_name` 在本次可委派名单内；不在则返回工具结果（文案见下）。
-3. 校验 `task` 长度（字符数）不超过 `subagent.max_task_length`。
+3. 校验 `task` 长度（字符数）不超过 `delegation.max_task_length`。
 4. 在执行树登记子节点（1.4.7），生成子执行 ID。
 5. 取得并发名额（1.4.6）。
-6. 以 `subagent.exec_timeout` 派生超时 ctx，调用被委派 Agent 的 `Build`，再经 AgentTool 运行。
-7. 结果按 `subagent.max_result_length` 截断（字符数）。
+6. 以 `delegation.exec_timeout` 派生超时 ctx，调用被委派 Agent 的 `Build`，再经 AgentTool 运行。
+7. 结果按 `delegation.max_result_length` 截断（字符数）。
 8. 在执行树写入子节点的终态（结果、状态、错误、起止时间）。
 9. 返回。
 
@@ -240,9 +240,9 @@ func (e *AgentEntry) Build(ctx context.Context, req BuildRequest) (adk.Agent, re
 
 #### 1.4.6 并发与超时
 
-- 并发上限 `subagent.max_concurrency` 约束同一时刻正在运行的被委派执行数，全实例共享。
+- 并发上限 `delegation.max_concurrency` 约束同一时刻正在运行的被委派执行数，全实例共享。
 - 一个被委派执行在等待自己发起的委派返回期间让出名额，委派返回后重新取得名额再继续。因此持有名额的始终是正在推理的执行，嵌套委派不会因为上层占着名额而互相等待。让出与重取由 ctx 中携带的名额句柄完成；顶层执行不占名额，也没有句柄。
-- `subagent.exec_timeout` 对每次委派单独计时，自取得名额后开始。嵌套委派的超时 ctx 派生自发起方的 ctx，上层超时或取消会同时结束其下游的全部执行。
+- `delegation.exec_timeout` 对每次委派单独计时，自取得名额后开始。嵌套委派的超时 ctx 派生自发起方的 ctx，上层超时或取消会同时结束其下游的全部执行。
 
 #### 1.4.7 执行树、事件归属与审计
 
@@ -380,7 +380,7 @@ Engine 负责运行 eino Agent、消费事件、把事件写给调用方并记�
 
 #### 1.4.13 设置项
 
-委派相关设置位于 `subagent` 分组：
+委派相关设置位于 `delegation` 分组：
 
 | 键 | 含义 | 默认 |
 |----|------|------|
@@ -420,7 +420,7 @@ Engine 负责运行 eino Agent、消费事件、把事件写给调用方并记�
   - 被委派执行的流式事件新增 `chat_id`、`parent_chat_id`；新增 `GET /chat/{sid}/{cid}/executions`。
   - Web 对话面板的模型下拉框新增"跟随 Agent"选项并设为默认；此前未选择时自动回落到默认模型并始终随请求发送模型名。
 - **实施后订正**（按实现核对设计文字，并记录实施中确定的规则）：
-  - `groot` 的区别由四点订正为五点：内置定时任务工具与健康检查接口只覆盖 `groot`，沿用上一版的行为。
+  - `groot` 的区别由四点订正为五点，第五点为健康检查接口只覆盖 `groot`；内置定时任务工具已于 2026-12-05 随定时任务层移除。
   - `agents` 写了键但值留空按不委派处理。
   - Agent 列表、工具、skill 接口的路径为 `/web/agents`、`/web/tools`、`/web/skills`。
   - 对话请求指定的执行者不存在时在校验阶段返回 400 `unknown_agent`；`agent_unavailable` 是 Executor 自身对注册表中没有的执行者名字的守卫，对话接口的请求不会到达这一步。

@@ -80,7 +80,7 @@ func (s *ModelService) Resolve(ctx context.Context, name string, flag repo.Defau
 	return m, nil
 }
 
-// GetByName 按名称获取可用模型；name 为空时返回默认对话模型。供对话与子 Agent 使用。
+// GetByName 按名称获取可用模型；name 为空时返回默认对话模型。供对话与被委派执行使用。
 func (s *ModelService) GetByName(ctx context.Context, name string) (*repo.Model, error) {
 	return s.Resolve(ctx, name, repo.DefaultChat)
 }

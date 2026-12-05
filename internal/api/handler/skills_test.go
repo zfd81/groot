@@ -22,7 +22,7 @@ import (
 // 注：fakeSkillBackend 已在 agents_test.go 中声明（同 package），此处直接复用，
 // 避免重复声明导致编译失败。
 
-// TestSkillsHandler_UnknownAgent 验证 X-Agent-Name 指向未注册子 Agent 时返 400。
+// TestSkillsHandler_UnknownAgent 验证 X-Agent-Name 指向未注册 Agent 时返 400。
 func TestSkillsHandler_UnknownAgent(t *testing.T) {
 	reg := newTestRegistry(t, 1, nil)
 	h := NewSkillsHandler(reg, logger.NewNop())
@@ -83,9 +83,9 @@ func TestSkillsHandler_MainAgentDelegatesToBackend(t *testing.T) {
 	}
 }
 
-// TestSkillsHandler_SubAgentBackend 验证子 Agent 路径正确从 entry.SkillBK 取数据，
+// TestSkillsHandler_DelegationBackend 验证被委派 Agent 的路径正确从 entry.SkillBK 取数据，
 // 且不污染到主 Agent backend。
-func TestSkillsHandler_SubAgentBackend(t *testing.T) {
+func TestSkillsHandler_DelegationBackend(t *testing.T) {
 	reg := newTestRegistry(t, 1, map[string]string{"db-agent": "数据库专家"})
 	setSkillBackend(t, reg, "db-agent", &fakeSkillBackend{matters: []skill.FrontMatter{{Name: "sub-skill", Description: "子"}}})
 

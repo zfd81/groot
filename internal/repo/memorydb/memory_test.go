@@ -293,7 +293,7 @@ func TestGetChat_NotFound(t *testing.T) {
 	}
 }
 
-func TestLoadHistory_ExcludesSubAgents(t *testing.T) {
+func TestLoadHistory_ExcludesDelegatedAgents(t *testing.T) {
 	r := newMemRepo(t)
 	ctx := context.Background()
 	r.CreateSession(ctx, &repo.Session{SessionID: "s2", CreatedAt: time.Now(), UpdatedAt: time.Now()})

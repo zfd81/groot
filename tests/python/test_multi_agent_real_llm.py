@@ -10,7 +10,7 @@
 - 委派：groot 的工具列表含 call_agent；指令引导其委派 echo-agent；被委派执行的
   事件在 delta 中带 agent_name / chat_id / parent_chat_id，顶层事件不带；
   记录的 parent_chat_id / root_chat_id 关系；GET /chat/{sid}/{cid}/executions
-- /chat/status 的 progress.sub_agents 反映正在运行的被委派 Agent
+- /chat/status 的 progress.delegated_agents 反映正在运行的被委派 Agent
 
 运行前置：与 test_real_llm.py 一致，需要 conftest.py 中配置的 LLM 服务可用。
 若 LLM 不可达本文件全部 skip 而非 fail（参考其它 real_llm 文件做法）。
@@ -38,7 +38,6 @@ import yaml
 
 from conftest import (
     GROOT_BIN,
-    TEST_AUTH_SECRET,
     TEST_USER_ID,
     SSEClient,
     _web_login,
@@ -120,23 +119,9 @@ def _write_config(home: str, port: int) -> None:
     cfg = {
         "agent": {"name": "groot", "version": "test"},
         "server": {"host": "127.0.0.1", "port": port},
-        # 认证始终开启：只需 JWT 签名密钥；API Key 通过 Web 端点创建
-        "security": {
-            "auth": {
-                "secret": TEST_AUTH_SECRET,
-            }
-        },
-        "memory": {"history_window": 20},
         "logging": {"level": "info", "format": "json", "output": ["stdout"]},
-        "react": {"max_iterations": 6},  # 限步避免无限循环
-        "subagent": {
-            "max_concurrency": 5,
-            "max_task_length": 4000,
-            "max_result_length": 8000,
-            "exec_timeout": "2m",
-        },
     }
-    with open(os.path.join(home, "config.yaml"), "w") as f:
+    with open(os.path.join(home, "bootstrap.yaml"), "w") as f:
         yaml.dump(cfg, f)
 
 
@@ -164,6 +149,23 @@ def _ensure_real_llm_model(base_url: str, session: requests.Session) -> None:
         r = session.put(f"{base_url}/web/models/real-llm/default?type=chat", timeout=10)
         if r.status_code != 200:
             raise RuntimeError(f"设置默认模型失败 ({r.status_code}): {r.text}")
+
+
+def _apply_runtime_limits(base_url: str, session: requests.Session) -> None:
+    """把测试需要的运行时限额写入配置表（业务项不在 bootstrap.yaml 中）。
+
+    限制 ReAct 迭代次数与单次委派 task 长度，避免真实 LLM 在测试中无限循环。
+    """
+    r = session.get(f"{base_url}/web/settings/runtime", timeout=10)
+    if r.status_code != 200:
+        raise RuntimeError(f"读取运行时配置失败 ({r.status_code}): {r.text}")
+    payload = r.json()
+    payload["react"]["max_iterations"] = 6
+    payload["delegation"]["max_task_length"] = 4000
+    payload["delegation"]["exec_timeout"] = "2m"
+    r = session.put(f"{base_url}/web/settings/runtime", json=payload, timeout=10)
+    if r.status_code != 200:
+        raise RuntimeError(f"保存运行时配置失败 ({r.status_code}): {r.text}")
 
 
 def _write_groot_agent_md(home: str, content: str) -> None:
@@ -267,6 +269,7 @@ class _Server:
         self.web = _web_login(self.base_url)
         # 创建真实 LLM 模型（每个实例全新数据库，必须先建模型才能 /chat/completions）
         _ensure_real_llm_model(self.base_url, self.web)
+        _apply_runtime_limits(self.base_url, self.web)
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -570,7 +573,7 @@ class TestDelegation:
 
     def test_delegation_status_includes_running_agent(self):
         """TC-MA-112: 被委派的 Agent 运行期间 GET /chat/status/:sid
-        应能在 progress.sub_agents 里看到 echo-agent。
+        应能在 progress.delegated_agents 里看到 echo-agent。
 
         竞态点：必须在被委派执行还在跑的时候去查 status；用 echo 任务+较短 prompt
         和 quick polling 抓取这个窗口。
@@ -606,7 +609,7 @@ class TestDelegation:
             assert sid
 
             # poll status 3s，期间 echo-agent 大概率在运行
-            seen_subagent = False
+            seen_delegation = False
             deadline = time.time() + 30
             while time.time() < deadline:
                 s = requests.get(
@@ -617,9 +620,9 @@ class TestDelegation:
                 if s.status_code == 200:
                     chat = s.json().get("chat") or {}
                     progress = chat.get("progress") or {}
-                    sub_agents = progress.get("sub_agents") or []
-                    if any(sa.get("name") == "echo-agent" for sa in sub_agents):
-                        seen_subagent = True
+                    delegated_agents = progress.get("delegated_agents") or []
+                    if any(sa.get("name") == "echo-agent" for sa in delegated_agents):
+                        seen_delegation = True
                         break
                 time.sleep(0.2)
 
@@ -630,9 +633,9 @@ class TestDelegation:
                     buffered.append(line.decode("utf-8") if isinstance(line, bytes) else line)
             SSEClient(_BufferedText(buffered))
             # 抓不到就 xfail 而非 fail——窗口非常窄，CI 不稳定
-            if not seen_subagent:
+            if not seen_delegation:
                 pytest.xfail(
-                    "未抓到 progress.sub_agents 含 echo-agent 的瞬时窗口；"
+                    "未抓到 progress.delegated_agents 含 echo-agent 的瞬时窗口；"
                     "可能是被委派的 Agent 太快完成。属预期内不稳定；"
                     "事件流验证由 test_delegation_emits_delegated_events 保证。"
                 )

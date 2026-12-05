@@ -16,7 +16,7 @@ import (
 	"github.com/zfd81/groot/internal/mcp"
 )
 
-// TestToolsHandler_UnknownAgent 验证 X-Agent-Name 指向未注册子 Agent 时返 400。
+// TestToolsHandler_UnknownAgent 验证 X-Agent-Name 指向未注册 Agent 时返 400。
 func TestToolsHandler_UnknownAgent(t *testing.T) {
 	reg := newTestRegistry(t, 1, nil)
 	h := NewToolsHandler(reg, logger.NewNop())
@@ -89,9 +89,9 @@ func TestToolsHandler_GrootHeaderEquivalentToOmit(t *testing.T) {
 	}
 }
 
-// TestToolsHandler_SubAgentDoesNotExposeCallAgent 验证 X-Agent-Name 指向已注册、
+// TestToolsHandler_DelegationDoesNotExposeCallAgent 验证 X-Agent-Name 指向已注册、
 // 未声明任何 MCP 的 Agent 时：返回 200，且响应不含合成分组 _builtin。
-func TestToolsHandler_SubAgentDoesNotExposeCallAgent(t *testing.T) {
+func TestToolsHandler_DelegationDoesNotExposeCallAgent(t *testing.T) {
 	reg := newTestRegistry(t, 1, map[string]string{"llm-only-agent": "只用 LLM"}) // 未声明任何 MCP
 	h := NewToolsHandler(reg, logger.NewNop())
 
@@ -158,7 +158,7 @@ func TestToolsHandler_GroupCarriesMCPTypeAndDescription(t *testing.T) {
 	}
 }
 
-// TestToolsHandler_EmptyRegistryHidesCallAgent 验证没有任何子 Agent 时，
+// TestToolsHandler_EmptyRegistryHidesCallAgent 验证没有任何可委派 Agent 时，
 // 主 Agent 不暴露 call_agent：没有可委派对象时该工具不挂载。
 func TestToolsHandler_EmptyRegistryHidesCallAgent(t *testing.T) {
 	h := NewToolsHandler(newTestRegistry(t, 1, nil), logger.NewNop())

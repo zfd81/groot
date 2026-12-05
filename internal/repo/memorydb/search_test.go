@@ -64,7 +64,7 @@ func TestSearchChats_MatchInstructionAndResult(t *testing.T) {
 	}
 }
 
-func TestSearchChats_ExcludesSubAgentAndUncompleted(t *testing.T) {
+func TestSearchChats_ExcludesDelegationAndUncompleted(t *testing.T) {
 	r := newMemRepo(t)
 	ctx := context.Background()
 	seedSession(t, r, "s2", "")

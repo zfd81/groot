@@ -10,7 +10,7 @@ Groot 支持用语音向 Agent 下达指令。在 Web 聊天页的输入框旁�
 
 语音相关的配置保存在数据库的配置表中，通过 Web 界面的设置面板维护，保存后立即生效，无需重启服务。配置表是一张通用的键值表，承载所有「改动后不需要重启即可生效」的配置项。
 
-Agent 的运行参数一并由配置表承载：对话历史窗口、ReAct 循环的迭代与超时、子 Agent 的并发与时限、附件上传的限额，都在设置面板的「配置」分区调整，保存后下一次对话即采用新值。
+Agent 的运行参数一并由配置表承载：对话历史窗口、ReAct 循环的迭代与超时、委派执行的并发与时限、附件上传的限额，都在设置面板的「配置」分区调整，保存后下一次对话即采用新值。
 
 程序内部通过统一的配置对象读取全部配置。配置对象按分类提供方法，调用方从方法返回的结构体上取属性，不关心某一项配置究竟来自 YAML 文件还是数据库。
 
@@ -33,7 +33,7 @@ Agent 的运行参数一并由配置表承载：对话历史窗口、ReAct 循�
 | 统一配置对象 | 按分类提供方法，屏蔽 YAML 与数据库的来源差异 |
 | 代码内置默认值 | 配置项的默认值定义在代码中，表内只保存使用者明确修改过的值 |
 | 运行时配置 | 在设置面板的「配置」分区调整 Agent 运行参数，保存后即刻生效 |
-| 并发上限即时生效 | 子 Agent 并发上限保存后对新发起的调用生效，已发起的调用按旧上限走完 |
+| 并发上限即时生效 | 委派并发上限保存后对新发起的调用生效，已发起的调用按旧上限走完 |
 
 ### 1.3 配置表
 
@@ -156,9 +156,8 @@ Content-Type: multipart/form-data
 | `file` | 表单文件 | 是 | 音频文件 |
 | `model` | 表单字段 | 否 | 模型名，缺省时取默认语音模型 |
 | `language` | 表单字段 | 否 | 语言提示，如 `zh` |
-| `X-Model-Name` | 请求头 | 否 | 模型名，与 `model` 同义 |
 
-模型名的取用顺序为表单 `model`、请求头 `X-Model-Name`、默认语音模型。请求头形式与 `/chat` 的既有约定一致。
+模型名只从表单 `model` 取；未给出时使用默认语音模型。
 
 成功响应：
 
@@ -190,7 +189,7 @@ Content-Type: multipart/form-data
 
 #### 1.6.1 范围
 
-运行时配置是保存后即刻生效、无需重启的 Agent 运行参数，分为四类：对话历史、ReAct 循环、子 Agent、附件限制。
+运行时配置是保存后即刻生效、无需重启的 Agent 运行参数，分为四类：对话历史、ReAct 循环、委派、附件限制。
 
 归入这一类的前提是「读取点位于请求路径上」：每次对话开始时才读取的参数，改动后下一次对话即采用新值。读取点位于启动路径上的配置项（服务端口、日志、数据库连接、调度器参数）存入配置表后仍需重启才生效，因此保留在 YAML 中。
 
@@ -202,10 +201,10 @@ Content-Type: multipart/form-data
 | `react.max_iterations` | int | 1 ~ 200 | 单次任务内「思考并调用工具」的最大轮次 |
 | `react.step_timeout` | int | 1 ~ 3600 | 单步 LLM 调用的超时秒数 |
 | `react.error_retry` | int | 0 ~ 10 | 步骤失败后的重试次数，0 表示不重试 |
-| `subagent.max_concurrency` | int | 1 ~ 100 | 同时运行的子 Agent 数上限 |
-| `subagent.exec_timeout` | duration | 1s ~ 24h | 单个子 Agent 一次执行的时限，Go 时长字面量 |
-| `subagent.max_task_length` | int | 1 ~ 200000 | 交给子 Agent 的任务字符数上限 |
-| `subagent.max_result_length` | int | 1 ~ 200000 | 子 Agent 返回结果的字符数上限，超出部分截断 |
+| `delegation.max_concurrency` | int | 1 ~ 100 | 同时运行的被委派执行数上限 |
+| `delegation.exec_timeout` | duration | 1s ~ 24h | 单次委派执行的时限，Go 时长字面量 |
+| `delegation.max_task_length` | int | 1 ~ 200000 | 交给被委派 Agent 的 task 字符数上限 |
+| `delegation.max_result_length` | int | 1 ~ 200000 | 委派返回结果的字符数上限，超出部分截断 |
 | `attachment.max_size` | int | 1 ~ 1024 | 单个附件的兆字节上限 |
 | `attachment.max_total_size` | int | 1 ~ 4096 | 单次上传合计的兆字节上限 |
 | `attachment.max_count` | int | 1 ~ 100 | 单次上传的附件数上限 |
@@ -228,17 +227,17 @@ Content-Type: multipart/form-data
 
 #### 1.6.4 并发上限的生效方式
 
-`subagent.max_concurrency` 是全局 semaphore 的容量，生效方式与其余项不同：其余项在每次读取时取当前值，而 semaphore 是启动时建好的对象，需要替换。
+`delegation.max_concurrency` 是全局 semaphore 的容量，生效方式与其余项不同：其余项在每次读取时取当前值，而 semaphore 是启动时建好的对象，需要替换。
 
-保存成功后，服务端以新容量建立一个 semaphore 并替换注册表中的引用。此后新发起的子 Agent 调用在新 semaphore 上排队；正在执行与已在排队的调用持有旧 semaphore 的引用，按旧上限走完全程。
+保存成功后，服务端以新容量建立一个 semaphore 并替换注册表中的引用。此后新发起的被委派执行在新 semaphore 上排队；正在执行与已在排队的调用持有旧 semaphore 的引用，按旧上限走完全程。
 
-已发起的调用走完旧上限，是因为中途打断会丢掉子 Agent 尚未返回的工作，而这份工作已消耗 token 与时间。名额的归还随之绑定到取得名额时的那个 semaphore，归还不会落到新 semaphore 上，使新上限自始至终得到遵守。重复归还同一个名额只计一次，避免名额凭空超出上限。
+已发起的调用走完旧上限，是因为中途打断会丢掉被委派执行尚未返回的工作，而这份工作已消耗 token 与时间。名额的归还随之绑定到取得名额时的那个 semaphore，归还不会落到新 semaphore 上，使新上限自始至终得到遵守。重复归还同一个名额只计一次，避免名额凭空超出上限。
 
 写表在前、替换 semaphore 在后。配置表是持久来源，semaphore 是生效载体，两者都要更新：只写表则要等重启才生效，只替换 semaphore 则重启后回到表中的旧值。写表失败时直接返回，不留下「semaphore 已改、表内仍是旧值」的状态。
 
 #### 1.6.5 设置面板
 
-「配置」分区自上而下为四个分组，与四个分类一一对应：记忆、推理循环、子 Agent、附件。每个分组内一项一行，标题下附一行说明文字。分区底部一个保存按钮，一次提交全部四个分组。
+「配置」分区自上而下为四个分组，与四个分类一一对应：记忆、推理循环、委派、附件。每个分组内一项一行，标题下附一行说明文字。分区底部一个保存按钮，一次提交全部四个分组。
 
 并发上限一项的说明文字写明其对保存后新发起的调用生效，使这一项与其余项在生效时机上的差别在界面上直接可见。
 
@@ -252,7 +251,7 @@ Content-Type: multipart/form-data
 2. 再次点击结束录音，得到 `audio/wav` 音频数据。时长不足 0.5 秒的录音直接丢弃，不发起请求。
 
    采集经 Web Audio 取原始 PCM，在浏览器内封成 16 位单声道 WAV。WAV 是未压缩格式，转录服务可直接解码；webm、m4a 等压缩容器需要服务侧装有 ffmpeg 才能读取，而该依赖不在本项目的部署范围内。
-3. 前端以 `FormData` 提交至 `/web/audio/transcriptions`，经请求头 `X-Model-Name` 携带 `voice.model`。请求期间话筒显示加载态，输入框禁止编辑以避免竞态。
+3. 前端以 `FormData` 提交至 `/web/audio/transcriptions`，经表单 `model` 携带 `voice.model`。请求期间话筒显示加载态，输入框禁止编辑以避免竞态。
 4. 转录文字追加到输入框已有内容的末尾，光标聚焦到文字尾部。
 5. `voice.auto_send` 为真时直接触发发送。
 
@@ -262,7 +261,7 @@ Content-Type: multipart/form-data
 
 语音分组位于设置面板的「通用」分区，在外观之后，自上而下为两项：可清空的识别模型下拉、转录后自动发送开关。模型下拉的数据来自已有的模型列表接口，选项为全部启用的模型。识别模型为空时自动发送开关不可操作。
 
-语音归入「通用」而非「配置」分区：这两项决定聊天页话筒按钮的可见性与转录后的行为，属于界面交互偏好，与「配置」分区承载的 Agent 运行参数（记忆窗口、ReAct 迭代上限、SubAgent 超时、附件限制）不同类。语音配置存于配置表而非浏览器本地，使换浏览器或多节点部署时取值一致。
+语音归入「通用」而非「配置」分区：这两项决定聊天页话筒按钮的可见性与转录后的行为，属于界面交互偏好，与「配置」分区承载的 Agent 运行参数（记忆窗口、ReAct 迭代上限、委派超时、附件限制）不同类。语音配置存于配置表而非浏览器本地，使换浏览器或多节点部署时取值一致。
 
 模型下拉排在开关之前，与实际操作顺序一致：自动发送以选定识别模型为前提。
 
@@ -297,9 +296,9 @@ Content-Type: multipart/form-data
 | `internal/llm/transcription.go` | 转录客户端 |
 | `internal/api/handler/transcription.go` | 转录 handler |
 | `internal/api/handler/setting.go` | 设置读写 handler |
-| `internal/agent/subagent_registry.go` | semaphore 的替换与容量读取 |
+| `internal/agent/agent_registry.go` | semaphore 的替换与容量读取 |
 | `internal/api/router.go` | 注册六条新路由 |
-| `internal/api/server.go` | 把子 Agent 注册表交给设置 handler |
+| `internal/api/server.go` | 把 Agent 注册表交给设置 handler |
 | `web/src/components/settings/SettingsModal.vue` | 「通用」分区中的语音分组、「配置」分区中的四个运行时分组 |
 | `web/src/components/chat/ChatInput.vue` | 话筒按钮与录音逻辑 |
 | `README.md` | 对外转录接口说明 |
@@ -316,8 +315,8 @@ Content-Type: multipart/form-data
 - 新增：转录客户端 `internal/llm/transcription.go`。
 - 新增：`POST /audio/transcriptions` 与 `POST /web/audio/transcriptions` 两条路由，共用同一 handler。
 - 新增：`GET`、`PUT /web/settings/voice` 两条设置路由。
-- 新增：`GET`、`PUT /web/settings/runtime` 两条设置路由，承载对话历史、ReAct 循环、子 Agent、附件四个分类。
-- 新增：`SubAgentRegistry` 的 semaphore 替换能力，使子 Agent 并发上限保存后即刻对新发起的调用生效。
+- 新增：`GET`、`PUT /web/settings/runtime` 两条设置路由，承载对话历史、ReAct 循环、委派、附件四个分类。
+- 新增：`AgentRegistry` 的 semaphore 替换能力，使委派并发上限保存后即刻对新发起的调用生效。
 - 新增：设置面板「配置」分区中的四个运行时分组与统一保存按钮。
 - 新增：聊天输入框的话筒按钮与浏览器录音逻辑，设置面板「通用」分区中的语音分组。
 - 调整：语音分组由「配置」分区移入「通用」分区。「配置」分区自此只承载 Agent 运行参数。
@@ -348,3 +347,10 @@ Content-Type: multipart/form-data
 ### 3.2 系统测试（Python）
 
 `tests/python/` 下补充对外转录接口的用例：正常转录、缺少文件、模型未配置、超大文件、API Key 鉴权失败。由使用者自行运行。
+
+### 2.3 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- **调整**：设置面板的「配置」分组名称由「子 Agent」改为「委派」，与运行时行为一致；配置键 `subagent.*` 保持不变，以兼容已有配置表数据。
+- **调整**：semaphore 的持有者由 `SubAgentRegistry` 改为 `AgentRegistry`（`SetMaxConcurrency`）；`internal/agent/subagent_registry.go` 不再存在。

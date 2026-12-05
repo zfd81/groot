@@ -84,13 +84,13 @@ class TestFilesSecurity:
         assert r.status_code in (200, 404)
 
     def test_config_readonly(self, web):
-        r = web.get(f"{FILES}/content", params={"path": "config.yaml"}, timeout=10)
+        r = web.get(f"{FILES}/content", params={"path": "bootstrap.yaml"}, timeout=10)
         assert r.status_code == 200
         assert r.json()["readonly"] is True
         r = web.put(f"{FILES}/content",
-                    json={"path": "config.yaml", "content": "x"}, timeout=10)
+                    json={"path": "bootstrap.yaml", "content": "x"}, timeout=10)
         assert r.status_code == 403
-        r = web.delete(f"{FILES}", params={"path": "config.yaml"}, timeout=10)
+        r = web.delete(f"{FILES}", params={"path": "bootstrap.yaml"}, timeout=10)
         assert r.status_code == 403
 
 

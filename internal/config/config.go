@@ -13,7 +13,7 @@ type Config struct {
 	React      ReactConfig      `yaml:"react"`
 	Attachment AttachmentConfig `yaml:"attachment"`
 	Schedule   ScheduleConfig   `yaml:"schedule"`
-	SubAgent   SubAgentConfig   `yaml:"subagent"`
+	Delegation DelegationConfig `yaml:"delegation"`
 	Security   SecurityConfig   `yaml:"security"`
 	Logging    LoggingConfig    `yaml:"logging"`
 	Database   *DatabaseConfig  `yaml:"-"` // assembled from bootstrap.yaml
@@ -41,12 +41,12 @@ type ScheduleConfig struct {
 	MaxConcurrentTasks int `yaml:"max_concurrent_tasks"` // 最大并发执行数
 }
 
-// SubAgentConfig 子 Agent 调度配置
-type SubAgentConfig struct {
+// DelegationConfig 委派执行配置
+type DelegationConfig struct {
 	MaxConcurrency  int    `yaml:"max_concurrency"`   // 全局 semaphore 大小
 	ExecTimeout     string `yaml:"exec_timeout"`      // 排队结束后开始计时，e.g. "5m"
 	MaxTaskLength   int    `yaml:"max_task_length"`   // task 参数最大字符数
-	MaxResultLength int    `yaml:"max_result_length"` // 子 Agent 返回文本截断长度（字符）
+	MaxResultLength int    `yaml:"max_result_length"` // 委派返回文本截断长度（字符）
 	MaxDepth        int    `yaml:"max_depth"`         // 顶层执行之下允许的委派层数
 }
 

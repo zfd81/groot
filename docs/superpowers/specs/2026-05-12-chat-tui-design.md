@@ -4,7 +4,7 @@
 
 ### 1.1 功能概述
 
-`groot chat` 子命令在终端打开一个类 Claude Code 的 TUI 聊天界面，作为 HTTP+SSE 客户端连接 groot API 服务，复用 agent 引擎的全部能力（tool use、MCP、memory、子 Agent、技能）。
+`groot chat` 子命令在终端打开一个类 Claude Code 的 TUI 聊天界面，作为 HTTP+SSE 客户端连接 groot API 服务，复用 agent 引擎的全部能力（tool use、MCP、memory、被委派 Agent、技能）。
 
 TUI 使用 [Bubble Tea](https://charm.land) 框架，运行于 Alternate Screen（独占全屏模式），退出后恢复原终端画面。启用鼠标 cell motion 模式以接收滚轮和点击事件，由 TUI 自身处理滚动和输入框聚焦。
 
@@ -44,7 +44,7 @@ TUI 使用 [Bubble Tea](https://charm.land) 框架，运行于 Alternate Screen�
 
 - 在当前进程中通过 [`startEmbedServer`](../../../internal/cmd/chat.go) 启动一个完整 API 服务
 - 强制把日志输出改成只写文件（去掉 `stdout`），并将 Hertz 内部日志重定向到 `io.Discard`，避免污染 TUI 渲染
-- 初始化 skills、MCP、数据库、Memory、消息层、子 Agent、Executor 等组件，与 `cmd/groot/main.go` 保持一致；嵌入模式下 Schedule 调度器关闭，且不注册 stdout 消息发送器
+- 初始化 skills、MCP、数据库、Memory、消息层、被委派 Agent、Executor 等组件，与 `cmd/groot/main.go` 保持一致；嵌入模式下 Schedule 调度器关闭，且不注册 stdout 消息发送器
 - 在后台 goroutine 中启动服务，主流程轮询 `/health`（10 秒超时）等待就绪
 - TUI 退出时 `defer srv.Stop(context.Background())` 优雅关闭嵌入服务，并打印 `嵌入服务已关闭`
 
@@ -152,7 +152,7 @@ TUI 使用 AltScreen 全屏模式，从顶到底依次为：
 | `thinking` | `🤔 Thinking...` 标签 + 灰色斜体内容，缩进 3 字符，按宽度自动换行 |
 | `tool_call` (普通) | `🔧 调用工具: <name>`（黄色 `#e5c07b`），下方以树形 `├─ key = value` 显示参数 |
 | `tool_call` (skill) | `⚡ 调用技能: <skill_name>`（紫色 `#c678dd`）；skill_name 从 JSON 参数 `skill`/`name`/`skill_name` 提取 |
-| `tool_call` (call_agent) | `🤖 调用子 Agent: <agent_name>`（青色 `#56b6c2`）；从 JSON 参数 `agent_name` 提取 |
+| `tool_call` (call_agent) | `🤖 调用被委派 Agent: <agent_name>`（青色 `#56b6c2`）；从 JSON 参数 `agent_name` 提取 |
 | `tool_result` | 静默不显示（由 LLM 最终回答中体现） |
 | `tool_error` | `❌ 工具错误: <name>` + 红色 `#e06c75` 内容；超过 200 字符截断为 `... [展开]` |
 | `assistant` | glamour Markdown 渲染（详见 1.6） |
@@ -531,7 +531,7 @@ Model（顶层 Bubble Tea Model，定义于 internal/cmd/chat/model.go）
         ├─ AddMessage(user) + 追加 loading 占位
         ├─ Client.SendChatStream(text, atts, eventsCh, cancelCh)
         │     ├─ POST /chat（HTTP+SSE）
-        │     ├─ 请求头：Content-Type、X-Session-ID、X-Model-Name、X-Agent-Name（仅子 Agent 时携带）
+        │     ├─ 请求头：Content-Type、X-Session-ID、X-Model-Name、X-Agent-Name（仅被委派 Agent 时携带）
         │     └─ 请求体：{ instruction, attachments }
         ├─ Round +1
         │
@@ -621,7 +621,7 @@ TUI 退出后，如需排查历史日志，使用 `groot tail` 查看。
 - `Content-Type: application/json`
 - `X-Session-ID`：仅在已有 sessionID 时设置；首次请求不带，由响应头 `X-Session-ID` 回填
 - `X-Model-Name`：当前模型名
-- `X-Agent-Name`：仅子 Agent 模式（非空且非 `groot`）时设置；主 Agent 不发送
+- `X-Agent-Name`：仅被委派 Agent 模式（非空且非 `groot`）时设置；主 Agent 不发送
 
 取消机制：
 

@@ -389,32 +389,17 @@ def server():
     os.makedirs(f"{TEST_HOME}/agents/groot/mcp", exist_ok=True)
     os.makedirs(f"{TEST_HOME}/logs", exist_ok=True)
 
-    # 写入测试配置（无论服务器是否已运行，确保配置正确）
-    # 注意：模型只存数据库（配置文件 llm 节已失效），通过 ensure_default_model 建模型
+    # 写入测试配置（无论服务器是否已运行，确保配置正确）。
+    # 只有启动期配置放 bootstrap.yaml；模型、附件、记忆等业务项存数据库配置表，
+    # 缺省值已满足测试需要，需要覆盖时通过 /web/settings/runtime 修改。
     config = {
         "agent": {"name": "groot", "version": "1.0.0"},
         "server": {"host": "0.0.0.0", "port": int(TEST_PORT)},
-        # skills/mcp 目录没有配置项，固定位于 agents/<name>/ 下
-        # 认证始终开启：只需配置 JWT 签名密钥
-        "security": {
-            "auth": {
-                "secret": TEST_AUTH_SECRET
-            }
-        },
-        "memory": {
-            "history_window": 20
-        },
         "logging": {"level": "debug", "format": "json", "output": ["stdout"]},
-        "attachment": {
-            "max_size": 50,
-            "max_total_size": 100,
-            "max_count": 10,
-            "allowed_types": ["pdf", "doc", "docx", "txt", "json", "csv", "xml", "yaml", "png", "jpg", "jpeg", "zip"]
-        }
     }
 
     import yaml
-    with open(f"{TEST_HOME}/config.yaml", "w") as f:
+    with open(f"{TEST_HOME}/bootstrap.yaml", "w") as f:
         yaml.dump(config, f)
 
     # 检查服务器是否已运行

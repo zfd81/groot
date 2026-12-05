@@ -741,14 +741,14 @@ func TestExecutor_DelegationDepthFromRuntimeConfig(t *testing.T) {
 func TestDelegationLimits(t *testing.T) {
 	cases := []struct {
 		name        string
-		cfg         config.SubAgentConfig
+		cfg         config.DelegationConfig
 		wantDepth   int
 		wantTimeout time.Duration
 	}{
-		{"配置值原样使用", config.SubAgentConfig{MaxDepth: 7, ExecTimeout: "90s"}, 7, 90 * time.Second},
-		{"零值取默认", config.SubAgentConfig{}, 3, 5 * time.Minute},
-		{"负的深度与超时取默认", config.SubAgentConfig{MaxDepth: -1, ExecTimeout: "-5s"}, 3, 5 * time.Minute},
-		{"超时无法解析取默认", config.SubAgentConfig{MaxDepth: 1, ExecTimeout: "abc"}, 1, 5 * time.Minute},
+		{"配置值原样使用", config.DelegationConfig{MaxDepth: 7, ExecTimeout: "90s"}, 7, 90 * time.Second},
+		{"零值取默认", config.DelegationConfig{}, 3, 5 * time.Minute},
+		{"负的深度与超时取默认", config.DelegationConfig{MaxDepth: -1, ExecTimeout: "-5s"}, 3, 5 * time.Minute},
+		{"超时无法解析取默认", config.DelegationConfig{MaxDepth: 1, ExecTimeout: "abc"}, 1, 5 * time.Minute},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -12,7 +12,7 @@
   - [1.2 设计目标](#12-设计目标)
   - [1.3 数据分类](#13-数据分类)
   - [1.4 后端定位与替代关系](#14-后端定位与替代关系)
-  - [1.5 env.yaml 配置格式](#15-envyaml-配置格式)
+  - [1.5 bootstrap.yaml 中的数据库配置](#15-bootstrapyaml-中的数据库配置)
   - [1.6 业务 ID 格式规范](#16-业务-id-格式规范)
   - [1.7 抽象层路线](#17-抽象层路线)
   - [1.8 模块分工](#18-模块分工)
@@ -39,8 +39,7 @@
   - [2.1 与上一版差异](#21-与上一版差异)
   - [2.2 SQLite 驱动切换为纯 Go 实现](#22-sqlite-驱动切换为纯-go-实现)
   - [2.3 2026-12-04 chat_id 统一格式与会话内主键](#23-2026-12-04-chat_id-统一格式与会话内主键)
-
-> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
+  - [2.4 统一 Agent 机制（2026-12-03）](#24-统一-agent-机制2026-12-03)
 
 ---
 
@@ -50,14 +49,14 @@
 
 数据库后端为 Groot 引入第三种持久化形态：**关系数据库**（MySQL / PostgreSQL）。它替代 MinIO 模式承担"运行时数据 + 集群共享资源"的远端存储职责，让多主机多实例部署下所有节点实时共享同一份权威数据。
 
-后端选型在 `~/.groot/env.yaml` 中通过 `database` 节启用；启用时所有运行时数据（cluster 成员、schedule 任务、memory 会话/对话）走数据库读写，集群共享资源（skills / subagents / mcp / GROOT.md / config.yaml）通过 Web 工作空间面板的同步功能在本地 HOME 与数据库之间显式同步——本地 HOME 仍是业务运行时读取入口。
+后端选型在 `~/.groot/bootstrap.yaml` 中通过 `database` 节启用；启用时所有运行时数据（cluster 成员、memory 会话/对话）走数据库读写，集群共享资源（`agents/` 下各 Agent 的 `agent.md`、`skills/`、`mcp/`）通过 Web 工作空间面板的同步功能在本地 HOME 与数据库之间显式同步——本地 HOME 仍是业务运行时读取入口。
 
-数据库后端严格按"模型一致、方言可切换"原则设计：MySQL 与 PostgreSQL 共用同一份逻辑表结构、同一份索引、同一份 Go 接口，差异仅在方言适配层吸收。运行期可通过仅改 `env.yaml` 的 driver 配置在两种数据库间切换。
+数据库后端严格按"模型一致、方言可切换"原则设计：MySQL 与 PostgreSQL 共用同一份逻辑表结构、同一份索引、同一份 Go 接口，差异仅在方言适配层吸收。运行期可通过仅改 `bootstrap.yaml` 的 driver 配置在两种数据库间切换。
 
 ### 1.2 设计目标
 
 1. **跨数据库一致**：MySQL 与 PostgreSQL 表结构、字段语义、索引、约束完全一致，方言差异由适配层封装
-2. **业务对象抽象**：抽象层按业务领域定义 Repository 接口（MemberRepo / ScheduleRepo / MemoryRepo / ResourceRepo），充分利用数据库的事务、索引、并发原语
+2. **业务对象抽象**：抽象层按业务领域定义 Repository 接口（MemberRepo / MemoryRepo / ResourceRepo；ScheduleRepo 已随定时任务层移除），充分利用数据库的事务、索引、并发原语
 3. **跨节点强一致**：所有运行时状态实时读写数据库，不在节点本地缓存——任意节点对状态的读写都立即对其他节点可见
 4. **生命周期清晰**：业务运行时数据进库；集群共享资源仍以本地 HOME 为运行时读取入口，靠 push/pull/diff 与库内权威副本同步
 5. **MinIO 退役**：启用数据库后不再需要 MinIO；`Storage` 抽象层及 local / minio 实现整包退役
@@ -72,13 +71,12 @@ Groot 的所有持久化数据按用途和读写特性分为四类，每类有�
 ```
 GROOT_HOME/
 ├── logs/             ① 运行日志 — 永远本地，不进数据库，不跨节点共享
-├── env.yaml          ② 节点本地配置 — 数据库连接配置，每节点独立，不参与同步
+├── bootstrap.yaml    ② 节点本地配置 — 数据库连接配置，每节点独立，不参与同步
 │
-├── config.yaml       ③ 集群共享配置 — 本地 HOME 是运行时读取入口
-├── GROOT.md          ③   MySQL/PG 模式：HOME ⇄ shared_resources 表（Web 同步）
-├── skills/           ③   SQLite 模式：文件就在本机，无需同步
-├── subagents/        ③
-└── mcp/              ③
+└── agents/           ③ 集群共享配置 — 本地 HOME 是运行时读取入口
+                        各 Agent 的 agent.md / skills/ / mcp/
+                        MySQL/PG 模式：HOME ⇄ shared_resources 表（Web 同步）
+                        SQLite 模式：文件就在本机，无需同步
 
 # ④ 运行时数据 — 直接读写数据库，不落本地文件
 #
@@ -86,22 +84,16 @@ GROOT_HOME/
 #   MySQL/PG 模式：远端数据库
 #
 #   cluster_members    — 集群成员注册 / 心跳 / Leader 选举
-#   schedule_tasks     — 用户定时任务定义
-#   schedule_executions — 任务执行历史
 #   memory_sessions    — 会话元数据
-#   memory_chats       — 每次对话的完整记录
+#   memory_chats       — 每次执行（顶层或被委派）的完整记录
 ```
-
-> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
 
 | 类别 | 代表内容 | SQLite 模式 | MySQL/PG 模式 | 参与配置同步 |
 |---|---|---|---|---|
 | ① 运行日志 | `logs/` | 本地文件 | 本地文件 | ❌ |
-| ② 节点本地配置 | `env.yaml` | 本地文件 | 本地文件 | ❌ |
-| ③ 集群共享配置 | `config.yaml` / `skills/` / `subagents/` / `mcp/` / `GROOT.md` | 本地文件（直接读） | 本地文件（运行时读）+ `shared_resources` 表（权威副本） | ❌ SQLite / ✅ MySQL/PG |
-| ④ 运行时数据 | `cluster_members` / `schedule_tasks` / `schedule_executions` / `memory_sessions` / `memory_chats` | `~/.groot/groot.db` | 远端数据库 | ❌ |
-
-> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
+| ② 节点本地配置 | `bootstrap.yaml` | 本地文件 | 本地文件 | ❌ |
+| ③ 集群共享配置 | `agents/`（各 Agent 的 `agent.md` / `skills/` / `mcp/`） | 本地文件（直接读） | 本地文件（运行时读）+ `shared_resources` 表（权威副本） | ❌ SQLite / ✅ MySQL/PG |
+| ④ 运行时数据 | `cluster_members` / `memory_sessions` / `memory_chats` | `~/.groot/groot.db` | 远端数据库 | ❌ |
 
 #### 1.3.1 节点本地配置
 
@@ -112,7 +104,7 @@ GROOT_HOME/
 - 每个节点单独维护，不参与任何形式的同步
 - 变更频率极低（部署时配置，长期不变）
 
-**内容**：`~/.groot/env.yaml`（数据库连接配置。不配置则使用 SQLite 本地模式）
+**内容**：`~/.groot/bootstrap.yaml`（数据库连接配置。不配置则使用 SQLite 本地模式）
 
 #### 1.3.2 集群共享配置
 
@@ -121,18 +113,17 @@ GROOT_HOME/
 **特点**：
 - 以**本地 HOME 文件**为运行时读取入口——业务代码运行时直接读本地文件，不走数据库
 - 本地 HOME 与数据库之间通过 Web 工作空间面板的同步功能**显式同步**（不自动同步）
-- 部分资源支持热加载（skills / GROOT.md），部分需重启（config.yaml / mcp 配置 / subagent 入口）
+- 部分资源支持热加载（`skills/`），部分需重启（`agent.md`、MCP 配置、Agent 目录的新增与删除）
 - **热加载仅对已执行拉取的节点生效**——Node A 推送新内容到数据库后，Node B 必须在 Web 面板执行拉取才能感知更新；推送到数据库不等于所有节点立即更新
 - 变更频率低（运维操作）
 
 **内容**：
 | 路径 | 热加载 |
 |---|---|
-| `config.yaml` | ❌ 需重启 |
-| `GROOT.md` | ✅ 立即生效 |
-| `skills/<skill>/` | ✅ 立即生效 |
-| `subagents/<name>/` | ❌ 需重启（agent.md / mcp 配置）；skills 子目录 ✅ |
-| `mcp/<server>.json` | ❌ 需重启 |
+| `agents/{name}/agent.md` | ❌ 需重启 |
+| `agents/{name}/skills/<skill>/` | ✅ 立即生效 |
+| `agents/{name}/mcp/<server>.json` | ❌ 需重启 |
+| `agents/{name}/`（新增、删除、改名） | ❌ 需重启 |
 
 **SQLite 模式**：配置文件就在本机，无需 `shared_resources` 表，同步功能不可用。
 
@@ -145,19 +136,15 @@ GROOT_HOME/
 **特点**：
 - **直接读写数据库**，不在本地缓存，任意节点写入立即对其他节点可见
 - 变更频率高（心跳 3 秒/次、每次对话写入）
-- 生命周期由业务逻辑控制（任务归档、会话显式删除等）
+- 生命周期由业务逻辑控制（会话显式删除等）
 
 **内容**：
 
 | 数据 | 表 | 说明 |
 |---|---|---|
 | 集群成员注册 / 心跳 | `cluster_members` | Leader 选举的状态载体 |
-| 定时任务定义 | `schedule_tasks` | 用户创建的定时任务 |
-| 定时任务执行历史 | `schedule_executions` | 每次执行的完整记录 |
 | 会话元数据 | `memory_sessions` | 多轮对话的容器 |
-| 对话记录 | `memory_chats` | 每次 `/chat` 的结构化记录 |
-
-> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
+| 执行记录 | `memory_chats` | 每次执行（顶层或被委派）的结构化记录 |
 
 #### 1.3.4 运行日志
 
@@ -169,7 +156,7 @@ GROOT_HOME/
 
 ### 1.4 后端定位与替代关系
 
-后端指"运行时数据 + 集群共享配置"的持久化引擎，通过 `env.yaml` 配置选择。
+后端指"运行时数据 + 集群共享配置"的持久化引擎，通过 `bootstrap.yaml` 配置选择。
 
 | 后端 | 运行时数据 | 共享配置 | 适用部署场景 |
 |---|---|---|---|
@@ -183,18 +170,18 @@ GROOT_HOME/
 - SQLite 替代原有的"local 文件系统"模式作为单机后端，运行时数据从文件迁入 SQLite，集群共享配置不受影响
 - 不支持混合部署（同一进程内一部分走 SQLite、一部分走 MySQL）
 
-**选择逻辑**：`env.yaml` 不配置 `database` 节 → SQLite；配置 `database` 节 → MySQL 或 PostgreSQL（由 `driver` 字段区分）。
+**选择逻辑**：`bootstrap.yaml` 不配置 `database` 节 → SQLite；配置 `database` 节 → MySQL 或 PostgreSQL（由 `driver` 字段区分）。
 
-### 1.5 env.yaml 配置格式
+### 1.5 bootstrap.yaml 中的数据库配置
 
-`env.yaml` 位于 `~/.groot/env.yaml`，是节点本地配置文件，**不参与任何形式的同步**。
+数据库连接配置位于 `~/.groot/bootstrap.yaml` 的 `database` 节。bootstrap.yaml 是节点本地配置文件，**不参与任何形式的同步**；其中还包含服务地址、日志与其余启动期静态项，完整说明见 [单一 bootstrap.yaml 配置文件设计文档](2026-09-27-bootstrap-config-design.md)。
 
 #### 1.5.1 SQLite 模式（默认，无需配置）
 
-`env.yaml` 不存在，或存在但不含 `database` 节时，自动使用 SQLite，数据库文件为 `~/.groot/groot.db`。
+`bootstrap.yaml` 不存在，或存在但不含 `database` 节时，自动使用 SQLite，数据库文件为 `~/.groot/groot.db`。
 
 ```yaml
-# env.yaml 不存在，或为空文件，或不包含 database 节
+# bootstrap.yaml 不存在，或为空文件，或不包含 database 节
 # 均等价于 SQLite 模式
 ```
 
@@ -267,7 +254,7 @@ database:
 | `task_id` | 与 chat_id 同格式或 UUID | 待定 | `schedule` 模块生成，保证全局唯一 |
 | `execution_id` | 与 chat_id 同格式或 UUID | 待定 | `schedule` 模块生成，保证全局唯一 |
 
-`chat_id` 对所有来源使用同一种格式：接口发起的顶层对话、子 Agent 的执行、定时任务执行、定时任务通知（已于 2026-12-05 移除，旧数据原样保留）。同一毫秒内并发生成时采用"随机起点 + 同毫秒自增"策略避免碰撞，同一进程内严格不重复（详见 `internal/memory/idgen.go`）。
+`chat_id` 对所有来源使用同一种格式：接口发起的顶层对话、被委派执行、定时任务执行、定时任务通知（已于 2026-12-05 移除，旧数据原样保留）。同一毫秒内并发生成时采用"随机起点 + 同毫秒自增"策略避免碰撞，同一进程内严格不重复（详见 `internal/memory/idgen.go`）。
 
 ### 1.7 抽象层路线
 
@@ -307,18 +294,15 @@ internal/schedule/
 | `internal/repo/` | 定义 Repository 接口 + db / local 实现 + 工厂 | 配置（db 连接或 homeDir） |
 | `internal/db/` | 数据库连接管理、方言适配（sqlite/mysql/postgres）、schema 迁移 | DSN、driver 类型 |
 | `internal/cluster/` | 调用 MemberRepo 完成注册 / 心跳 / 选举 / 故障转移 | MemberRepo |
-| `internal/schedule/` | 调用 ScheduleRepo 完成任务 CRUD / 状态流转 / 执行历史落库 | ScheduleRepo |
 | `internal/memory/` | 调用 MemoryRepo 完成会话/对话读写 | MemoryRepo |
 | `internal/sync/` | 调用 ResourceRepo 实现 push/pull/diff | ResourceRepo |
-| `cmd/groot/main.go` | 启动期根据 `env.yaml` 选择 driver，构造 DB 连接 + Repository 单例并注入各业务模块 | env.yaml |
+| `cmd/groot/main.go` | 启动期根据 `bootstrap.yaml` 的 `database` 节选择 driver，构造 DB 连接 + Repository 单例并注入各业务模块 | bootstrap.yaml |
 
 ### 1.9 数据模型
 
-数据模型是整个数据库后端的基石——所有方言、所有 Repository 实现、所有业务读写路径都建立在它之上。本节定义全部 6 张表的结构、约束、索引、语义。
+数据模型是整个数据库后端的基石——所有方言、所有 Repository 实现、所有业务读写路径都建立在它之上。本节定义全部 6 张表的逻辑结构、约束、索引、语义。其中 `schedule_tasks` / `schedule_executions` 已于 2026-12-05 随 Agent 定时任务层移除，新库不再创建，旧库原样保留。
 
 > **DDL 方言说明**：以下所有 DDL 均为 **MySQL 示例**。PostgreSQL 方言差异（`BIGINT GENERATED ALWAYS AS IDENTITY` 替代 `AUTO_INCREMENT`、`TEXT` 替代 `LONGTEXT`、`BYTEA` 替代 `LONGBLOB`、`CREATE INDEX` 替代 `KEY`、大小写敏感无需 `COLLATE utf8mb4_bin`）由 `internal/db/` 方言适配层统一处理，schema 逻辑本身不分叉。
-
-> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
 
 #### 1.9.1 设计原则
 
@@ -333,7 +317,7 @@ internal/schedule/
 | **不用 DB 外键** | 跨表关系（如 `schedule_executions.task_id` → `schedule_tasks.task_id`）由应用层维护。理由：删除任务/会话时清理多表数据，应用层用事务更可控；FK 在迁移、分库分表场景下都很碍事 |
 | **不用 DB 触发器、存储过程、视图** | 一切逻辑在应用层。DB 只做存储和检索 |
 | **默认硬删除** | memory 显式删除会话、schedule archive 等都是真实的 DELETE/UPDATE。不引入 `deleted_at` 软删字段 |
-| **乐观锁字段** | 有并发更新风险的表加乐观锁防冲突。`schedule_tasks` 加 `version BIGINT NOT NULL DEFAULT 0` 列，UPDATE 时 `WHERE id=? AND version=?` 并 `version=version+1`；`memory_sessions` 以 `round` 字段替代 version 充当乐观锁（round 天然单调递增，INSERT chat 时 `WHERE session_id=? AND round=?` 保证同 session 同轮号不重复）。其他表不启用乐观锁 |
+| **乐观锁字段** | 有并发更新风险的表加乐观锁防冲突。`schedule_tasks` 加 `version BIGINT NOT NULL DEFAULT 0` 列，UPDATE 时 `WHERE id=? AND version=?` 并 `version=version+1`；`memory_sessions` 以 `round` 字段替代 version 充当乐观锁（round 天然单调递增，写入执行树时 `WHERE session_id=? AND round=?` 保证同 session 同轮号不重复）。其他表不启用乐观锁 |
 | **索引保守设计** | 只为已知查询路径建索引，不预先为可能用到的字段加索引。后续按慢查询补 |
 | **大小写敏感的字符串主键** | `shared_resources.path` 在 MySQL 必须显式 `COLLATE utf8mb4_bin`，避免 `Skills/x.md` 与 `skills/x.md` 被识别为同一行；PG 默认敏感无需特殊处理 |
 
@@ -342,10 +326,10 @@ internal/schedule/
 | 表名 | 主键 | 对应 Repo | 行数级别 | 写频率 |
 |---|---|---|---|---|
 | `cluster_members` | `reg_id` | MemberRepo | 个位数到几十 | 高（每 3 秒心跳） |
-| `schedule_tasks` | `id`（auto） | ScheduleRepo | 百~千 | 低（用户操作） |
-| `schedule_executions` | `id`（auto） | ScheduleRepo | 万~十万 | 中（每次任务执行） |
+| `schedule_tasks`（已移除） | `id`（auto） | ScheduleRepo | 百~千 | 低（用户操作） |
+| `schedule_executions`（已移除） | `id`（auto） | ScheduleRepo | 万~十万 | 中（每次任务执行） |
 | `memory_sessions` | `session_id` | MemoryRepo | 千~万 | 中（每次新会话 / 每轮对话刷 round） |
-| `memory_chats` | `(session_id, chat_id)` | MemoryRepo | 万~百万 | 高（每次对话） |
+| `memory_chats` | `(session_id, chat_id)` | MemoryRepo | 万~百万 | 高（每次执行） |
 | `shared_resources` | `path` | ResourceRepo | 百~千 | 极低（push 时） |
 
 #### 1.9.3 cluster_members
@@ -497,13 +481,16 @@ CREATE TABLE schedule_executions (
 ```sql
 CREATE TABLE memory_sessions (
     session_id      VARCHAR(64)  NOT NULL PRIMARY KEY,
-    user_id         VARCHAR(64)  NOT NULL DEFAULT '',   -- 创建会话时由 /chat 接口传入，可为空
-    prompt          LONGTEXT     NOT NULL,              -- session 级系统提示词 / 历史压缩摘要（预留）
-    round           INT          NOT NULL DEFAULT 0,    -- 当前对话总轮数
+    tenant_id       VARCHAR(64)  NOT NULL DEFAULT '',   -- 租户标识
+    user_id         VARCHAR(64)  NOT NULL DEFAULT '',   -- 创建会话时由接口传入，可为空
+    title           VARCHAR(100) NOT NULL DEFAULT '',   -- 会话标题
+    prompt          LONGTEXT     NOT NULL,              -- 预留：长会话的历史压缩摘要
+    round           INT          NOT NULL DEFAULT 0,    -- 当前顶层请求轮数
     created_at      BIGINT       NOT NULL,
-    updated_at      BIGINT       NOT NULL,              -- 每次新增 chat 时刷新
+    updated_at      BIGINT       NOT NULL,              -- 每次新增顶层记录时刷新
 
     KEY idx_user_id (user_id),
+    KEY idx_tenant_user (tenant_id, user_id),
     KEY idx_updated_at (updated_at)
 );
 ```
@@ -511,12 +498,10 @@ CREATE TABLE memory_sessions (
 **字段语义**：
 
 - `session_id`：业务 ID，主键
-- `user_id`：会话所属用户标识，由 `/chat` 接口在创建会话时传入，可为空字符串。配套 `idx_user_id` 索引支持"列出某用户的所有 session"
-- `prompt`：预留字段，将来存放：
-  - session 级系统提示词（类似 GROOT.md，但作用域为单个 session）
-  - 长会话的历史压缩摘要（当 round 很大时无法把全部历史塞 LLM）
-  当前阶段不写入，留作未来扩展
-- `round`：当前对话总轮数。每写一条新 chat 时事务内 +1
+- `tenant_id` / `user_id`：会话归属标识，由接口在创建会话时传入，可为空字符串。`idx_tenant_user` 支持按归属列出会话；`idx_user_id` 支持按用户检索
+- `title`：会话标题，由创建会话时写入，可经 `UpdateTitle` 单独修改
+- `prompt`：预留字段，将来存放长会话的历史压缩摘要（当 round 很大时无法把全部历史塞进 LLM 上下文）。当前阶段不写入
+- `round`：当前顶层请求轮数。每次写入一棵执行树时事务内 +1，被委派执行不推进
 - `updated_at`：每次新增 chat 时刷新，反映会话最后活跃时间
 
 **对话历史的获取**：
@@ -527,7 +512,7 @@ CREATE TABLE memory_sessions (
 LoadHistory(session_id):
     SELECT instruction, result, round
     FROM memory_chats
-    WHERE session_id = ? AND status = 'completed' AND agent_name = ''
+    WHERE session_id = ? AND status = 'completed' AND parent_chat_id = ''
     ORDER BY round ASC
     → 应用层组装为 [{role: user, content: instruction}, {role: assistant, content: result}, ...]
 ```
@@ -536,30 +521,33 @@ LoadHistory(session_id):
 
 - PK：`session_id`
 - `idx_user_id`：支持按用户检索 session
+- `idx_tenant_user (tenant_id, user_id)`：按归属列出会话
 - `idx_updated_at`：按最近活跃时间排序 / 范围查询
 
 #### 1.9.7 memory_chats
 
-**职责**：每次 `/chat` 调用的完整结构化记录。
+**职责**：每次执行（顶层或被委派）的完整结构化记录。
 
 ```sql
 CREATE TABLE memory_chats (
     chat_id            VARCHAR(64)  NOT NULL,
     session_id         VARCHAR(64)  NOT NULL,
-    round              INT          NOT NULL,             -- 第几轮（在该 session 内），子 Agent 记录不占轮次
-    agent_name         VARCHAR(64)  NOT NULL DEFAULT '',  -- 主 Agent 为空字符串，子 Agent 填 agent name
+    round              INT          NOT NULL,             -- 第几轮（在该 session 内），被委派记录沿用顶层轮次
+    parent_chat_id     VARCHAR(128) NOT NULL DEFAULT '',  -- 直接发起方的 chat_id；顶层记录为空字符串
+    root_chat_id       VARCHAR(128) NOT NULL DEFAULT '',  -- 所属顶层执行的 chat_id；顶层记录等于自身 chat_id
+    agent_name         VARCHAR(64)  NOT NULL DEFAULT '',  -- 执行者 Agent 名；顶层由 groot 执行时为空字符串
     caller             VARCHAR(64)  NOT NULL DEFAULT '',  -- 调用来源标识
     prompt             LONGTEXT     NOT NULL,             -- /chat 调用时携带的系统提示词
     instruction        LONGTEXT     NOT NULL,             -- 用户输入指令（含附件元数据 JSON）
     result             LONGTEXT     NOT NULL,             -- 大模型最终回复文本
-    steps              LONGTEXT     NOT NULL,             -- 执行步骤数组 JSON（ReAct 思考链 / 工具调用 / 子 Agent 执行记录）
+    steps              LONGTEXT     NOT NULL,             -- 执行步骤数组 JSON（ReAct 思考链 / 工具调用 / 被委派执行记录）
     status             VARCHAR(16)  NOT NULL,             -- 'running' | 'completed' | 'failed' | 'cancelled'
     error              TEXT         NOT NULL,             -- 失败原因 JSON（{"code":"...","message":"..."}），成功时为空字符串
     model              VARCHAR(64)  NOT NULL DEFAULT '',  -- 使用的模型 ID
     prompt_tokens      INT          NOT NULL DEFAULT 0,
     completion_tokens  INT          NOT NULL DEFAULT 0,
     total_tokens       INT          NOT NULL DEFAULT 0,
-    duration_ms        BIGINT       NOT NULL DEFAULT 0,   -- 执行耗时（毫秒），与 schedule 侧 int64 保持一致
+    duration_ms        BIGINT       NOT NULL DEFAULT 0,   -- 执行耗时（毫秒）
     started_at         BIGINT       NOT NULL,
     finished_at        BIGINT       NULL,                 -- running 时为 NULL
 
@@ -567,15 +555,18 @@ CREATE TABLE memory_chats (
     KEY idx_session_round (session_id, round),
     KEY idx_session_started (session_id, started_at DESC),
     KEY idx_started_at (started_at),
-    KEY idx_status (status)
+    KEY idx_status (status),
+    KEY idx_mc_root (session_id, root_chat_id)
 );
 ```
 
 **字段语义**：
 
-- `chat_id`：业务 ID，与 `session_id` 组成联合主键，在所属 session 内唯一。格式 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符，主 Agent 与子 Agent 的记录格式相同
-- `round`：本 chat 在所属 session 内的轮次（1-based）。**仅主 Agent 对话推进轮次**；子 Agent 记录沿用其父 chat 的 round（不递增 session.round）
-- `agent_name`：主 Agent 记录填空字符串 `''`；子 Agent 记录填对应 agent name
+- `chat_id`：业务 ID，与 `session_id` 组成联合主键，在所属 session 内唯一。格式 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符，顶层与被委派执行的记录格式相同
+- `round`：本 chat 在所属 session 内的轮次（1-based）。**只有顶层记录推进轮次**；被委派记录沿用顶层记录的 round（不递增 session.round）
+- `parent_chat_id`：直接发起方的 `chat_id`；顶层记录为空字符串
+- `root_chat_id`：所属顶层执行的 `chat_id`；顶层记录等于自身的 `chat_id`
+- `agent_name`：执行者的 Agent 名；顶层由 `groot` 执行时为空字符串，被委派记为对应 Agent 名
 - `caller`：调用来源标识，对应现有 `ChatRecord.Caller` 字段
 - `prompt`：本次调用携带的系统提示词（API `/chat` 入参显式传入时使用）
 - `instruction`：用户输入指令的完整内容，附件元数据以 JSON 形式嵌入
@@ -588,74 +579,67 @@ CREATE TABLE memory_chats (
 - `duration_ms`：执行耗时
 - `started_at` / `finished_at`：开始 / 结束时间戳。running 时 `finished_at = NULL`
 
-**子 Agent 记录的处理方式**：
+**执行树记录策略**：
 
-子 Agent 的对话执行记录**与主 Agent 同表（`memory_chats`）持久化**，通过 `agent_name` 区分：
+每次执行（顶层或被委派）都是一行，通过 `parent_chat_id`、`root_chat_id`、`agent_name` 还原委派树：
 
-- 主 Agent 记录：`agent_name = ''`，`round = session.round + 1`，写入时事务推进 `memory_sessions.round`
-- 子 Agent 记录：`agent_name = '<sub agent name>'`，`round = 父 chat 的 round`（沿用），**不推进 `memory_sessions.round`**
+- 顶层记录：`parent_chat_id = ''`，`root_chat_id` 等于自身的 `chat_id`；写入时推进 `memory_sessions.round`
+- 被委派记录：`parent_chat_id` 为直接发起方的 `chat_id`，`root_chat_id` 为顶层记录的 `chat_id`；沿用顶层记录的 round，**不推进 `memory_sessions.round`**
+- 顶层由 `groot` 执行时 `agent_name = ''`；被委派记录的 `agent_name` 为对应 Agent 名
 
 这样：
 
-- session 的 round 序列是「主 Agent 视角」的轮次，子 Agent 不消耗 round
-- `LoadHistory` 过滤 `agent_name = ''` 后得到的全是主 Agent 轮次，上下文顺序清晰
-- 子 Agent 仍以独立行存在，token / steps / model 等字段不丢失，可观测性完整
-- 同一父 chat 下若并发触发多个子 Agent，它们行的 `round` 都等于父轮次，靠 `chat_id` 区分
+- session 的 round 序列是「顶层请求视角」的轮次，被委派执行不消耗 round
+- `LoadHistory` 过滤 `status = 'completed' AND parent_chat_id = ''` 后得到的全是顶层轮次，上下文顺序清晰
+- 每次执行仍以独立行存在，token / steps / model / duration 等字段不丢失，可观测性完整
+- 同一父记录下并发触发多个委派执行时，它们行的 `round` 都等于顶层轮次，靠 `chat_id` 区分
+- 按 `session_id + root_chat_id` 可查出一次用户请求的整棵执行树
 
 **约束与索引**：
 
 - PK：`(session_id, chat_id)`。`chat_id` 的唯一范围是所属 session，不同 session 可以出现相同的 `chat_id`；定位一条记录需要同时给出两个值
-- `idx_session_round (session_id, round)`：按主 Agent 轮次回放/检索父子记录
+- `idx_session_round (session_id, round)`：按顶层轮次回放/检索父子记录
 - `idx_session_started`：列出会话历史
 - `idx_started_at`：全局按时间范围扫描（管理用途，如运维 SQL 手动清理历史记录）
 - `idx_status`：查"卡住的 running" / "失败的"
+- `idx_mc_root (session_id, root_chat_id)`：按一次顶层请求查询整棵执行树及其 token 合计
 
-> 历史曾设计过 `uk_session_round (session_id, round)` 唯一约束，但子 Agent 沿用父轮次会与主 Agent 同 round 冲突，所以**仅作非唯一索引**保留，主 Agent 同 round 唯一性靠下文事务里的乐观锁保证。
+> 历史曾设计过 `uk_session_round (session_id, round)` 唯一约束，但被委派记录沿用顶层轮次会与顶层记录同 round 冲突，所以**仅作非唯一索引**保留，顶层记录同 round 唯一性靠下文事务里的乐观锁保证。
 
-**写入新 chat 的事务约定**：
+**写入执行树的事务约定**（`SaveChatTree`）：
 
-主 Agent 路径（`agent_name=''`）：
-
-```
+```sql
 BEGIN
-  cur_round  := SELECT round FROM memory_sessions WHERE session_id = :sid
+  cur_round  := SELECT round FROM memory_sessions WHERE session_id = :sid   -- 不存在 → ErrNotFound
   next_round := cur_round + 1
-  INSERT INTO memory_chats (chat_id, session_id, round, agent_name, ...) VALUES (..., next_round, '', ...)
+  INSERT INTO memory_chats (..., round=next_round, parent_chat_id='',
+                            root_chat_id=root.chat_id, ...)                -- 根记录
+  INSERT INTO memory_chats (..., round=next_round, parent_chat_id=<直接发起方>,
+                            root_chat_id=root.chat_id, ...)                -- 每个被委派记录
   rows := UPDATE memory_sessions
              SET round = next_round, updated_at = :now
-           WHERE session_id = :sid AND round = cur_round   -- 乐观锁
-  if rows == 0 → ROLLBACK → return ErrConflict   -- 另一事务已推进 round，本次写作废
+           WHERE session_id = :sid AND round = cur_round                   -- 乐观锁
+  if rows == 0 → ROLLBACK → return ErrConflict
 COMMIT
 ```
 
-子 Agent 路径（`agent_name != ''`）：
-
-```
-BEGIN
-  exists := SELECT COUNT(*) FROM memory_sessions WHERE session_id = :sid
-  if exists == 0 → ROLLBACK → return ErrNotFound
-  INSERT INTO memory_chats (chat_id, session_id, round, agent_name, ...) VALUES (..., :parent_round, :agent_name, ...)
-  UPDATE memory_sessions SET updated_at = :now WHERE session_id = :sid   -- 仅刷新 mtime，不动 round
-COMMIT
-```
-
-`ErrConflict` 触发点（仅主 Agent 路径）：
-- `UPDATE 0 行`：SELECT 和 UPDATE 之间另一事务已提交新 chat 推进了 round，`WHERE round = cur_round` 不再匹配。**必须 rollback**，否则 `memory_sessions.round` 不更新，导致后续写入永远拿到同一个 `next_round`
-
-调用方收到 `ErrConflict` 后重新 `GetSession` 获取最新 round，再次尝试。
+- 根记录与全部被委派记录在同一事务内写入，任一插入冲突（主键重复）返回 `ErrConflict`，整棵树都不写入，不留下半棵树。
+- 被委派记录的 `ParentChatID` 必须非空，由 `call_agent` 在登记执行树节点时写入；为空视为调用方错误，实现直接返回错误。
+- `SaveChat(rec)` 等价于 `SaveChatTree(rec, nil)`，用于只有顶层记录的场景。
+- `ErrConflict` 只由最后一步的乐观锁产生：SELECT 与 UPDATE 之间另一事务已推进 round，`WHERE round = cur_round` 不再匹配。调用方重新 `GetSession` 取最新 round 后重试。
 
 **LoadHistory 查询约定**：
 
 ```sql
-SELECT chat_id, session_id, round, prompt, instruction, result, steps, status,
+SELECT chat_id, session_id, round, parent_chat_id, root_chat_id, prompt, instruction, result, steps, status,
        error, agent_name, caller, model, prompt_tokens, completion_tokens,
        total_tokens, duration_ms, started_at, finished_at
 FROM memory_chats
-WHERE session_id = ? AND status = 'completed' AND agent_name = ''
+WHERE session_id = ? AND status = 'completed' AND parent_chat_id = ''
 ORDER BY round ASC
 ```
 
-`agent_name = ''` 过滤确保只取主 Agent 的对话轮次，不混入任何子 Agent 记录。
+`parent_chat_id = ''` 过滤确保只取顶层记录，不混入任何被委派执行。
 
 #### 1.9.8 shared_resources
 
@@ -678,7 +662,7 @@ PG 方言：`LONGBLOB` → `BYTEA`，其余字段无差异。MySQL 中 `path` �
 
 **字段语义**：
 
-- `path`：相对 `~/.groot/` 的路径，如 `skills/weather/SKILL.md`、`subagents/qa/skills/lint/run.sh`、`GROOT.md`、`config.yaml`。不带任何前缀。**大小写敏感** —— `Skills/X` 与 `skills/x` 是不同的路径
+- `path`：相对 `~/.groot/` 的路径，如 `agents/weather/agent.md`、`agents/qa/skills/lint/run.sh`、`agents/groot/mcp/search.json`。不带任何前缀。**大小写敏感** —— `Agents/X` 与 `agents/x` 是不同的路径
 - `content`：原始字节流。文本（md / yaml / json）与二进制（py / sh / jar / 可执行）统一存储，不区分类型，应用层按 path 后缀决定如何解释
 - `content_type`：MIME 类型，仅用于展示用途（将来 web UI 预览资源时需要）。**不参与 diff 比对**，不影响读写逻辑。push 时调用方未指定可留空
 - `size`：字节数。冗余字段，避免 diff 时反复 `LENGTH(content)`
@@ -700,7 +684,7 @@ mtime 不再参与判等，仅作为"新旧"参考显示给用户。因此 **pul
 **为什么 content 必须是二进制**：
 
 - `skills/<skill>/` 目录下不仅有 SKILL.md，还可能有 py 脚本、sh 脚本、jar 文件、编译好的可执行二进制
-- `subagents/<name>/skills/<skill>/` 同理
+- `agents/<name>/skills/<skill>/` 同理
 - 强制 LONGTEXT 会因非 UTF-8 字节序列报错。LONGBLOB / BYTEA 才能装任何文件
 
 **索引策略**：
@@ -715,10 +699,10 @@ mtime 不再参与判等，仅作为"新旧"参考显示给用户。因此 **pul
 | Leader 心跳更新 | `cluster_members` | 否（单行 UPDATE） |
 | Leader 选举尝试 | `cluster_members` | 否（单 UPDATE / INSERT 靠 SQL 原子性） |
 | Leader 清理超时成员 | `cluster_members` | 否（单 DELETE 多行） |
-| 创建任务 | `schedule_tasks` | 否（单 INSERT） |
-| 任务状态流转（active → archive） | `schedule_tasks` | 否（单 UPDATE，靠 version 乐观锁） |
-| 任务执行完成 | `schedule_executions` + `schedule_tasks` | **是**（写 execution + 更新 task.last_run_at 必须原子） |
-| 写一条新 chat | `memory_chats` + `memory_sessions` | **是**（INSERT chat + UPDATE session.round 必须原子，靠乐观锁） |
+| 创建任务（已移除） | `schedule_tasks` | 否（单 INSERT） |
+| 任务状态流转（active → archive，已移除） | `schedule_tasks` | 否（单 UPDATE，靠 version 乐观锁） |
+| 任务执行完成（已移除） | `schedule_executions` + `schedule_tasks` | **是**（写 execution + 更新 task.last_run_at 必须原子） |
+| 写一棵执行树 | `memory_chats` + `memory_sessions` | **是**（`SaveChatTree` 单事务写入根记录与全部被委派记录 + UPDATE session.round，靠乐观锁） |
 | 删除会话 | `memory_chats` + `memory_sessions` | **是**（先删 chats 后删 session，原子） |
 | Push 一批资源 | `shared_resources` | 否（一行一行 UPSERT，sync 本身幂等） |
 
@@ -727,10 +711,10 @@ mtime 不再参与判等，仅作为"新旧"参考显示给用户。因此 **pul
 | 表 | 预估行数 | 单行大小 | 总数据量 | 索引数 |
 |---|---|---|---|---|
 | `cluster_members` | 个位数到几十 | < 1 KB | 忽略 | 1（PK） |
-| `schedule_tasks` | 千 | ~5 KB（含 payload） | < 50 MB | 3 |
-| `schedule_executions` | 万~十万 | ~10 KB | < 2 GB | 3 |
-| `memory_sessions` | 千~万 | < 1 KB（无 history 列后） | < 10 MB | 3 |
-| `memory_chats` | 万~百万 | ~50 KB | **~50 GB** | 4 |
+| `schedule_tasks`（已移除） | 千 | ~5 KB（含 payload） | < 50 MB | 3 |
+| `schedule_executions`（已移除） | 万~十万 | ~10 KB | < 2 GB | 3 |
+| `memory_sessions` | 千~万 | < 1 KB（无 history 列后） | < 10 MB | 4 |
+| `memory_chats` | 万~百万 | ~50 KB | **~50 GB** | 6 |
 | `shared_resources` | 百~千 | ~10 KB（含 LONGBLOB） | < 50 MB | 2 |
 
 `memory_chats` 是唯一的"重表"，但单库数十 GB 远在 MySQL/PG 单库胜任范围内。如需手工运维清理（例如按时间删除 N 天前的 chat），`idx_started_at` 索引支持高效的范围 DELETE。系统本身不内置定时清理任务。
@@ -743,8 +727,8 @@ mtime 不再参与判等，仅作为"新旧"参考显示给用户。因此 **pul
 |---|---|---|
 | `cluster/members/{regID}` 文件存在 | `cluster_members` 行存在 | ✅ |
 | 文件 mtime（local fs 纳秒 / minio 秒级） | `heartbeat_at`（毫秒） | ✅ 精度统一为毫秒 |
-| `schedules/{status}/{id}/task.json` | `schedule_tasks` 行 | ✅ |
-| MoveTask 重命名目录 | `UPDATE schedule_tasks SET status=?` | ✅ 原子性提升（不再依赖 minio 两阶段补偿） |
+| `schedules/{status}/{id}/task.json`（历史） | `schedule_tasks` 行 | ✅ |
+| MoveTask 重命名目录（历史） | `UPDATE schedule_tasks SET status=?` | ✅ 原子性提升（不再依赖 minio 两阶段补偿） |
 | `memory/{sid}/history.json` | 不存——从 `memory_chats` 实时聚合 | ⚠️ 取消"历史摘要落盘"概念，未来由 `memory_sessions.prompt` 承接长会话压缩摘要 |
 | `memory/{sid}/chats/{ts}.json` | `memory_chats` 行（结构化拆字段） | ✅（结构化粒度更细） |
 | MinIO `LastModified` | `shared_resources.updated_at` | ✅ 精度提升为毫秒 |
@@ -905,7 +889,9 @@ var ErrConflict = errors.New("schedule: version conflict")
 | `Steps` | `[]Step` | ReAct 步骤数组，落库前序列化为 JSON |
 | `Status` | string | `'running' \| 'completed' \| 'failed' \| 'cancelled'` |
 | `Error` | `*Error` | 失败原因（含 `Code` / `Message`），成功时为 nil；落库前序列化为 JSON |
-| `Caller` / `AgentName` | string / string | 调用来源 / 子 Agent 名（主 Agent 为空字符串） |
+| `Caller` / `AgentName` | string / string | 调用来源 / 执行者 Agent 名（顶层由 `groot` 执行时为空字符串） |
+| `ParentChatID` | string | 直接发起方的 `chat_id`；顶层记录为空字符串 |
+| `RootChatID` | string | 所属顶层执行的 `chat_id`；顶层记录等于自身 `ChatID` |
 | `Duration` (deprecated) | int | 单位秒，从 `DurationMs` 整除 1000 得到，仅供旧 API 响应字段 `duration` 兼容 |
 | `DurationMs` | int64 | 单位毫秒，DB 真实存储字段 |
 | `PromptTokens` / `CompletionTokens` / `TotalTokens` | int / int / int | LLM token 计数 |
@@ -922,12 +908,17 @@ var ErrConflict = errors.New("schedule: version conflict")
 // Session 会话元数据（对应 memory_sessions 表）
 type Session struct {
     SessionID string
-    UserID    string    // 预留
-    Prompt    string    // 预留
-    Round     int
+    TenantID  string    // 租户标识，与 UserID 一起构成会话归属过滤条件
+    UserID    string    // 用户标识，与 TenantID 一起构成会话归属过滤条件
+    Prompt    string    // 预留：长会话压缩摘要
+    Title     string    // 会话标题
+    Round     int       // 当前顶层请求轮数
     CreatedAt time.Time
     UpdatedAt time.Time
 }
+
+// TokenSum 为一棵执行树内全部记录的 token 合计。
+type TokenSum struct{ Prompt, Completion, Total int }
 
 // MemoryRepo 会话与对话记录仓储
 type MemoryRepo interface {
@@ -940,31 +931,53 @@ type MemoryRepo interface {
     // ExistsSession 判断会话是否存在。
     ExistsSession(ctx context.Context, sessionID string) (bool, error)
 
-    // ListSessions 列出所有会话元数据，按 updated_at 倒序。
-    // 返回完整 Session struct 供 API 层渲染列表（保留 session_id / round / created_at / updated_at 等字段）。
-    ListSessions(ctx context.Context) ([]*Session, error)
+    // ListSessions 按 updated_at 倒序返回一页会话。
+    // owner 为 nil 时不过滤；非 nil 时只返回 tenant_id 与 user_id 同时匹配的会话。
+    ListSessions(ctx context.Context, owner *SessionOwner, limit, offset int) ([]*Session, error)
 
-    // SaveChat 写入一条对话记录。事务内原子完成：
-    //   - 主 Agent 记录（rec.AgentName == ""）：INSERT memory_chats + 乐观锁 UPDATE memory_sessions
-    //     （round=session.round+1、updated_at 刷新）；CAS 失败返回 ErrConflict
-    //   - 子 Agent 记录（rec.AgentName != ""）：INSERT memory_chats（round 用调用方传入的父 round）
-    //     + UPDATE memory_sessions 仅刷新 updated_at；不动 round
-    // session 不存在返回 ErrNotFound。
-    SaveChat(ctx context.Context, rec *memory.ChatRecord) error
+    // CountSessions 返回与 ListSessions 相同过滤条件下的会话总数。
+    CountSessions(ctx context.Context, owner *SessionOwner) (int, error)
+
+    // SaveChat 写入一条顶层记录，等价于 SaveChatTree(rec, nil)。
+    SaveChat(ctx context.Context, rec *ChatRecord) error
+
+    // SaveChatTree 在一个事务内保存一棵执行树：根记录以会话当前轮次加一写入，
+    // parent_chat_id 为空、root_chat_id 为自身 ChatID；children 沿用根记录的轮次，
+    // root_chat_id 为根记录的 ChatID，parent_chat_id 取记录自带的值（必填）。
+    // 会话轮次只推进一次。任一插入冲突返回 ErrConflict 且整棵树都不写入；
+    // 会话不存在返回 ErrNotFound。
+    SaveChatTree(ctx context.Context, root *ChatRecord, children []*ChatRecord) error
+
+    // ListExecutions 返回会话 sessionID 内 root_chat_id 等于 rootChatID 的全部记录
+    // （根记录与各级委派记录），按 started_at、chat_id 升序。
+    ListExecutions(ctx context.Context, sessionID, rootChatID string) ([]*ChatRecord, error)
+
+    // SumExecutionTokens 返回 ListExecutions 同一条件下的 token 合计（SQL SUM）。
+    SumExecutionTokens(ctx context.Context, sessionID, rootChatID string) (TokenSum, error)
 
     // GetChat 查询会话 sessionID 内的单条对话记录（session_id = ? AND chat_id = ?）。
     // 该会话内不存在返回 ErrNotFound。
-    GetChat(ctx context.Context, sessionID, chatID string) (*memory.ChatRecord, error)
+    GetChat(ctx context.Context, sessionID, chatID string) (*ChatRecord, error)
+
+    // GetLatestChat 返回最近的顶层已完成记录。不存在返回 ErrNotFound。
+    GetLatestChat(ctx context.Context, sessionID string) (*ChatRecord, error)
 
     // LoadHistory 从 memory_chats 实时聚合对话历史（替代原 history.json）。
-    // 返回该 session 下 status='completed' AND agent_name='' 的所有主 Agent chat，按 round 升序排列。
-    // agent_name='' 过滤确保子 Agent 记录不混入 LLM 上下文。
+    // 返回该 session 下 status='completed' AND parent_chat_id='' 的所有顶层记录，按 round 升序排列。
+    // parent_chat_id='' 过滤确保被委派执行不混入 LLM 上下文。
     // 调用方按需截取最近 N 轮（由 config.memory.history_window 控制）。
-    LoadHistory(ctx context.Context, sessionID string) ([]*memory.ChatRecord, error)
+    LoadHistory(ctx context.Context, sessionID string) ([]*ChatRecord, error)
+
+    // UpdateTitle 只更新会话标题，不动 updated_at。
+    UpdateTitle(ctx context.Context, sessionID, title string) error
 
     // DeleteSession 删除会话及其所有对话记录（事务内原子完成）。
     // 不存在视为成功（幂等）。
     DeleteSession(ctx context.Context, sessionID string) error
+
+    // SearchChats 在已完成顶层记录（parent_chat_id=''）的 instruction / result 中
+    // 模糊匹配 keyword，按开始时间倒序返回最多 limit 条。
+    SearchChats(ctx context.Context, owner *SessionOwner, keyword string, limit int) ([]*SearchHit, error)
 }
 ```
 
@@ -1193,3 +1206,14 @@ make build-all   # darwin-arm64 / linux-amd64 / windows-amd64
 - **调整**：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`，`chat_id` 的唯一范围由全表调整为所属 session。
 - **调整**：`MemoryRepo.GetChat` 增加 `sessionID` 参数，查询带 `session_id` 条件。
 - **数据**：主键变化不提供升级路径，已有的开发库按《数据库建表策略设计文档》1.4 删除后重启重建。
+
+### 2.4 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- **新增**：`memory_chats.parent_chat_id` / `root_chat_id` 两列与索引 `idx_mc_root (session_id, root_chat_id)`；一次顶层请求的整棵执行树每节点一行，由 `SaveChatTree` 在同一事务内写入。
+- **调整**：历史、最近记录与搜索的顶层记录条件由 `agent_name = ''` 调整为 `status = 'completed' AND parent_chat_id = ''`。
+- **调整**：集群共享配置的同步白名单根由 `skills` / `subagents` / `mcp` / `GROOT.md` / `config.yaml` 调整为 `agents`；各 Agent 的 `agent.md`、`skills/`、`mcp/` 都位于 `agents/{name}/` 下。
+- **调整**：热加载判定按资源类型区分——`agents/{name}/skills/` 立即生效，`agent.md`、`mcp/` 与 Agent 目录的新增、删除、改名需重启。
+- **移除**：根目录的 `skills/`、`subagents/`、`mcp/`、`GROOT.md`；会话级系统提示词注入（`session_rules.md`）。
+- **配置入口说明**：数据库连接配置的载体已由 `env.yaml` 迁移为 `bootstrap.yaml` 的 `database` 节，见 [单一 bootstrap.yaml 配置文件设计文档](2026-09-27-bootstrap-config-design.md)；本文功能章节已按该入口表述，迁移与老文件处理见 bootstrap 文档 §1.7。

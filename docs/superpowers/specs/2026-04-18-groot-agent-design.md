@@ -15,7 +15,7 @@ Groot 是面向业务系统的 AI Agent 服务。通过 REST API 接入，让你
 - 自然语言交互：接收指令 + 附件，无需编写代码逻辑
 - 智能决策执行：自动判断意图，自主选择调用 Skills 或 MCP 工具完成任务
 - 流式进度反馈：通过 SSE 实时推送 thinking / tool_calls / tool_result / message 事件
-- 多 Agent 编排：主 Agent 通过 `call_agent` 工具调度子 Agent 完成专项任务
+- 多 Agent 协作：所有 Agent 使用同一种定义，任何 Agent 都可以通过 `call_agent` 工具把任务委派给其他 Agent
 - 热插拔扩展：Skills 支持动态添加，无需重启服务
 
 ### 1.2 技术栈
@@ -73,7 +73,7 @@ llm:
 
 **模型切换：**
 
-每次 `POST /chat` 请求可以通过 `X-Model-Name` header 显式指定使用哪个 model；省略时使用 `default_model`。修改 `default_model` 默认值需要重启服务才能生效。
+每次 `POST /chat/completions` 请求可以通过请求体 `model` 字段显式指定模型；省略时由 Agent 装配按「执行者 `agent.md` 的 `model` > 系统默认模型」解析。修改默认模型需要重启服务才能生效。
 
 ---
 
@@ -89,17 +89,17 @@ llm:
 │  ┌─────────────────────────────────┐  ┌─────────────────────────────────┐ │
 │  │         REST API (Hertz)        │  │      Security & Control         │ │
 │  ├─────────────────────────────────┤  ├─────────────────────────────────┤ │
-│  │  POST   /chat                   │  │  Auth Middleware (API Key)      │ │
+│  │  POST   /chat/completions       │  │  Auth Middleware (API Key)      │ │
 │  │  GET    /chat/status/{sid}      │  │  Rate Limit Middleware          │ │
 │  │  GET    /chat/{sid}             │  │  SSE Stream Handler             │ │
 │  │  GET    /chat/{sid}/{cid}       │  │  Attachment Validator           │ │
 │  │  GET    /sess/{sid}             │  │                                 │ │
 │  │  GET    /sess/history           │  │                                 │ │
-│  │  GET    /agents                 │  │                                 │ │
-│  │  GET    /skills                 │  │                                 │ │
-│  │  GET    /tools                  │  │                                 │ │
+│  │  GET    /web/agents             │  │                                 │ │
+│  │  GET    /web/skills             │  │                                 │ │
+│  │  GET    /web/tools              │  │                                 │ │
 │  │  GET    /models                 │  │                                 │ │
-│  │  GET    /health                 │  │                                 │ │
+│  │  GET    /web/health             │  │                                 │ │
 │  │                                 │  │                                 │ │
 │  └─────────────────────────────────┘  └─────────────────────────────────┘ │
 │                                                                           │
@@ -180,12 +180,12 @@ llm:
 | 组件 | 职责 |
 |------|------|
 | Agent Engine（[engine.go](internal/agent/engine.go)） | 基于 eino `ChatModelAgent` + `Runner` 的 ReAct 执行；构造 system instruction、消息列表、工具集；事件循环转发 SSE；token / step 累积 |
-| Executor（[executor.go](internal/agent/executor.go)） | 区分 Solo / 编排模式，挂载 `call_agent`、装配 skill middleware，落库 `ChatRecord` |
-| Sub-Agent Registry（[subagent_registry.go](internal/agent/subagent_registry.go)） | 扫描 `subagents/{name}/agent.md`，加载子 Agent 元数据、独立 MCP / Skills，提供 `call_agent` 工具实现 |
-| Skills | 通过 eino `einoskill` 中间件挂载：扫描 `{GROOT_HOME}/skills/`，向 system prompt 注入 skill 摘要表，按需通过工具加载完整指令 |
-| MCP（[internal/mcp/](internal/mcp)） | 加载 `{GROOT_HOME}/mcp/*.json` 配置，自动 `tools/list` 发现，向引擎注册 BaseTool 列表 |
-| Memory（[internal/memory/](internal/memory)） | Session 元数据 / 单轮 ChatRecord 持久化（`memory_sessions` / `memory_chats`），按需聚合历史消息，注入 `session_rules.md` 嵌入规则，`Cleanup` 定时清理 |
-| Runtime State（[runtime_state.go](internal/agent/runtime_state.go)） | 活跃对话注册 / 并发互斥（`sync.Map`）、子 Agent 运行状态快照 |
+| Executor（[executor.go](internal/agent/executor.go)） | 解析执行者、读取运行时配置，委托 `AgentEntry.Build` 装配 Agent，运行事件循环并把整棵执行树落库 |
+| Agent Registry（[agent_registry.go](internal/agent/agent_registry.go)） | 启动时扫描 `agents/{name}/agent.md`，加载全部 Agent（含 `groot`）的定义与各自独立的 MCP / Skills，提供可委派名单与委派并发控制 |
+| Skills | 通过 eino `einoskill` 中间件挂载：扫描 `{GROOT_HOME}/agents/{name}/skills/`，向该 Agent 的 system prompt 注入 skill 摘要表，按需通过工具加载完整指令 |
+| MCP（[internal/mcp/](internal/mcp)） | 加载 `{GROOT_HOME}/agents/{name}/mcp/*.json` 配置，自动 `tools/list` 发现，向该 Agent 注册 BaseTool 列表 |
+| Memory（[internal/memory/](internal/memory)） | Session 元数据与执行记录持久化（`memory_sessions` / `memory_chats`），按需聚合历史消息；一次顶层请求的整棵委派树在同一事务内写入 |
+| Runtime State（[runtime_state.go](internal/agent/runtime_state.go)） | 活跃对话注册 / 并发互斥（`sync.Map`）、被委派执行运行状态快照 |
 
 **System Layer（系统层）**
 
@@ -203,29 +203,29 @@ llm:
 - Intelligence Layer → System Layer：读取配置、写入日志、读写数据库
 
 **智能层内部依赖：**
-- Executor → Engine：构造 EngineConfig 并调用 `Engine.Run`
-- Engine → MCP Manager：通过 `MCPManager.GetTools()` 装配工具集
+- Executor → Engine：构造 EngineConfig 并调用 `Engine.Run`；Agent 的装配由 `AgentEntry.Build` 完成
+- AgentEntry.Build → MCP Manager / Skill 中间件：装配该 Agent 的工具与 skill
 - Engine → einoskill middleware：通过 `agentConfig.Handlers` 挂载 skill 处理
 - Executor → Memory：写入 `ChatRecord` 与历史 Message
-- Executor → RuntimeState：注册活跃对话、子 Agent 状态记账
+- Executor → RuntimeState：注册活跃对话、被委派执行状态记账
 
 **工具注册机制：**
 
 **Skills 注册给 Agent：**
-- 启动时由 `einoskill.NewBackendFromFilesystem` 扫描 `{GROOT_HOME}/skills/{name}/SKILL.md`
+- 每个 Agent 启动时由 `einoskill.NewBackendFromFilesystem` 扫描 `{GROOT_HOME}/agents/{name}/skills/{skill}/SKILL.md`
 - `einoskill.NewMiddleware` 通过 `CustomSystemPrompt` 把 skill 名称 + 描述拼成"可用 Skill"摘要表注入 system prompt
 - 用户请求触发匹配时，LLM 通过框架自带的 skill 工具按需加载完整指令（progressive disclosure）
 
 **MCP 工具注册给 Agent：**
-- 启动时 `mcp.Manager.LoadAll` 扫描 `{GROOT_HOME}/mcp/*.json`，连接 MCP Server
+- 每个 Agent 启动时 `mcp.Manager.LoadAll` 扫描 `{GROOT_HOME}/agents/{name}/mcp/*.json`，连接 MCP Server
 - 自动调用 `tools/list` 发现工具，缓存为 `tool.BaseTool` 列表
-- `Engine.buildTools` 把 MCP 工具与 `extraTools`（编排模式下的 `call_agent`）合并
+- `AgentEntry.Build` 把该 Agent 的 MCP 工具、skill 中间件与（满足条件时的）`call_agent` 一起装入 eino Agent
 
 **Agent 工具列表示例：**
 
 | 工具类型 | 名称 | 描述 |
 |---------|------|------|
-| 内置 | call_agent | 调用指定子 Agent 执行任务（仅主 Agent 编排模式） |
+| 内置 | call_agent | 把任务委派给本次可委派名单中的 Agent（任何持有该工具的 Agent 都可发起） |
 | Skill | （由 `einoskill` 工具加载，工具名 = skill 名） | 由 SKILL.md 定义；摘要进 system prompt，正文按需通过 skill 工具加载 |
 | MCP | 由 MCP Server `tools/list` 自动发现 | 名称、描述、参数定义来自 MCP Server |
 
@@ -235,30 +235,30 @@ llm:
 
 ```
 {GROOT_HOME}/
-├── config.yaml                    # 主配置文件
-├── env.yaml                       # 节点本地基础设施配置（数据库连接凭据，可选）
-├── GROOT.md                       # 项目规范文件（自动注入系统指令）
-├── skills/                        # Skills 目录（固定位置）
-│   └── {skill-name}/SKILL.md      # Skill 定义文件
-├── mcp/                           # MCP 配置目录（固定位置）
-│   └── {mcp-name}.json            # MCP 配置文件
-├── subagents/                     # 子 Agent 目录（固定位置）
-│   └── {agent-name}/agent.md      # 子 Agent 入口文件
+├── bootstrap.yaml                 # 启动配置（服务端口、日志、数据库连接等）
+├── agents/                        # 全部 Agent 的定义与资源
+│   ├── groot/                     # 默认 Agent
+│   │   ├── agent.md               # 定义文件（frontmatter + 系统提示词）
+│   │   ├── mcp/                   # 该 Agent 的 MCP 配置
+│   │   └── skills/                # 该 Agent 的 Skills
+│   └── {agent-name}/              # 其他 Agent，目录名即 Agent 名
+│       ├── agent.md
+│       ├── mcp/
+│       └── skills/
 ├── {logDir}/                      # 日志目录（可配置位置，默认 logs）
 │   └── groot-{date}.log           # 日志文件
-└── groot.db                       # SQLite 模式下的本地数据库（cluster / memory / shared_resources 全部表）
+└── groot.db                       # SQLite 模式下的本地数据库
 ```
 
 **目录说明：**
-- `skills`、`mcp`、`subagents` 目录固定在 `{GROOT_HOME}` 下，不可配置
+- `agents/` 目录固定在 `{GROOT_HOME}` 下，其下一级目录名即 Agent 名；每个 Agent 的 `mcp/` 与 `skills/` 固定在自己的目录内
 - 运行时数据（cluster 成员注册 / memory 会话与对话）落到数据库后端：
   - SQLite 模式（默认）：`~/.groot/groot.db`
   - MySQL/PG 模式：远端数据库的 `cluster_members` / `memory_sessions` / `memory_chats` 三张表
   详见 [数据库后端设计](2026-06-10-database-backend-design.md)
-- 集群共享配置（`config.yaml` / `skills/` / `subagents/` / `mcp/` / `GROOT.md`）：本地 HOME 是运行时读取入口；MySQL/PG 模式下通过 Web 工作空间面板的同步功能同步到 `shared_resources` 表，详见 [sync 模块设计](2026-06-08-sync-design.md)
+- 集群共享配置（`agents/`）：本地 HOME 是运行时读取入口；MySQL/PG 模式下通过 Web 工作空间面板的同步功能同步到 `shared_resources` 表，详见 [sync 模块设计](2026-06-08-sync-design.md)
 - `logs` 目录可通过 `logging.file.directory` 配置，支持相对/绝对路径，永远落本地磁盘（不参与同步）
-- `env.yaml` 是节点本地配置（含数据库连接凭据），不参与集群同步；详见 [数据库后端设计 §1.5](2026-06-10-database-backend-design.md#15-envyaml-配置格式)
-- 会话规则以 `//go:embed session_rules.md` 形式嵌入二进制（[internal/memory/session_rules.md](internal/memory/session_rules.md)），不落盘
+- `bootstrap.yaml` 是节点本地配置（含数据库连接凭据），不参与集群同步；详见 [启动配置设计](2026-09-27-bootstrap-config-design.md)
 
 ---
 
@@ -276,9 +276,9 @@ llm:
 ├─ 1. 请求校验
 │   ├─ 解析 JSON 请求体
 │   ├─ 校验 instruction 非空
-│   ├─ 提取 X-Model-Name header，校验模型名是否在 LLM 配置中
+│   ├─ 提取请求体 model，校验模型名是否在 LLM 配置中
 │   ├─ 提取 X-User-ID header
-│   ├─ 提取 X-Agent-Name header（不传或传 "groot" → 编排模式；传子 Agent 名 → Solo 模式，需在 SubAgentRegistry 中存在）
+│   ├─ 解析 agent_name（请求体字段；省略或为 "groot" 时由 groot 执行，其他值必须命中 Agent 注册表）
 │   ├─ 附件校验（attachment.Handler.Validate）：数量、单/总大小、扩展名白名单
 │   └─ 任一校验失败 → 返回 400 + 对应 status code，终止
 │
@@ -326,11 +326,10 @@ llm:
 │   └─ Executor.Execute(ctx, sessionID, task, sseWriter)
 │
 └─ 9. Executor 内部执行（详见 4.1 Engine 流程）
-    ├─ 区分 Solo / 编排模式装配 mcpManager / middlewares / extraTools / agent.md
+    ├─ 解析执行者，读取运行时配置，调用 AgentEntry.Build 装配 Agent
     ├─ 构造 Engine 并调用 Engine.Run（事件循环转发 SSE）
-    ├─ 计算 duration、汇总 status / result / steps / tokens
-    ├─ memory.SaveChatRecord（事务内写 memory_chats + 更新 memory_sessions.round）
-    ├─ memory.AppendMessage（DB 模式 no-op）
+    ├─ 结束执行树，汇总每个节点的 status / result / steps / tokens / model
+    ├─ memory.SaveChatTree（事务内写整棵树 + 更新 memory_sessions.round）
     └─ 关闭 pipe → SSE 连接结束
 ```
 
@@ -406,8 +405,8 @@ buildUserMessage()
 | 数据 | 表 / 列 |
 |---|---|
 | 会话元数据（session_id / round / created_at / updated_at） | `memory_sessions` 行 |
-| 单轮对话完整记录（chat_id / instruction / result / steps / tokens / status） | `memory_chats` 行 |
-| 历史消息按需聚合 | `LoadHistory` 在 `memory_chats` 上实时查询 `status='completed' AND agent_name=''` |
+| 一次执行记录（chat_id / parent_chat_id / root_chat_id / agent_name / instruction / result / steps / tokens / status） | `memory_chats` 行；一次顶层请求的整棵委派树每个节点一行 |
+| 历史消息按需聚合 | `LoadHistory` 在 `memory_chats` 上实时查询 `status='completed' AND parent_chat_id=''` |
 
 **特点：**
 
@@ -415,15 +414,13 @@ buildUserMessage()
 - MySQL/PG 模式：以上两张表落在远端数据库，多节点实时共享
 - 附件不持久化（详见 [附件设计 §1.5](2026-06-05-attachment-and-session-rules-design.md)）；附件内容随 `Task.MultiModalContents` 入参传给 Engine，仅在请求生命周期内驻留
 
-**系统指令构造（buildSystemInstruction）：**
+**系统指令构造（`AgentEntry.Build`）：**
 
-`Engine.buildSystemInstruction` 按序拼接以下片段，最终作为 ChatModelAgent 的 `Instruction`：
+`AgentEntry.Build` 按序拼接以下片段，最终作为 ChatModelAgent 的 `Instruction`：
 
-1. **GROOT.md / agent.md（二选一）**
-   - 编排模式（主 Agent）：从 `{GROOT_HOME}/GROOT.md` 读取项目规范，留空则跳过
-   - Solo 模式（子 Agent）：用子 Agent 的 `agent.md` 正文替换 GROOT.md
-2. **会话规则（sessionMdContent）**：来自 `Memory.GetSessionMdContent(sessionID)`，由 `internal/memory/session_rules.md` `go:embed` 嵌入二进制，所有会话共享同一份正文
-3. **prompt（用户传入）**：来自 `ChatRequest.prompt`
+1. **agent.md 正文**：该 Agent 定义文件的正文，空则跳过
+2. **prompt（调用方传入）**：仅顶层执行，来自请求的 `system` 消息（`ChatRequest.prompt`）
+3. **委派说明**：仅本次挂载 `call_agent` 时追加，列出本次可委派名单
 
 > Skill 摘要表（"## 可用 Skill"）由 `einoskill.NewMiddleware` 的 `CustomSystemPrompt` 在系统提示外补充，由 eino 框架在调用模型前与 Engine 的 instruction 合并；Engine 自身不直接拼接 skill 信息。
 
@@ -458,7 +455,7 @@ buildUserMessage()
 
 | 步骤 | 说明 | 失败处理 |
 |------|------|---------|
-| 请求校验 | 验证 instruction / X-Model-Name / X-Agent-Name / 附件参数合法性 | 返回 400，不创建会话 |
+| 请求校验 | 验证 messages / model / agent_name / 附件参数合法性 | 返回 400，不创建会话 |
 | 会话处理 | 判断新建或继续会话，检查并发 | 返回 409 chat_limit_exceeded（并发冲突） |
 | RuntimeState.Register | LoadOrStore 原子注册活跃对话状态 | 已存在 → 返回 409 |
 | 附件处理 | base64 解码、构建 MultimodalContent | SSE 推送 error，终止 |
@@ -468,15 +465,14 @@ buildUserMessage()
 | SSE message | 流式输出最终回答（`content`） | 写失败终止 |
 | SSE finish | 当前响应阶段结束，含 `finish_reason` | - |
 | SSE [DONE] | 整个对话结束 | - |
-| Memory.SaveChatRecord | 落库 `memory_chats` 行（事务内同时更新 `memory_sessions.round`） | 日志记录错误，不影响响应 |
-| Memory.AppendMessage | DB 模式下为 no-op（轮次由 SaveChatRecord 自动维护） | 日志记录错误，不影响响应 |
+| Memory.SaveChatTree | 事务内落库整棵委派树（每个节点一行）并更新 `memory_sessions.round` | 日志记录错误，不影响响应 |
 | RuntimeState.Delete | goroutine 收尾时移除活跃状态（`defer`） | - |
 
-> SSE 事件详细定义见 [API 设计文档 - 3.6 SSE 响应协议](2026-05-16-api-design.md#36-sse-响应协议)。
+> SSE 事件详细定义见 [API 设计文档 - 1.4.7 SSE 响应协议](2026-05-16-api-design.md#147-sse-响应协议)。
 
 ---
 
-> API 请求/响应示例及查询端点（/chat/{sid}、/sess/{sid}、/health、/skills、/tools 等）定义已抽取至 [API 设计文档](2026-05-16-api-design.md)。
+> API 请求/响应示例及查询端点（`/chat/{sid}`、`/sess/{sid}`、`/web/health`、`/web/skills`、`/web/tools` 等）定义已抽取至 [API 设计文档](2026-05-16-api-design.md)。
 
 ### 3.2 Attachment Validator
 
@@ -551,12 +547,12 @@ Agent Engine（[engine.go](internal/agent/engine.go)）封装 eino `adk.ChatMode
 
 `Engine.Run` 由 `Executor.Execute`（[executor.go](internal/agent/executor.go)）调用。每次执行：
 
-1. 解析实际生效的 `model` 名（`X-Model-Name` → `LLMConfig.DefaultModel`），写入 `ctx`，使 `call_agent` 透传给子 Agent
-2. 通过 [llm.NewChatModel](internal/llm/chatmodel.go) 创建带 `step_timeout` 的 OpenAI 兼容 ChatModel
-3. `Engine.buildTools` 装配工具集（MCP 工具 + 编排模式下的 `call_agent`）
-4. `Engine.buildSystemInstruction` 拼接 system prompt
-5. 用 `agentConfig.Handlers` 注入 skill 中间件（编排模式）或子 Agent 自带的 skill 中间件（Solo 模式）
-6. `agentConfig.ModelRetryConfig.MaxRetries` 来自 `react.error_retry`，覆盖瞬时网络抖动 / 5xx / 超时
+1. Executor 读取本次请求的运行时配置（记忆、ReAct、委派、附件），解析执行者条目
+2. `AgentEntry.Build` 按优先级解析模型（顶层：请求 `model` > `agent.md.model` > 系统默认；被委派：`agent.md.model` > 发起方实际模型）
+3. 通过 [llm.NewChatModel](internal/llm/chatmodel.go) 创建带 `step_timeout` 的 OpenAI 兼容 ChatModel
+4. 装配该 Agent 的工具：自己的 MCP 工具、自己 skills 的中间件；本次可委派名单非空且未达深度上限时追加 `call_agent`
+5. 拼接 system prompt：`agent.md` 正文 + 请求 `prompt`（仅顶层）+ 委派说明（仅挂载 `call_agent` 时）
+6. `ModelRetryConfig.MaxRetries` 来自 `react.error_retry`，覆盖瞬时网络抖动 / 5xx / 超时
 7. 创建 `adk.NewChatModelAgent` + `adk.NewRunner`（开启 streaming）
 8. `Engine.buildMessageList` 把历史 + 当前 user message 组装为 `[]adk.Message`
 9. `runner.Run` 拿到事件流，进入事件循环
@@ -568,7 +564,7 @@ eino `ChatModelAgent` 内部按 ReAct 模式循环：模型推理（含工具调
 ```
 Runner.Run() 返回 AgentEvent 流
 │
-├─ event.AgentName 区分主 / 子 Agent；主 Agent 自身事件折叠为空 agent_name，子 Agent 透传名字（编排模式 EmitInternalEvents=true 时）
+├─ event.AgentName 是该次执行的 chat_id（装配时写入 eino Agent 的 Name）；事件循环据此把 token、步骤与正文记到执行树的对应节点，写给调用方时再转换为 agent_name
 │
 ├─ event.Err 分支
 │   ├─ 含 "mcp" / "command_not_allowed" → 写 tool_result(isError=true)，循环继续
@@ -607,20 +603,19 @@ Runner.Run() 返回 AgentEvent 流
 
 Engine 没有专门的"取消 API"。客户端关闭 SSE 连接 → Hertz 取消 request ctx → `Engine.Run` 在事件循环顶层 `select` 命中 `ctx.Done()` → 把 `agentCancelled = true`、写 `[DONE]`、返回 `RunResult{Cancelled: true}`，Executor 据此把 ChatRecord 落库为 `cancelled` 状态。
 
-#### 4.1.5 Solo 与编排两种模式
+#### 4.1.5 执行者与委派
 
-Executor 根据 `task.AgentName` 区分两种模式（[executor.go](internal/agent/executor.go)）：
+Executor 对所有顶层请求走同一条路径（[executor.go](internal/agent/executor.go)、[agent_build.go](internal/agent/agent_build.go)）：
 
-| 维度 | 编排模式（默认） | Solo 模式 |
-|---|---|---|
-| 触发 | `X-Agent-Name` 不传或传 `groot` | `X-Agent-Name` 传已注册的子 Agent 名 |
-| `agentName` | `MainAgentName`（"groot"） | 子 Agent 名（用于事件归属与 SSE `agent_name`） |
-| MCP Manager | 全局 `mcpManager` | 子 Agent 自带的 `entry.MCPManager` |
-| middlewares | 全局 skill middleware | 子 Agent 的 `entry.SkillBK` 重新构建 skill middleware（失败降级为无 skill） |
-| `extraTools` | 注入 `call_agent`（仅在 SubAgentRegistry 非 nil 时） | 不注入 `call_agent`（Solo 不再嵌套调度） |
-| `EmitInternalEvents` | true | false |
-| 系统指令首段 | `GROOT.md` | 子 Agent 的 `agent.md` 正文 |
-| `model` 选择 | `task.ModelName` → `default_model` | 子 Agent `agent.md.model` 优先于 `task.ModelName` |
+| 维度 | 行为 |
+|---|---|
+| 执行者 | 请求体 `agent_name` 省略或为 `groot` 时由 `groot` 执行；其他值必须命中 Agent 注册表 |
+| 定义来源 | 全部来自注册表启动时加载的 `agents/{name}/agent.md` |
+| MCP / Skills | 每个 Agent 使用自己目录下的 `mcp/` 与 `skills/` |
+| `call_agent` | 本次可委派名单非空、未达 `delegation.max_depth` 且请求未关闭工具时挂载；任何 Agent 都可能持有 |
+| 事件归属 | eino Agent 的 Name 使用本次执行的 `chat_id`，事件按执行 ID 归属到执行树节点 |
+| 系统提示词 | `agent.md` 正文 + 请求 `prompt`（仅顶层）+ 委派说明（仅挂载 `call_agent` 时） |
+| `model` | 顶层：请求 `model` > `agent.md.model` > 系统默认；被委派：`agent.md.model` > 发起方实际模型 |
 
 ### 4.2 Skills
 
@@ -631,7 +626,7 @@ Skills 通过 SKILL.md 文件以自然语言定义技能，由 eino 的 `einoski
 | 能力 | 说明 |
 |------|------|
 | 声明式定义 | 通过 SKILL.md（YAML frontmatter + Markdown）描述技能 |
-| 自动发现 | `einoskill.NewBackendFromFilesystem` 扫描 `{GROOT_HOME}/skills/{name}/SKILL.md` |
+| 自动发现 | `einoskill.NewBackendFromFilesystem` 扫描 `{GROOT_HOME}/agents/{name}/skills/{skill}/SKILL.md` |
 | Progressive disclosure | 启动时把 skill 名 + 描述拼成"可用 Skill"摘要表注入 system prompt；正文按需通过 skill 工具加载 |
 | 符号链接支持 | `filesystem.SymlinkBackend` 包装本地后端，支持 skill 目录是符号链接 |
 | CLI 管理 | `groot skills list/install/uninstall` 命令管理 Skills |
@@ -686,11 +681,11 @@ type ChatProgress struct {
     CurrentStep    int                `json:"current_step"`
     StepsCompleted int                `json:"steps_completed"`
     Percentage     int                `json:"percentage"`
-    SubAgents      []SubAgentProgress `json:"sub_agents,omitempty"`
+    DelegatedAgents      []DelegatedAgentProgress `json:"delegated_agents,omitempty"`
 }
 
-// SubAgentProgress 单个子 Agent 的运行时状态
-type SubAgentProgress struct {
+// DelegatedAgentProgress 单次被委派执行的运行时状态
+type DelegatedAgentProgress struct {
     Name   string `json:"name"`
     Status string `json:"status"`
 }
@@ -711,25 +706,25 @@ func (r *RuntimeState) Delete(sessionID string)                // 移除活跃�
 func (r *RuntimeState) IsRunning(sessionID string) bool
 func (r *RuntimeState) RunningCount() int
 func (r *RuntimeState) SnapshotProgress(sessionID string) *ChatProgress
-func (r *RuntimeState) AddSubAgent(sessionID, name string)
-func (r *RuntimeState) RemoveSubAgent(sessionID, name string)
+func (r *RuntimeState) AddDelegatedAgent(sessionID, name string)
+func (r *RuntimeState) RemoveDelegatedAgent(sessionID, name string)
 ```
 
 **职责边界：**
 
-RuntimeState 只负责**活跃对话状态管理**（注册、查询、清理、子 Agent 运行状态记账），**不参与数据持久化**。对话结果持久化由 `Executor.Execute` 直接写 Memory。
+RuntimeState 只负责**活跃对话状态管理**（注册、查询、清理、被委派执行运行状态记账），**不参与数据持久化**。对话结果持久化由 `Executor.Execute` 直接写 Memory。
 
 | 方法 | 说明 |
 |------|------|
 | `Register` | LoadOrStore 原子注册活跃对话；session 已存在活跃对话时返回错误 |
 | `Get` | 取出 ActiveChat 引用；不存在返回 false |
 | `UpdateProgress` | 在 mu 保护下更新 Progress 引用 |
-| `SnapshotProgress` | mu 持锁深拷贝 Progress + SubAgents，handler 序列化期间不会被并发写污染 |
+| `SnapshotProgress` | mu 持锁深拷贝 Progress + DelegatedAgents，handler 序列化期间不会被并发写污染 |
 | `Delete` | 直接 `sync.Map.Delete`；不返回任何 ChatRecord |
 | `IsRunning` | 仅检查是否存在，不读取内部字段 |
 | `RunningCount` | 遍历 `sync.Map` 累加，O(N) |
-| `AddSubAgent` | mu 持锁 copy+append（不复用底层数组），CallAgentTool 进入时调用 |
-| `RemoveSubAgent` | mu 持锁过滤新 slice，CallAgentTool 退出 defer 调用 |
+| `AddDelegatedAgent` | mu 持锁 copy+append（不复用底层数组），被委派执行取得并发名额后调用 |
+| `RemoveDelegatedAgent` | mu 持锁过滤新 slice，被委派执行退出时 defer 调用 |
 
 #### 4.5.3 并发控制
 
@@ -738,7 +733,7 @@ RuntimeState 只负责**活跃对话状态管理**（注册、查询、清理、
 ChatHandler 在两处做并发预检：
 
 ```
-POST /chat（已知 sessionID）:
+POST /chat/completions（已知 sessionID）:
   │
   ├─ 1) RuntimeState.IsRunning(sid) → 提前返回 409，规避竞态
   │
@@ -753,18 +748,18 @@ POST /chat（已知 sessionID）:
 ```
 对话生命周期：
   │
-  ├─ 1. POST /chat 请求
+  ├─ 1. POST /chat/completions 请求
   │     ├─ RuntimeState.IsRunning(sid) 提前检查
   │     ├─ RuntimeState.Register(session_id, chat_id)（LoadOrStore）
   │     └─ 启动 goroutine 执行
   │
   ├─ 2. 执行过程
-  │     ├─ CallAgentTool.AddSubAgent / RemoveSubAgent 标记子 Agent 运行状态
+  │     ├─ call_agent 的 AddDelegatedAgent / RemoveDelegatedAgent 标记被委派执行运行状态
   │     └─ 客户端断开 SSE 连接 → request ctx 取消 → Engine.Run 走 cancelled 分支
   │
   ├─ 3. 执行完成（Executor.Execute 主体后段）
-  │     ├─ Executor 构造 ChatRecord（status / result / steps / tokens / model）
-  │     ├─ Memory.SaveChatRecord（事务内 INSERT memory_chats + UPDATE memory_sessions.round）
+  │     ├─ Executor 结束整棵执行树，为每个节点构造一条 ChatRecord
+  │     ├─ Memory.SaveChatTree（事务内写入整棵树 + UPDATE memory_sessions.round）
   │     └─ Memory.AppendMessage（DB 模式 no-op）
   │
   ├─ 4. goroutine 收尾 defer RuntimeState.Delete(sid)
@@ -775,30 +770,27 @@ POST /chat（已知 sessionID）:
         └─ GET /chat/{sid}/{cid} → Memory.GetChatRecord
 ```
 
-### 4.6 Sub-Agents（多 Agent 编排）
+### 4.6 多 Agent 协作
 
-子 Agent 让主 Agent 把专项任务委托给独立配置的子 Agent 执行。
+每个 Agent 是一份磁盘定义，所有 Agent（含默认 Agent `groot`）使用同一种格式，由同一个注册表加载，按同一套规则装配和执行。
 
 **核心能力：**
 
 | 能力 | 说明 |
 |------|------|
-| 声明式注册 | `{GROOT_HOME}/subagents/{name}/agent.md` 用 YAML frontmatter（description / model / temperature / max_tokens）+ Markdown 正文 |
-| 独立资源 | 每个子 Agent 有自己的 MCP Manager 和 Skills Backend |
-| 并发控制 | 全局 `subagent.max_concurrency` semaphore；子 Agent 调度严格 FIFO 排队 |
-| 工具入口 | 主 Agent 通过内置 `call_agent(agent_name, task)` 工具调度（[call_agent.go](internal/agent/call_agent.go)） |
-| 模型透传 | 默认跟随主 Agent 当前 model；agent.md 显式声明 `model` 时优先使用 |
-| 截断保护 | `subagent.max_task_length` 限制 task 入参；`subagent.max_result_length` 截断子 Agent 输出（带警告横幅） |
-| 独立持久化 | 每次调用独立写入子 ChatRecord（`agent_name = <子 Agent 名>`），含 token / steps / model / status |
+| 声明式注册 | `{GROOT_HOME}/agents/{name}/agent.md` 用 YAML frontmatter（description / model / agents）+ Markdown 正文 |
+| 独立资源 | 每个 Agent 有自己的 MCP Manager 和 Skills Backend |
+| 委派范围 | `agents` 字段省略表示可委派给所有其他 Agent；列表为指定范围；空列表为不委派 |
+| 多层委派 | 被委派的 Agent 在有可委派对象时同样持有 `call_agent`，受调用链去重与 `delegation.max_depth` 限制 |
+| 并发控制 | 全局 `delegation.max_concurrency` semaphore；等待下游委派返回期间让出名额 |
+| 工具入口 | `call_agent(agent_name, task)`；可委派名单、参数枚举与系统提示词只列出本次可委派对象 |
+| 模型选择 | 被委派执行：`agent.md.model` > 发起方实际模型 |
+| 截断保护 | `delegation.max_task_length` 限制 task 入参；`delegation.max_result_length` 截断结果（带警告横幅） |
+| 独立持久化 | 每次执行一条 ChatRecord，带 `agent_name`、`parent_chat_id`、`root_chat_id`，与顶层记录同表、同事务落库 |
 
-**两种调用方式：**
+**执行者：** 请求体 `agent_name` 指定本次请求由哪个 Agent 执行；省略或为 `groot` 时由 `groot` 执行。`groot` 只发起委派，不接受委派。
 
-| 模式 | 入口 | agentName | call_agent 是否可用 |
-|------|------|----------|--------------------|
-| 编排（默认） | `X-Agent-Name` 不传 / 传 `groot` | `MainAgentName` | 可用（自动挂载） |
-| Solo | `X-Agent-Name` 传子 Agent 名 | 子 Agent 名 | 不挂载（避免无限嵌套） |
-
-> 详细设计见 [多 Agent 设计文档](2026-05-24-multi-agent-design.md)。
+> 详细设计见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
 
 ---
 
@@ -817,7 +809,9 @@ POST /chat（已知 sessionID）:
 
 #### 5.1.2 配置加载
 
-启动时由 `config.Load(homeDir)` 一次性读取 `config.yaml` + `env.yaml`，与默认值合并、做参数范围校验、展开环境变量。修改任何配置项都需要重启服务才能生效；运行期生效的"动态发现"仅限 Skills 文件系统扫描的按需 List 行为。
+> 本节描述的是历史配置布局。当前启动配置为 `bootstrap.yaml`，业务配置存于数据库配置表，详见 [启动配置设计](2026-09-27-bootstrap-config-design.md)。
+
+启动时一次性读取启动配置，与默认值合并、展开环境变量。修改启动配置项需要重启服务才能生效；运行期生效的内容是各 Agent 的 `skills/` 目录扫描。
 
 ### 5.2 Logger
 
@@ -891,7 +885,7 @@ JSON 结构化日志可直接用于监控采集，通过 ELK 或类似日志系�
 
 ### 5.3 Health
 
-`GET /health` 由 [internal/api/handler/health.go](internal/api/handler/health.go) 提供，单接口同时承担存活探针和依赖健康检查；不需要鉴权。
+`GET /web/health` 由 [internal/api/handler/health.go](internal/api/handler/health.go) 提供，单接口同时承担存活探针和依赖健康检查；不需要鉴权。
 
 #### 5.3.1 响应结构
 
@@ -999,7 +993,7 @@ LLM 瞬时错误重试由 `react.error_retry` 控制，由 eino `ModelRetryConfi
 1. 集群离线（`cluster.Leave`），把当前节点从 `cluster_members` 移除并触发 leader 重选
 2. 停止 HTTP 服务，等待飞行中的请求完成（30 秒上限）
 3. 关闭 MCP 客户端连接
-4. 关闭子 Agent 注册表（释放每个子 Agent 自带的 MCP）
+4. 关闭 Agent 注册表（释放每个 Agent 自带的 MCP）
 5. 调度器（若是 Leader）通过 `stopLeaderTasks` 回调关闭
 6. zap logger Sync，进程退出
 
@@ -1008,6 +1002,8 @@ LLM 瞬时错误重试由 `react.error_retry` 控制，由 eino `ModelRetryConfi
 ## 八、配置模板
 
 ### 8.1 完整 config.yaml
+
+> 本节为历史 `config.yaml` 模板。当前启动配置为 `bootstrap.yaml`，业务配置（记忆、推理循环、委派、附件、限流等）存放在数据库配置表，详见 [启动配置设计](2026-09-27-bootstrap-config-design.md)。
 
 ```yaml
 # Groot Agent 配置文件
@@ -1063,12 +1059,12 @@ attachment:
 memory:
   history_window: 20               # LLM 上下文窗口（轮次数），-1 不限制
 
-# 子 Agent 调度配置
-subagent:
+# 委派配置（配置表键：delegation.*）
+delegation:
   max_concurrency: 5               # 全局 semaphore 大小（FIFO 排队）
-  exec_timeout: "5m"               # 子 Agent 执行超时（排队不计入）
+  exec_timeout: "5m"               # 单次委派的执行超时（排队不计入）
   max_task_length: 16000           # task 参数最大字符数
-  max_result_length: 8000          # 子 Agent 返回文本截断长度
+  max_result_length: 8000          # 委派结果截断长度
 
 # 安全配置
 security:
@@ -1104,14 +1100,14 @@ logging:
     max_age: 7                     # 日志保留天数
 ```
 
-> 数据库连接（`driver` / `dsn` / 连接池等）通过 `~/.groot/env.yaml` 单独配置，不在 `config.yaml` 中。详见 [数据库后端设计 §1.5](2026-06-10-database-backend-design.md#15-envyaml-配置格式)。
+> 数据库连接（`driver` / `dsn` / 连接池等）当前通过 `~/.groot/bootstrap.yaml` 配置。详见 [启动配置设计](2026-09-27-bootstrap-config-design.md)。
 
 **固定目录说明：**
 
 以下目录位置固定，不可配置：
-- `{GROOT_HOME}/skills` - Skills 定义目录
-- `{GROOT_HOME}/mcp` - MCP 配置目录
-- `{GROOT_HOME}/subagents` - 子 Agent 定义目录
+- `{GROOT_HOME}/agents` - 全部 Agent 的定义目录
+- `{GROOT_HOME}/agents/{name}/skills` - 该 Agent 的 Skills 目录
+- `{GROOT_HOME}/agents/{name}/mcp` - 该 Agent 的 MCP 配置目录
 
 ---
 
@@ -1159,6 +1155,14 @@ logging:
 
 - 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。
 
+### 9.5 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- 移除：`{GROOT_HOME}/GROOT.md`、根目录 `skills/`、`mcp/`、`subagents/`；`internal/grootmd` 包；Executor 的 Solo / 编排分支；`SubAgentRegistry`、`CallAgentTool`、`TokenAccumulators`；`session_rules.md` 嵌入规则。
+- 新增：`agents/{name}/` 统一目录（默认 Agent 为 `agents/groot/`）；`agent.md` 的 `agents` 字段；多层委派与调用链去重；执行树与 `memory_chats.root_chat_id`；`GET /chat/{sid}/{cid}/executions`。
+- 调整：任何 Agent 都可作为顶层执行者，也可按声明范围委派；`call_agent` 由“仅主 Agent 持有”改为“任何有可委派对象的 Agent 持有”；系统提示词与模型优先级按统一规则计算；被委派执行的记录与顶层记录同表、同事务落库。
+
 ---
 
 ## 附录
@@ -1175,12 +1179,10 @@ logging:
 
 | 路径 | 说明 |
 |------|------|
-| `{GROOT_HOME}/config.yaml` | 配置文件 |
-| `{GROOT_HOME}/env.yaml` | 节点本地数据库连接凭据（可选） |
-| `{GROOT_HOME}/GROOT.md` | 全局系统提示词 |
-| `{GROOT_HOME}/skills/{name}/SKILL.md` | Skill 定义文件（固定位置） |
-| `{GROOT_HOME}/mcp/{name}.json` | MCP 配置文件（固定位置） |
-| `{GROOT_HOME}/subagents/{name}/agent.md` | 子 Agent 入口文件（固定位置） |
+| `{GROOT_HOME}/bootstrap.yaml` | 启动配置（服务端口、日志、数据库连接等） |
+| `{GROOT_HOME}/agents/{name}/agent.md` | Agent 定义文件（固定位置） |
+| `{GROOT_HOME}/agents/{name}/skills/{skill}/SKILL.md` | 该 Agent 的 Skill 定义文件（固定位置） |
+| `{GROOT_HOME}/agents/{name}/mcp/{mcp}.json` | 该 Agent 的 MCP 配置文件（固定位置） |
 | `{GROOT_HOME}/groot.db` | SQLite 模式下的本地数据库（不参与同步） |
 | `{logDir}/groot-{date}.log` | 日志文件 |
 
@@ -1195,4 +1197,4 @@ logging:
 **说明：**
 - `{logDir}` 由 `logging.file.directory` 配置决定，默认 `{GROOT_HOME}/logs`
 - 附件不写文件系统，仅在请求生命周期内驻留（详见 [附件设计 §1.5](2026-06-05-attachment-and-session-rules-design.md)）
-- 会话元数据 / 单轮对话记录 / 集群成员全部落数据库；本地文件系统只存配置、文档、Skills/MCP/SubAgent 资产、日志和 SQLite 数据库
+- 会话元数据 / 执行记录 / 集群成员全部落数据库；本地文件系统只存配置、文档、各 Agent 的 Skills/MCP 资产、日志和 SQLite 数据库

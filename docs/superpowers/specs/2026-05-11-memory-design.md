@@ -23,8 +23,9 @@ Memory 模块负责 Groot 会话数据的持久化存储。通过 `repo.MemoryRe
 
 ```
 Session（会话）
-  └─ Round / Chat（轮次，一次请求-响应）
-       └─ Step（步骤，一次工具调用或 LLM 输出）
+  └─ Round（顶层请求）
+       └─ Chat（一次执行：顶层或被委派）
+            └─ Step（步骤，一次工具调用或 LLM 输出）
 ```
 
 ### 1.2 ID 格式
@@ -65,19 +66,23 @@ Session（会话）
 | 列 | 含义 |
 |---|---|
 | `session_id` | 主键，业务 ID |
-| `user_id` / `prompt` | 预留，未启用 |
-| `round` | 当前对话总轮数；`SaveChat` 在事务内 +1 |
-| `updated_at` | 每次新增 chat 时刷新；反映会话最后活跃时间 |
+| `tenant_id` / `user_id` | 会话归属标识；列表与搜索按两者过滤 |
+| `title` | 会话标题，可经 `UpdateTitle` 单独修改 |
+| `prompt` | 预留：长会话的历史压缩摘要 |
+| `round` | 当前顶层请求轮数；`SaveChatTree` 在事务内 +1 |
+| `updated_at` | 每次新增执行树时刷新；反映会话最后活跃时间 |
 
 #### 1.3.2 memory_chats
 
-每次 `/chat` 调用的完整结构化记录。一行一轮对话。关键列：
+每次执行的完整结构化记录：一条顶层请求对应一行，被委派执行每节点各一行。关键列：
 
 | 列 | 类型 | 含义 |
 |---|---|---|
 | `chat_id` | 与 `session_id` 组成联合主键 | 业务 ID，在所属会话内唯一 |
-| `session_id` / `round` | 外键风格 + INT | 所属 session + 该 session 内的轮次（主 Agent 推进 round；子 Agent 沿用父 round） |
-| `agent_name` | VARCHAR(64) | 主 Agent 为空字符串 `''`；子 Agent 为对应 agent name |
+| `session_id` / `round` | 外键风格 + INT | 所属 session + 该 session 内的轮次（顶层记录推进 round；被委派记录沿用顶层记录的 round） |
+| `agent_name` | VARCHAR(64) | 执行者 Agent 名；顶层由 `groot` 执行时为空字符串，被委派执行为对应 Agent 名 |
+| `parent_chat_id` | VARCHAR(128) | 直接发起方的 `chat_id`；顶层记录为空字符串 |
+| `root_chat_id` | VARCHAR(128) | 所属顶层执行的 `chat_id`；顶层记录等于自身的 `chat_id` |
 | `caller` | VARCHAR(64) | `user` / `schedule`（已于 2026-12-05 移除，仅为历史数据可能存在的值）/ `internal_system` 等 |
 | `prompt` / `instruction` / `result` | LONGTEXT | 系统提示 + 用户指令 + 助手回复 |
 | `steps` | LONGTEXT JSON | ReAct 步骤数组（每行的 steps 各自记录该 Agent 自身的工具调用序列） |
@@ -88,51 +93,51 @@ Session（会话）
 | `duration_ms` | BIGINT | 执行耗时（毫秒） |
 | `started_at` / `finished_at` | BIGINT | 毫秒戳；运行中 `finished_at = NULL` |
 
-`(session_id, round)` 仅作非唯一索引——子 Agent 行沿用父 chat 的 round，会与主 Agent 同 round 共存；主 Agent 同 round 唯一性靠 `SaveChat` 事务里的乐观锁（CAS `UPDATE memory_sessions SET round=next WHERE round=cur`）保证。
+`(session_id, round)` 仅作非唯一索引——被委派记录沿用顶层记录的 round，会与顶层记录同 round 共存；顶层记录同 round 的唯一性靠 `SaveChatTree` 事务里的乐观锁（CAS `UPDATE memory_sessions SET round=next WHERE round=cur`）保证。
 
-### 1.4 子 Agent 记录策略
+### 1.4 执行树记录策略
 
-子 Agent 的对话执行记录**与主 Agent 同表（`memory_chats`）持久化**，通过 `agent_name` 区分；区别在于 round 与 session 的关系：
+顶层执行与全部被委派执行**同表（`memory_chats`）持久化**，每次执行一行，通过 `parent_chat_id`、`root_chat_id`、`agent_name` 还原委派树：
 
-- 主 Agent 行：`agent_name = ''`，写入时事务推进 `memory_sessions.round`
-- 子 Agent 行：`agent_name = '<sub agent name>'`，`round` 取调用方传入的父 chat round，**不推进 `memory_sessions.round`**
+- 顶层记录：`parent_chat_id = ''`，`root_chat_id` 等于自身的 `chat_id`；事务推进 `memory_sessions.round`
+- 被委派记录：`parent_chat_id` 为直接发起方的 `chat_id`，`root_chat_id` 为顶层记录的 `chat_id`；沿用顶层记录的 round，**不推进 `memory_sessions.round`**
+- 顶层由 `groot` 执行时 `agent_name = ''`；被委派记录的 `agent_name` 为对应 Agent 名
+
+写入时机：顶层执行结束后，由 Executor 把整棵执行树交给 `SaveChatTree`，在一个事务内写入根记录与全部子记录；被委派执行不在 `call_agent` 返回时单独写库。
 
 设计原因：
 
-- session 的 round 是「主 Agent 视角」的轮次，子 Agent 不消耗 round
-- `LoadHistory` 过滤 `agent_name = ''` 后得到的全是主 Agent 轮次，上下文顺序清晰
-- 子 Agent 仍以独立行存在，token / steps / model 等字段不丢失，可观测性完整
-
-CallAgentTool 在子 Agent 调用结束时，把累加器中按 `chat_id` 聚合的 token / steps / model / duration 一起写入子 Agent 行；调用失败也会写入（`status='failed'` + `error` JSON），不会静默丢失。
+- session 的 round 是顶层请求的轮次，被委派执行不消耗 round
+- `LoadHistory` 过滤 `status = 'completed' AND parent_chat_id = ''` 后得到的全是顶层轮次，上下文顺序清晰
+- 每次执行仍以独立行存在，token / steps / model / duration 等字段不丢失，可观测性完整
 
 ### 1.5 Memory 接口
 
 ```go
 type Memory interface {
     // Session 管理
-    CreateSession(sessionID, userID string) error
+    CreateSession(sessionID, tenantID, userID, title string) error
+    RenameSession(sessionID, title string) error
     ExistsSession(sessionID string) bool
+    OwnsSession(sessionID, tenantID, userID string) bool
     GetSessionInfo(sessionID string) (*SessionInfo, error)
-    ListSessions(limit, offset int) ([]SessionInfo, int, error)
+    ListSessions(owner *repo.SessionOwner, limit, offset int) ([]SessionInfo, int, error)
 
     // History 管理
-    AppendMessage(sessionID string, message *Message) error  // DB 模式下为 no-op，签名保留
+    AppendMessage(sessionID string, message *Message) error
     GetHistory(sessionID string) (*History, error)
     GetRoundCount(sessionID string) int
     GetContextMessages(sessionID string, windowSize int) ([]Message, error)
+    GetContextMessagesWithTokenLimit(sessionID string, windowSize int, maxContextTokens int) ([]Message, error)
 
     // Chat 记录管理
     SaveChatRecord(sessionID string, record *ChatRecord) error
     GetChatRecord(sessionID string, chatID string) (*ChatRecord, error)
     GetLatestChatRecord(sessionID string) (*ChatRecord, error)
-
-    // 会话规则
-    GetSessionMdContent(sessionID string) (string, error)
-
-    // 兼容签名（DB 模式下永远返回空字符串）
-    GetMemoryDir() string
 }
 ```
+
+`Manager` 在接口之外还提供 `SaveChatTree(sessionID string, root *ChatRecord, children []*ChatRecord) error` 与 `ListExecutions(sessionID, rootChatID string) ([]*ChatRecord, repo.TokenSum, error)`，分别用于整棵执行树落库与委派树查询。
 
 `Manager` 是 `Memory` 的唯一实现，构造签名：
 
@@ -175,7 +180,7 @@ type Error     = repo.Error
      └──────────────────┘      └──────────────────────┘
 ```
 
-- **API 路径**（`GET /sess/{sid}`、`GET /chat/{sid}`）：`MemoryRepo.LoadHistory` 返回该 session 全部主 Agent 完成轮次（`agent_name=''` AND `status='completed'`，按 `round ASC` 排序）
+- **API 路径**（`GET /sess/{sid}`、`GET /chat/{sid}`）：`MemoryRepo.LoadHistory` 返回该 session 全部已完成的顶层轮次（`status='completed' AND parent_chat_id=''`，按 `round ASC` 排序）
 - **LLM 上下文路径**：`GetContextMessages` 调用 `GetHistory` 后按 `windowSize` 截取最后 N 条；`windowSize <= 0` 不限制
 
 ### 1.8 持久化路径
@@ -185,9 +190,9 @@ type Error     = repo.Error
 | 接口方法 | 实现 |
 |---|---|
 | `CreateSession` | `MemoryRepo.CreateSession(ctx, &Session{...})`（INSERT，session_id 已存在返回 `repo.ErrConflict`） |
-| `SaveChatRecord` | `MemoryRepo.SaveChat(ctx, rec)`：事务内 `SELECT round → INSERT memory_chats → UPDATE memory_sessions` |
+| `SaveChatTree` | `MemoryRepo.SaveChatTree(ctx, root, children)`：事务内 `SELECT round → INSERT` 根记录与全部子记录 `→ UPDATE memory_sessions`，任一冲突整棵树不写入 |
 
-`SaveChat` 的并发写策略详见 [数据库后端设计 §1.9.7 写入新 chat 的事务约定](2026-06-10-database-backend-design.md#197-memory_chats)。
+`SaveChatTree` 的并发写策略详见 [数据库后端设计 §1.9.7 写入新 chat 的事务约定](2026-06-10-database-backend-design.md#197-memory_chats)。
 
 #### 1.8.2 读取
 
@@ -204,17 +209,9 @@ type Error     = repo.Error
 
 `ListSessions(limit, offset)` 调用 `MemoryRepo.ListSessions` 取全量按 `updated_at DESC` 排序，再在内存做 `[offset:offset+limit]` 切片。返回 `(infos, total, err)`，total 始终是全量计数。
 
-### 1.9 会话规则常量
+### 1.9 系统提示词来源
 
-`defaultSessionRules` 通过 `//go:embed session_rules.md` 嵌入二进制；`GetSessionMdContent(sessionID)` 直接返回该常量并将 `error` 置为 `nil`，忽略 `sessionID` 参数。
-
-```
-internal/memory/
-├── session_rules.go        //go:embed session_rules.md
-└── session_rules.md        规则正文（当前为空文件，预留给后续填充）
-```
-
-所有会话共享同一份规则；不写入任何物理文件。
+Memory 模块不提供会话级系统提示词注入。每次执行的系统提示词由 Agent 的 `agent.md` 正文、请求提供的 `system` 消息（仅顶层）与委派说明（仅挂载 `call_agent` 时）组成，详见 [统一 Agent 机制设计](2026-12-03-unified-agent-design.md)。
 
 ### 1.10 配置
 
@@ -235,7 +232,7 @@ memory:
 |---|---|
 | 会话不存在（`MemoryRepo.GetSession` 返 `repo.ErrNotFound`） | `GetSessionInfo` / `GetHistory` 返回 `"会话不存在: {sessionID}"` |
 | 对话记录不存在（该会话内找不到这个 `chat_id`，`MemoryRepo.GetChat` 返 `repo.ErrNotFound`） | `GetChatRecord` 返回 `"对话记录不存在: {chatID}"` |
-| `SaveChat` 主 Agent 路径乐观锁失败（`UPDATE memory_sessions SET round=... WHERE round=cur_round` 0 行） | 返 `repo.ErrConflict`；调用方需重新 `GetSession` 获取最新 round 重试 |
+| `SaveChatTree` 乐观锁失败（`UPDATE memory_sessions SET round=... WHERE round=cur_round` 0 行） | 返 `repo.ErrConflict`，整棵树不写入；调用方需重新 `GetSession` 获取最新 round 重试 |
 
 ### 1.12 实现约束
 
@@ -283,8 +280,6 @@ ChatRecord 与 Message 的 status 映射逻辑只在 executor 中出现一次，
 | `internal/memory/memory.go` | `Memory` 接口定义 |
 | `internal/memory/manager.go` | `Manager` 实现（持有 `MemoryRepo`） |
 | `internal/memory/idgen.go` | ID 生成器（3 种 ID） |
-| `internal/memory/session_rules.go` | `//go:embed` 加载 session_rules.md |
-| `internal/memory/session_rules.md` | 会话规则正文 |
 | `internal/config/config.go` | `MemoryConfig` 配置项 |
 
 ### 1.14 启动与停止
@@ -304,13 +299,13 @@ ChatRecord 与 Message 的 status 映射逻辑只在 executor 中出现一次，
 | 持久化抽象 | `MemoryRepo` 接口 + `memorydb` 实现 | 一套 SQL 同时支持 SQLite / MySQL / PostgreSQL，方言差异由 `db.Dialect` 适配 |
 | 历史正文存放 | `memory_chats` 行式存储，无单独 history.json | 行式按 `(session_id, round)` 自然有序；`LoadHistory` 实时聚合避免主从写放大 |
 | ChatRecord 字段拆列 vs 单 JSON | 关键字段（status / round / agent_name / *_tokens / duration_ms）拆列，剩余 JSON | 索引/查询走列；扩展信息保留 JSON 不破坏 schema |
-| 子 Agent 记录 | 与主 Agent 同表存储，`agent_name != ''` 区分；沿用父 round，不推进 session.round | token / steps / model / duration 完整可观测；session 的 round 仍是主 Agent 视角，`LoadHistory` 过滤 `agent_name=''` 即可只取主 Agent 轮次 |
-| 会话规则存储 | `go:embed` 常量 | 所有会话共享同一份规则，无需会话级定制 |
+| 被委派执行记录 | 与顶层记录同表存储，按 `parent_chat_id` / `root_chat_id` / `agent_name` 还原委派树；沿用顶层 round，不推进 session.round | token / steps / model / duration 完整可观测；`LoadHistory` 过滤 `parent_chat_id=''` 即可只取顶层轮次 |
+| 系统提示词来源 | Agent 的 `agent.md` 与请求 `system` 消息 | Memory 不注入会话级规则，提示词随执行者定义与请求变化 |
 | 会话生命周期 | 不做定时清理，会话长期保留在数据库中 | 数据库后端可承载长期数据；用户/运维可按需通过 SQL 或 `DeleteSession` 接口显式删除 |
 | history.json 是否截断存储 | 不存 history.json，DB 全量保留 | API 需要返回完整历史；LLM 上下文按 round 截断 |
 | LLM 上下文如何控制 | 读取时按轮次截断 | 简单有效，无需 token 计数 |
 | 是否做摘要压缩 | 不做（`memory_sessions.prompt` 列预留以后用） | 先上纯截断；session 级长会话压缩摘要将来由 prompt 列承接 |
-| 是否做行锁 | `SaveChat` 主 Agent 路径走「读 round → INSERT → CAS UPDATE round」乐观锁；子 Agent 路径仅 INSERT + 刷 updated_at | 同 session 并发写极少，乐观锁足够；子 Agent 行不参与 round 推进，无需互斥 |
+| 是否做行锁 | `SaveChatTree` 走「读 round → INSERT 整棵树 → CAS UPDATE round」乐观锁 | 同 session 并发写极少，乐观锁足够；整棵树在同一事务内写入，失败不留下半棵树 |
 | 多租户隔离 | 不做（`user_id` 列预留） | 一个实例服务一个企业应用 |
 
 ## 二、迭代说明
@@ -371,3 +366,12 @@ ChatRecord 与 Message 的 status 映射逻辑只在 executor 中出现一次，
 - **调整**：`GenerateChatID` 沿用原函数名，内部采用原先子 Agent ID 的「每毫秒随机起点 + 同毫秒自增」机制。
 - **调整**：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`。
 - **调整**：`MemoryRepo.GetChat` 增加 `sessionID` 参数，会话条件下沉到 SQL；此前由 `Manager` 读出记录后比对会话归属。
+
+### 2.3 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- **新增**：`memory_chats.parent_chat_id` / `root_chat_id` 与索引 `idx_mc_root (session_id, root_chat_id)`；一次顶层请求的整棵委派树每节点一行，同事务写入。
+- **调整**：被委派执行的记录由顶层执行结束后的 `SaveChatTree` 统一写入，不再由 `call_agent` 在返回时单独写库。
+- **调整**：历史、最近详情与搜索的顶层条件由 `agent_name=''` 调整为 `status='completed' AND parent_chat_id=''`。
+- **移除**：`session_rules.md` 嵌入与会话级系统提示词注入；系统提示词改由 `agent.md` 与请求提供。

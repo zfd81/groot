@@ -70,7 +70,7 @@ type AgentRegistry struct {
 // BuildAgentRegistry 启动时扫描 agentsDir（通常是 {GROOT_HOME}/agents）构建注册表。
 //
 // 单个 Agent 的任何问题都只跳过该 Agent 并记 ERROR，不阻断启动；groot 的条目始终存在。
-func BuildAgentRegistry(ctx context.Context, agentsDir string, subCfg config.SubAgentConfig, models *llm.ModelService, log *logger.Logger) *AgentRegistry {
+func BuildAgentRegistry(ctx context.Context, agentsDir string, subCfg config.DelegationConfig, models *llm.ModelService, log *logger.Logger) *AgentRegistry {
 	if log == nil {
 		log = logger.NewNop()
 	}
@@ -171,8 +171,8 @@ func buildAgentEntry(ctx context.Context, agentsDir, name string, log *logger.Lo
 	if strings.EqualFold(name, MainAgentName) {
 		return nil, fmt.Errorf("名称与默认 Agent %q 仅大小写不同", MainAgentName)
 	}
-	if n := utf8.RuneCountInString(name); n > memory.MaxChildAgentNameLen {
-		return nil, fmt.Errorf("名称长度 %d 字符，超过上限 %d", n, memory.MaxChildAgentNameLen)
+	if n := utf8.RuneCountInString(name); n > memory.MaxAgentNameLen {
+		return nil, fmt.Errorf("名称长度 %d 字符，超过上限 %d", n, memory.MaxAgentNameLen)
 	}
 	dir := filepath.Join(agentsDir, name)
 	raw, err := os.ReadFile(filepath.Join(dir, agentdir.DefinitionFile))

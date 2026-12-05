@@ -203,8 +203,8 @@ func (t *delegationTool) runChild(ctx context.Context, childID string, input del
 	defer childSlot.Release()
 
 	if rs := t.scope.RuntimeState; rs != nil {
-		rs.AddSubAgent(t.scope.SessionID, input.AgentName)
-		defer rs.RemoveSubAgent(t.scope.SessionID, input.AgentName)
+		rs.AddDelegatedAgent(t.scope.SessionID, input.AgentName)
+		defer rs.RemoveDelegatedAgent(t.scope.SessionID, input.AgentName)
 	}
 
 	// 超时自取得名额后计时

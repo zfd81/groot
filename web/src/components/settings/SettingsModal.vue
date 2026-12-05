@@ -354,9 +354,8 @@ watch(
 )
 
 // Agent 卡片上的委派名单（/web/agents 的 agents 字段）：
-// 缺省或 null 表示可委派任一其他 Agent，[] 表示不委派。
+// 后端已把「省略 agents 字段」解析为全部其他 Agent，[] 表示不委派。
 function agentDelegatesText(a: AgentInfo): string {
-  if (a.agents == null) return t('settings.agentDelegatesAny')
   if (!a.agents.length) return t('settings.agentDelegatesNone')
   return t('settings.agentDelegates', { names: a.agents.join(', ') })
 }
@@ -611,16 +610,16 @@ async function openAgentTools(a: AgentInfo) {
           </div>
 
           <div class="config-group">
-            <div class="group-title">{{ t('settings.configSubAgent') }}</div>
+            <div class="group-title">{{ t('settings.configDelegation') }}</div>
             <div class="row">
               <div class="row-label">
                 <div class="label-title">{{ t('settings.maxConcurrency') }}</div>
                 <div class="label-desc">{{ t('settings.maxConcurrencyDesc') }}</div>
               </div>
               <el-input-number
-                v-model="runtime.subagent.max_concurrency"
-                :min="runtimeLimits.subAgentConcurrency.min"
-                :max="runtimeLimits.subAgentConcurrency.max"
+                v-model="runtime.delegation.max_concurrency"
+                :min="runtimeLimits.delegationConcurrency.min"
+                :max="runtimeLimits.delegationConcurrency.max"
                 controls-position="right"
                 style="width: 140px"
                 @change="saveRuntime"
@@ -632,9 +631,9 @@ async function openAgentTools(a: AgentInfo) {
                 <div class="label-desc">{{ t('settings.maxDepthDesc') }}</div>
               </div>
               <el-input-number
-                v-model="runtime.subagent.max_depth"
-                :min="runtimeLimits.subAgentDepth.min"
-                :max="runtimeLimits.subAgentDepth.max"
+                v-model="runtime.delegation.max_depth"
+                :min="runtimeLimits.delegationDepth.min"
+                :max="runtimeLimits.delegationDepth.max"
                 :step="1"
                 step-strictly
                 controls-position="right"
@@ -648,7 +647,7 @@ async function openAgentTools(a: AgentInfo) {
                 <div class="label-desc">{{ t('settings.execTimeoutDesc') }}</div>
               </div>
               <el-input
-                v-model="runtime.subagent.exec_timeout"
+                v-model="runtime.delegation.exec_timeout"
                 style="width: 140px"
                 placeholder="5m"
                 @change="saveRuntime"
@@ -660,9 +659,9 @@ async function openAgentTools(a: AgentInfo) {
                 <div class="label-desc">{{ t('settings.maxTaskLengthDesc') }}</div>
               </div>
               <el-input-number
-                v-model="runtime.subagent.max_task_length"
-                :min="runtimeLimits.subAgentTextLength.min"
-                :max="runtimeLimits.subAgentTextLength.max"
+                v-model="runtime.delegation.max_task_length"
+                :min="runtimeLimits.delegationTextLength.min"
+                :max="runtimeLimits.delegationTextLength.max"
                 :step="500"
                 controls-position="right"
                 style="width: 140px"
@@ -675,9 +674,9 @@ async function openAgentTools(a: AgentInfo) {
                 <div class="label-desc">{{ t('settings.maxResultLengthDesc') }}</div>
               </div>
               <el-input-number
-                v-model="runtime.subagent.max_result_length"
-                :min="runtimeLimits.subAgentTextLength.min"
-                :max="runtimeLimits.subAgentTextLength.max"
+                v-model="runtime.delegation.max_result_length"
+                :min="runtimeLimits.delegationTextLength.min"
+                :max="runtimeLimits.delegationTextLength.max"
                 :step="500"
                 controls-position="right"
                 style="width: 140px"

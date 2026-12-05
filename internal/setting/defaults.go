@@ -33,9 +33,9 @@ func defaultReact() config.ReactConfig {
 	return config.ReactConfig{MaxIterations: 20, StepTimeout: 60, ErrorRetry: 2}
 }
 
-// defaultSubAgent 子 Agent 调度默认值。
-func defaultSubAgent() config.SubAgentConfig {
-	return config.SubAgentConfig{
+// defaultDelegation 委派执行默认值。
+func defaultDelegation() config.DelegationConfig {
+	return config.DelegationConfig{
 		MaxConcurrency:  5,
 		ExecTimeout:     "5m",
 		MaxTaskLength:   16000,

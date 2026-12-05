@@ -19,7 +19,7 @@ import (
 // defaultAgentDescription 是默认 Agent 未写 description 时 /agents 返回的固定文案。
 const defaultAgentDescription = "默认 Agent"
 
-// AgentsHandler 处理 GET /agents 与 GET /web/agents/:name/definition。
+// AgentsHandler 处理 GET /web/agents 与 GET /web/agents/:name/definition。
 // 全部数据来自 Agent 注册表。
 //
 // 持有 *logger.Logger 是为了在 Backend.List 失败的降级路径打日志，
@@ -132,7 +132,7 @@ func writeUnknownAgent(rc *app.RequestContext, name, param string) {
 //   - 失败路径会打日志带上 agent name 让运维能定位故障来源；空数组不再静默。
 //
 // 之所以失败也返回空而不是 5xx：/agents 是聚合枚举接口，单个 Agent
-// 的 skill 加载抖动不应影响其它 Agent 的可见性；运维通过 GET /skills
+// 的 skill 加载抖动不应影响其它 Agent 的可见性；运维通过 GET /web/skills
 // 与日志再去精细排查。
 func (h *AgentsHandler) listAgentSkills(ctx context.Context, agentName string, be skill.Backend) []types.SkillInfo {
 	if be == nil {

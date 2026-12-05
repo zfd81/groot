@@ -981,7 +981,7 @@ Skills 热插拔由 eino Backend 无缓存设计天然支持，无需配置或�
 
 ### 5.3 多 Agent
 
-Groot 中的每个 Agent 是磁盘上的一份定义，位于 `{GROOT_HOME}/agents/{name}/`。所有 Agent（含默认 Agent `groot`）使用同一种定义格式，由同一个注册表加载，按同一套规则装配和执行，通过 `call_agent` 工具互相委派，并以同一种记录落库。任何 Agent 都可以作为请求的执行者，也可以把独立任务委派给其他 Agent，被委派的 Agent 还可以继续委派。
+Groot 中的每个 Agent 是磁盘上的一份定义，位于 `{GROOT_HOME}/agents/{name}/`。所有 Agent（含默认 Agent `groot`）使用同一种定义格式，由同一个注册表加载，按同一套规则装配和执行，通过 `call_agent` 工具互相发起委派，并以同一种记录落库。任何 Agent 都可以作为请求的执行者，也可以把独立任务委派给其他 Agent，被委派的 Agent 还可以继续委派。
 
 `groot` 与其他 Agent 的区别只有五点：
 
@@ -1205,7 +1205,7 @@ curl -X POST http://localhost:8080/chat/completions \
 | 接口 | 行为 |
 |-----|------|
 | `POST /chat/completions` | `agent_name` 省略或为 `groot` 时由 `groot` 执行；其他值必须是已加载的 Agent，否则 400 `unknown_agent`。流式事件的归属字段见 [7.3](#73-post-chatcompletions---执行对话核心接口) |
-| `GET /chat/status/{sid}` | 对话运行期间 `progress.sub_agents` 列出当前正在运行的被委派 Agent |
+| `GET /chat/status/{sid}` | 对话运行期间 `progress.delegated_agents` 列出当前正在运行的被委派 Agent |
 | `GET /chat/{sid}/{cid}` | 按 `chat_id` 读取任意一条执行记录（顶层或被委派） |
 | `GET /chat/{sid}/{cid}/executions` | 返回一次请求的整棵委派树与 token 合计 |
 | `GET /web/agents` | Web 登录会话可用。列出全部可用 Agent，`groot` 在首位，其余按名称排序；每项含 `name`、`description`、`skills`、`agents`。`agents` 是该 Agent 作为顶层执行者时的可委派名单，没有可委派对象时为 `[]`。`groot` 未写 `description` 时返回固定文案「默认 Agent」 |
@@ -1231,11 +1231,11 @@ curl -X POST http://localhost:8080/chat/completions \
 
 | 面板项 | 配置键 | 默认值 | 说明 |
 |------|------|------|------|
-| 并发上限 | `subagent.max_concurrency` | `5` | 同时运行的被委派执行数上限，对保存后新发起的委派生效 |
-| 委派层数上限 | `subagent.max_depth` | `3` | 顶层执行之下允许的委派层数，取值 1 到 10，对保存后的下一次请求生效 |
-| 执行超时 | `subagent.exec_timeout` | `5m` | 单次委派的执行超时（排队不计入） |
-| 任务描述上限 | `subagent.max_task_length` | `16000` | `call_agent` 的 `task` 参数最大字符数 |
-| 返回结果上限 | `subagent.max_result_length` | `8000` | 委派结果的最大字符数，超出截断 |
+| 并发上限 | `delegation.max_concurrency` | `5` | 同时运行的被委派执行数上限，对保存后新发起的委派生效 |
+| 委派层数上限 | `delegation.max_depth` | `3` | 顶层执行之下允许的委派层数，取值 1 到 10，对保存后的下一次请求生效 |
+| 执行超时 | `delegation.exec_timeout` | `5m` | 单次委派的执行超时（排队不计入） |
+| 任务描述上限 | `delegation.max_task_length` | `16000` | `call_agent` 的 `task` 参数最大字符数 |
+| 返回结果上限 | `delegation.max_result_length` | `8000` | 委派结果的最大字符数，超出截断 |
 
 #### 5.3.8 完整示例：从零创建一个 Agent
 
@@ -2495,7 +2495,7 @@ curl -X POST http://localhost:8080/plugins/asr-router \
       "current_step": 2,
       "steps_completed": 1,
       "percentage": 50,
-      "sub_agents": [
+      "delegated_agents": [
         {"name": "db-agent", "status": "running"}
       ]
     },
@@ -2505,7 +2505,7 @@ curl -X POST http://localhost:8080/plugins/asr-router \
 }
 ```
 
-> `progress.sub_agents` 列出当前正在运行的被委派 Agent（任意委派层级），没有委派在运行时省略。
+> `progress.delegated_agents` 列出当前正在运行的被委派 Agent（任意委派层级），没有委派在运行时省略。
 > `chat.status` 在对话执行期间为 `running`；收到中止请求（`POST /chat/{sid}/{cid}/stop`）后、执行链路收尾完成之前为 `cancelled`。收尾完成后本接口回到 `idle`，`last_message.status` 为 `cancelled`。
 
 **无运行中对话的响应（会话存在）：**
@@ -3485,11 +3485,11 @@ export OPENAI_API_KEY="your-api-key"
 **委派**
 
 - 新增：多层委派。此前只有主 Agent 持有 `call_agent`，且只能委派一层；现在任何有可委派对象的 Agent 都持有 `call_agent`。
-- 新增：调用链去重与委派层数上限 `subagent.max_depth`（默认 3）。
-- 调整：可委派名单由「全部已注册的子 Agent」调整为按发起方的 `agents` 字段与调用链计算。
+- 新增：调用链去重与委派层数上限 `delegation.max_depth`（默认 3）。
+- 调整：可委派名单由「全部已注册的被委派 Agent」调整为按发起方的 `agents` 字段与调用链计算。
 - 调整：被委派 Agent 的系统提示词由仅 `agent.md` 正文，调整为与顶层相同的拼接规则（持有 `call_agent` 时追加委派说明）。
 - 调整：并发名额在嵌套委派时让出与重取，等待下游委派的执行不占名额。
-- 调整：`call_agent` 的拒绝文案由「未知的子 Agent」调整为固定格式，并新增委派步骤的错误码（`delegation_*`）。
+- 调整：`call_agent` 的拒绝文案由「未知的被委派 Agent」调整为固定格式，并新增委派步骤的错误码（`delegation_*`）。
 - 行为变化提示：未写 `agents` 字段的 Agent 默认可委派给所有其他 Agent。需要保持「纯执行者」行为的 Agent 应写 `agents: []`。
 
 **模型**
@@ -3507,7 +3507,7 @@ export OPENAI_API_KEY="your-api-key"
 - 调整：流内执行出错且已消耗 token 时，error 事件与 `[DONE]` 之间下发一条 usage 事件（此前出错时不下发 usage）。
 - 新增：`GET /chat/{sid}/{cid}/executions`。
 - 新增：Agent 列表接口响应的 `agents` 字段。
-- 调整：执行者未加载时，记录的错误码由 `subagent_unavailable` 调整为 `agent_unavailable`。
+- 调整：执行者未加载时，记录的错误码由 `delegation_unavailable` 调整为 `agent_unavailable`。
 
 **Web 工作台与同步**
 

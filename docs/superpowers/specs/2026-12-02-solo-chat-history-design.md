@@ -1,4 +1,4 @@
-# 直接子 Agent 对话历史设计
+# 直接被委派 Agent 对话历史设计
 
 | 属性 | 内容 |
 |------|------|
@@ -9,7 +9,7 @@
 
 ### 1.1 功能概述
 
-会话历史按用户直接发起的请求组织。通过 `/chat/completions` 调用主 Agent 或直接指定子 Agent（Solo）都产生顶层对话：占用独立会话轮次、展示成功问答、参与同一会话的后续模型上下文。
+会话历史按用户直接发起的请求组织。通过 `/chat/completions` 调用主 Agent 或直接指定被委派 Agent（Solo）都产生顶层对话：占用独立会话轮次、展示成功问答、参与同一会话的后续模型上下文。
 
 主 Agent 通过 `call_agent` 发起的内部委派是顶层对话的一步执行过程，不额外占用会话轮次，不直接混入普通问答历史或模型上下文。它的独立输入输出、执行步骤、模型与用量仍完整保存，可按明确 `chat_id` 查询。
 
@@ -33,8 +33,8 @@
 | 调用方式 | `agent_name` | `parent_chat_id` | 轮次规则 |
 |----------|--------------|------------------|----------|
 | 主 Agent 顶层请求 | 空字符串 | 空字符串 | 递增 |
-| 直接 Solo | 子 Agent 名 | 空字符串 | 递增 |
-| 主 Agent 内部 `call_agent` | 子 Agent 名 | 原始父 chat ID | 沿用父轮次 |
+| 直接 Solo | 被委派 Agent 名 | 空字符串 | 递增 |
+| 主 Agent 内部 `call_agent` | 被委派 Agent 名 | 原始父 chat ID | 沿用父轮次 |
 
 `MemoryRepo.SaveChat` 用于顶层保存，`SaveChildChatRecord` 用于内部保存；两者共用事务插入实现。`Manager` 同样分别公开两种保存入口，Executor 只保存顶层记录，CallAgentTool 只保存内部记录。
 

@@ -42,7 +42,7 @@ Groot 的文件配置集中于一个文件：`~/.groot/bootstrap.yaml`。它承�
 | `security.rate_limit.cleanup_interval` | bootstrap.yaml |
 | `security.auth.secret` / `security.auth.header_name` | 配置表（启动时读一次） |
 | `security.rate_limit` 其余五项 | 配置表 |
-| `memory.*` / `react.*` / `subagent.*` / `attachment.*` | 配置表 |
+| `memory.*` / `react.*` / `delegation.*` / `attachment.*` | 配置表 |
 | `message.senders.*` | 配置表 |
 
 ### 1.4 文件形态
@@ -81,7 +81,7 @@ LoadBootstrap            读取 bootstrap.yaml，缺省值由代码补齐
 
 不连数据库的 CLI 走短路径：`groot status` 与 `groot tail` 只执行 `LoadBootstrap` 取 `server.port` 与 `logging.file.directory`；bootstrap.yaml 不存在时回落读取 `config.yaml` 中的同名项，两个文件都没有时使用代码默认值。
 
-`groot init` 产出 bootstrap.yaml（全注释模板）、GROOT.md 与 skills、mcp、subagents、logs 四个目录。init 不生成签名密钥——密钥属于配置表，由服务首次启动写入。
+`groot init` 产出 `bootstrap.yaml`（全注释模板）、`agents/groot/`（含 `agent.md`、`mcp/`、`skills/`）与 `logs/`。init 不生成签名密钥——密钥属于配置表，由服务首次启动写入。
 
 ### 1.7 老部署迁移
 
@@ -99,7 +99,7 @@ LoadBootstrap            读取 bootstrap.yaml，缺省值由代码补齐
 
 ### 1.8 集群同步范围
 
-集群文件同步的白名单为四类纯资源文件：`skills`、`subagents`、`mcp`、`GROOT.md`。它们是交给模型的能力定义与提示词，各节点需要同一份副本，适合按文件同步。
+集群文件同步的白名单根为 `agents`：各 Agent 的 `agent.md`、`mcp/` 与 `skills/` 都在其下。它们是交给模型的能力定义与提示词，各节点需要同一份副本，适合按文件同步。
 
 配置不经文件同步：业务配置的共享经数据库配置表完成——各节点连同一个库即读到同一份值；bootstrap.yaml 描述的是单节点自身的环境（本机端口、本机日志目录、数据库地址），各节点内容本就允许不同，同步它反而会把一台机器的环境写到另一台上。
 
@@ -138,7 +138,7 @@ LoadBootstrap            读取 bootstrap.yaml，缺省值由代码补齐
 **移除：**
 
 - `config.yaml` / `env.yaml` 的生成与加载：`config.Load`（含 `applyDefaults`）、`env.go` 的 `loadEnvFile`、`template.go` 的 `GenerateConfigTemplate`、`env_template.go` 的 `GenerateEnvTemplate`、`secret.go` 的 `config.EnsureAuthSecret` 与 yaml 回写辅助、`defaults.go` 的 `DefaultConfig`（`GenerateAuthSecret` 保留供 setting 包使用）。
-- `config.yaml` 退出集群同步白名单（`internal/sync/resource.go` 的 SyncableResourceRoots 剩 skills、subagents、mcp、GROOT.md 四项），并退出 `internal/sync/webview.go` 的 `needsRestartPaths`（拉取后标记「需重启」的路径只剩 `mcp/`、`subagents/`）。
+- `config.yaml` 退出集群同步白名单（`internal/sync/resource.go` 的 SyncableResourceRoots 剩 skills、subagents、mcp、GROOT.md 四项），并退出 `internal/sync/webview.go` 的 `needsRestartPaths`（拉取后标记「需重启」的路径只剩 `mcp/`、`subagents/`）。（统一 Agent 机制已将白名单根改为 `agents`，见 2.3。）
 
 **调整：**
 
@@ -152,3 +152,11 @@ LoadBootstrap            读取 bootstrap.yaml，缺省值由代码补齐
 ### 2.2 移除 Agent 定时任务层（2026-12-05）
 
 - 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。
+
+### 2.3 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- 调整：`groot init` 产出 `bootstrap.yaml`、`agents/groot/`（含 `agent.md`、`mcp/`、`skills/`）与 `logs/`；不再生成 `GROOT.md` 与根目录的 `skills/`、`mcp/`、`subagents/`。
+- 调整：集群文件同步白名单的根改为 `agents`，各 Agent 的 `agent.md`、`mcp/` 与 `skills/` 都在其下。
+- 调整：拉取后需要重启的判定按资源类型区分：Agent 目录新增 / 删除、`agents/{name}/mcp/` 变更、`agent.md` 任意变更需要重启；`skills/` 变更不需要。

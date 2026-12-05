@@ -96,17 +96,17 @@ func (s *Settings) React(ctx context.Context) (config.ReactConfig, error) {
 	return reactFrom(base, vals), nil
 }
 
-// SubAgent 读取子 agent 配置。MaxConcurrency 的生效方式见 RuntimeSettings 注释。
-func (s *Settings) SubAgent(ctx context.Context) (config.SubAgentConfig, error) {
-	base := defaultSubAgent()
+// Delegation 读取委派配置。MaxConcurrency 的生效方式见 RuntimeSettings 注释。
+func (s *Settings) Delegation(ctx context.Context) (config.DelegationConfig, error) {
+	base := defaultDelegation()
 	if s.repo == nil {
 		return base, nil
 	}
 	vals, err := s.globalValues(ctx)
 	if err != nil {
-		return config.SubAgentConfig{}, err
+		return config.DelegationConfig{}, err
 	}
-	return subAgentFrom(base, vals), nil
+	return delegationFrom(base, vals), nil
 }
 
 // Attachment 读取附件配置。
@@ -160,7 +160,7 @@ func (s *Settings) Runtime(ctx context.Context) (RuntimeSettings, error) {
 	return RuntimeSettings{
 		Memory:     memoryFrom(base.Memory, vals),
 		React:      reactFrom(base.React, vals),
-		SubAgent:   subAgentFrom(base.SubAgent, vals),
+		Delegation: delegationFrom(base.Delegation, vals),
 		Attachment: attachmentFrom(base.Attachment, vals),
 		RateLimit:  rateLimitFrom(base.RateLimit, vals),
 	}, nil

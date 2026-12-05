@@ -184,13 +184,13 @@ message:
 		t.Errorf("react = %+v, want {30 90 5}", r)
 	}
 
-	sa, err := s.SubAgent(ctx)
+	sa, err := s.Delegation(ctx)
 	if err != nil {
-		t.Fatalf("SubAgent: %v", err)
+		t.Fatalf("Delegation: %v", err)
 	}
 	if sa.MaxConcurrency != 7 || sa.ExecTimeout != "9m" ||
 		sa.MaxTaskLength != 1234 || sa.MaxResultLength != 5678 || sa.MaxDepth != 4 {
-		t.Errorf("subagent = %+v", sa)
+		t.Errorf("delegation = %+v", sa)
 	}
 
 	a, err := s.Attachment(ctx)

@@ -81,7 +81,7 @@ type NotificationConfig struct {
 
 #### 1.3.5 结果回写
 
-`agent.Executor.Execute` 执行结束时会把最终状态、结果正文和错误回写到传入的 `agent.Task` 的 `Status`、`Result`、`Error` 字段，`Runner` 从这里读取任务结果并填进通知指令。Solo 模式下子 Agent 不可用时，`Error.Code` 为 `subagent_unavailable`。
+`agent.Executor.Execute` 执行结束时会把最终状态、结果正文和错误回写到传入的 `agent.Task` 的 `Status`、`Result`、`Error` 字段，`Runner` 从这里读取任务结果并填进通知指令。Solo 模式下被委派 Agent 不可用时，`Error.Code` 为 `delegation_unavailable`。
 
 #### 1.3.6 能力边界
 

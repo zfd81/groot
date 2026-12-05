@@ -4,7 +4,7 @@
 
 ### 1.1 功能概述
 
-Groot 可以托管 Python 插件：插件是独立目录中的 Python 应用，由 Groot 主进程按需拉起为单个 Python 子进程，装进共享虚拟环境，并通过 HTTP 反向代理对外提供能力。插件与 Skills、MCP、子 Agent 一起构成 Groot 的扩展体系，区别在于插件是 Groot 托管的进程外代码，可以携带自己的依赖与模型。
+Groot 可以托管 Python 插件：插件是独立目录中的 Python 应用，由 Groot 主进程按需拉起为单个 Python 子进程，装进共享虚拟环境，并通过 HTTP 反向代理对外提供能力。插件与 Skills、MCP、被委派 Agent 一起构成 Groot 的扩展体系，区别在于插件是 Groot 托管的进程外代码，可以携带自己的依赖与模型。
 
 本设计统一这套能力的命名为「插件（plugin）」：中文一律称「插件」，英文标识一律用 `plugin` / `plugins`，不再使用「服务」「子服务」「service」指代该能力。
 

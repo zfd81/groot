@@ -63,7 +63,7 @@ func newTestRegistryFromFiles(t *testing.T, maxConcurrency int, files map[string
 			t.Fatal(err)
 		}
 	}
-	reg := agent.BuildAgentRegistry(context.Background(), dir, config.SubAgentConfig{MaxConcurrency: maxConcurrency}, nil, logger.NewNop())
+	reg := agent.BuildAgentRegistry(context.Background(), dir, config.DelegationConfig{MaxConcurrency: maxConcurrency}, nil, logger.NewNop())
 	t.Cleanup(func() { reg.Close() })
 	return reg
 }
@@ -85,7 +85,7 @@ func setSkillBackend(t *testing.T, reg *agent.AgentRegistry, name string, be ski
 
 // TestAgentsHandler_ListsGrootFirst 验证 /agents 响应：
 //   - 主 Agent groot 永远是 Agents[0]
-//   - 子 Agent 按 Names() 字典序
+//   - 其他 Agent 按 Names() 字典序
 //   - skills 字段总是非 nil（即使为空 []）
 func TestAgentsHandler_ListsGrootFirst(t *testing.T) {
 	reg := newTestRegistry(t, 1, map[string]string{"db-agent": "数据库专家", "weather-agent": "天气查询"})
@@ -112,7 +112,7 @@ func TestAgentsHandler_ListsGrootFirst(t *testing.T) {
 	}
 	// 字典序：db-agent 在前，weather-agent 在后
 	if resp.Agents[1].Name != "db-agent" || resp.Agents[2].Name != "weather-agent" {
-		t.Errorf("子 Agent 排序错误: %s, %s", resp.Agents[1].Name, resp.Agents[2].Name)
+		t.Errorf("其他 Agent 排序错误: %s, %s", resp.Agents[1].Name, resp.Agents[2].Name)
 	}
 	if resp.Agents[1].Description != "数据库专家" || resp.Agents[2].Description != "天气查询" {
 		t.Errorf("description 应取自各自的 agent.md: %+v", resp.Agents)
@@ -281,7 +281,7 @@ func TestAgentsHandler_ListUsesLoadedDefinitions(t *testing.T) {
 	}
 }
 
-// agentsListBody 是 GET /agents 响应的原始形态：agents 字段保留原始 JSON，
+// agentsListBody 是 GET /web/agents 响应的原始形态：agents 字段保留原始 JSON，
 // 以便区分 [] 与 null。
 type agentsListBody struct {
 	Agents []struct {

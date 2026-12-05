@@ -226,8 +226,8 @@ export interface AgentInfo {
   name: string
   description: string
   skills: SkillInfo[]
-  // 可委派的 Agent 名单：缺省或 null 表示可委派任一其他 Agent，[] 表示不委派
-  agents?: string[] | null
+  // 可委派的 Agent 名单：后端已解析，[] 表示不委派
+  agents: string[]
 }
 
 export interface AgentsResp {

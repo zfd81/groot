@@ -11,7 +11,7 @@ import (
 	"github.com/zfd81/groot/internal/logger"
 )
 
-// SkillsHandler 处理 GET /skills：列出 X-Agent-Name 指定的 Agent 的 skills，
+// SkillsHandler 处理 GET /web/skills：列出 X-Agent-Name 指定的 Agent 的 skills，
 // 省略时取 groot。数据来自注册表中对应条目；未命中注册表返回 400 unknown_agent。
 type SkillsHandler struct {
 	registry *agent.AgentRegistry

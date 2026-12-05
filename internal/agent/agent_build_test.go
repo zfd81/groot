@@ -66,7 +66,7 @@ func newAgentFixture(t *testing.T, maxConc int, defs map[string]string) *agentFi
 	for name, content := range defs {
 		writeAgentDef(t, dir, name, content)
 	}
-	reg := BuildAgentRegistry(context.Background(), dir, config.SubAgentConfig{MaxConcurrency: maxConc}, nil, logger.NewNop())
+	reg := BuildAgentRegistry(context.Background(), dir, config.DelegationConfig{MaxConcurrency: maxConc}, nil, logger.NewNop())
 	t.Cleanup(func() { reg.Close() })
 
 	fx := &agentFixture{

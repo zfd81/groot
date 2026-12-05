@@ -35,7 +35,6 @@ const mcpTemplate = `{
 const agentTemplate = `---
 description: ""
 ---
-<!-- 填写 description 后该 Agent 才会生效 -->
 `
 
 // Scaffold 按模板创建 skill / mcp / agent，返回主文件的相对路径。

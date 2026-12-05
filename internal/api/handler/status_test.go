@@ -29,15 +29,15 @@ func newStatusTestContext(sid string) *app.RequestContext {
 	return rc
 }
 
-// TestStatusHandler_IncludesSubAgents 验证活跃对话状态响应中包含 sub_agents 数组，
-// 且能反映 AddSubAgent 注册的子 Agent 名字。这是 Plan Task 19 的核心验收点。
-func TestStatusHandler_IncludesSubAgents(t *testing.T) {
+// TestStatusHandler_IncludesDelegatedAgents 验证活跃对话状态响应中包含 delegated_agents 数组，
+// 且能反映 AddDelegatedAgent 注册的被委派执行名字。这是 Plan Task 19 的核心验收点。
+func TestStatusHandler_IncludesDelegatedAgents(t *testing.T) {
 	rt := agent.NewRuntimeState()
 	if _, err := rt.Register(context.Background(), "sess", "chat"); err != nil {
 		t.Fatal(err)
 	}
-	rt.AddSubAgent("sess", "db-agent")
-	rt.AddSubAgent("sess", "weather-agent")
+	rt.AddDelegatedAgent("sess", "db-agent")
+	rt.AddDelegatedAgent("sess", "weather-agent")
 
 	// status handler 在 active chat 路径上仍会调 memory.ExistsSession 拿轮数；
 	// 给一个真实的 Manager 指向临时目录即可，会话不存在不会报错。
@@ -54,8 +54,8 @@ func TestStatusHandler_IncludesSubAgents(t *testing.T) {
 	}
 
 	body := rc.Response.Body()
-	if !strings.Contains(string(body), `"sub_agents"`) {
-		t.Errorf("expected sub_agents in body: %s", body)
+	if !strings.Contains(string(body), `"delegated_agents"`) {
+		t.Errorf("expected delegated_agents in body: %s", body)
 	}
 	if !strings.Contains(string(body), `"db-agent"`) {
 		t.Errorf("expected db-agent in body: %s", body)
@@ -64,7 +64,7 @@ func TestStatusHandler_IncludesSubAgents(t *testing.T) {
 		t.Errorf("expected weather-agent in body: %s", body)
 	}
 
-	// 进一步解析响应结构，确保 sub_agents 是个数组而非字符串拼接产物。
+	// 进一步解析响应结构，确保 delegated_agents 是个数组而非字符串拼接产物。
 	var resp struct {
 		Status    string `json:"status"`
 		SessionID string `json:"session_id"`
@@ -72,10 +72,10 @@ func TestStatusHandler_IncludesSubAgents(t *testing.T) {
 			ChatID   string `json:"chat_id"`
 			Status   string `json:"status"`
 			Progress struct {
-				SubAgents []struct {
+				DelegatedAgents []struct {
 					Name   string `json:"name"`
 					Status string `json:"status"`
-				} `json:"sub_agents"`
+				} `json:"delegated_agents"`
 			} `json:"progress"`
 		} `json:"chat"`
 	}
@@ -88,16 +88,16 @@ func TestStatusHandler_IncludesSubAgents(t *testing.T) {
 	if resp.Chat.ChatID != "chat" {
 		t.Errorf("chat_id = %q, want chat", resp.Chat.ChatID)
 	}
-	if got := len(resp.Chat.Progress.SubAgents); got != 2 {
-		t.Fatalf("sub_agents count = %d, want 2: %+v", got, resp.Chat.Progress.SubAgents)
+	if got := len(resp.Chat.Progress.DelegatedAgents); got != 2 {
+		t.Fatalf("delegated_agents count = %d, want 2: %+v", got, resp.Chat.Progress.DelegatedAgents)
 	}
-	names := []string{resp.Chat.Progress.SubAgents[0].Name, resp.Chat.Progress.SubAgents[1].Name}
+	names := []string{resp.Chat.Progress.DelegatedAgents[0].Name, resp.Chat.Progress.DelegatedAgents[1].Name}
 	if names[0] != "db-agent" || names[1] != "weather-agent" {
-		t.Errorf("sub_agents order = %+v, want [db-agent weather-agent]", names)
+		t.Errorf("delegated_agents order = %+v, want [db-agent weather-agent]", names)
 	}
-	for i, sa := range resp.Chat.Progress.SubAgents {
+	for i, sa := range resp.Chat.Progress.DelegatedAgents {
 		if sa.Status != "running" {
-			t.Errorf("SubAgents[%d].status = %q, want running", i, sa.Status)
+			t.Errorf("DelegatedAgents[%d].status = %q, want running", i, sa.Status)
 		}
 	}
 }

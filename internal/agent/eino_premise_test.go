@@ -14,7 +14,7 @@ import (
 
 // 本文件验证统一 Agent 设计所依赖的三条 eino v0.9.23 行为前提。
 
-// premisePassThroughTool 是测试内的直通工具：每次调用现场建一个子 Agent，
+// premisePassThroughTool 是测试内的直通工具：每次调用现场建一个被委派 Agent，
 // 包成 adk.NewAgentTool 后把 args 与 opts 原样传下去。
 type premisePassThroughTool struct {
 	name  string
@@ -239,7 +239,7 @@ func TestEinoPremise_ParallelSameConfigDistinctNames(t *testing.T) {
 	childIDs := []string{"20261203120000011", "20261203120000012"}
 	ctx := context.Background()
 
-	// 两个子 Agent 共用同一份配置（含同一个模型），只有 Name 不同。
+	// 两个被委派 Agent 共用同一份配置（含同一个模型），只有 Name 不同。
 	childModel := newScriptedModel(func(int, []*schema.Message) *schema.Message {
 		return textMsg("child answer")
 	})

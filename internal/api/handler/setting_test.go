@@ -454,8 +454,8 @@ func TestSettingHandler_GetRuntimeFallsBackToDefaults(t *testing.T) {
 	if out.React.MaxIterations != 20 || out.React.StepTimeout != 60 || out.React.ErrorRetry != 2 {
 		t.Errorf("react 回落错误: %+v, want 默认值 20/60/2", out.React)
 	}
-	if out.SubAgent.MaxConcurrency != 5 || out.SubAgent.ExecTimeout != "5m" || out.SubAgent.MaxTaskLength != 16000 {
-		t.Errorf("subagent 回落错误: %+v, want 默认值 5/5m/16000", out.SubAgent)
+	if out.Delegation.MaxConcurrency != 5 || out.Delegation.ExecTimeout != "5m" || out.Delegation.MaxTaskLength != 16000 {
+		t.Errorf("delegation 回落错误: %+v, want 默认值 5/5m/16000", out.Delegation)
 	}
 	if len(out.Attachment.AllowedTypes) != 0 {
 		t.Errorf("allowed_types = %v, want 默认的空（允许所有）", out.Attachment.AllowedTypes)
@@ -468,7 +468,7 @@ func TestSettingHandler_PutRuntimeThenGet(t *testing.T) {
 	body := types.RuntimeSettingsPayload{
 		Memory:     types.MemorySettings{HistoryWindow: -1},
 		React:      types.ReactSettings{MaxIterations: 50, StepTimeout: 60, ErrorRetry: 0},
-		SubAgent:   types.SubAgentSettings{MaxConcurrency: 4, ExecTimeout: "10m", MaxTaskLength: 4000, MaxResultLength: 9000},
+		Delegation: types.DelegationSettings{MaxConcurrency: 4, ExecTimeout: "10m", MaxTaskLength: 4000, MaxResultLength: 9000},
 		Attachment: types.AttachmentSettings{MaxSize: 20, MaxTotalSize: 80, MaxCount: 8, AllowedTypes: []string{".jpg"}},
 		RateLimit:  validRateLimit(),
 	}
@@ -489,8 +489,8 @@ func TestSettingHandler_PutRuntimeThenGet(t *testing.T) {
 	if out.React.MaxIterations != 50 || out.React.ErrorRetry != 0 {
 		t.Errorf("react 未持久化: %+v", out.React)
 	}
-	if out.SubAgent.ExecTimeout != "10m" {
-		t.Errorf("exec_timeout = %q, want 10m", out.SubAgent.ExecTimeout)
+	if out.Delegation.ExecTimeout != "10m" {
+		t.Errorf("exec_timeout = %q, want 10m", out.Delegation.ExecTimeout)
 	}
 	if out.Attachment.MaxSize != 20 || len(out.Attachment.AllowedTypes) != 1 {
 		t.Errorf("attachment 未持久化: %+v", out.Attachment)
@@ -504,7 +504,7 @@ func TestSettingHandler_PutRuntimeAppliesMaxConcurrency(t *testing.T) {
 	body := types.RuntimeSettingsPayload{
 		Memory:     types.MemorySettings{HistoryWindow: 10},
 		React:      types.ReactSettings{MaxIterations: 30, StepTimeout: 120, ErrorRetry: 1},
-		SubAgent:   types.SubAgentSettings{MaxConcurrency: 9, ExecTimeout: "5m", MaxTaskLength: 3000, MaxResultLength: 8000},
+		Delegation: types.DelegationSettings{MaxConcurrency: 9, ExecTimeout: "5m", MaxTaskLength: 3000, MaxResultLength: 8000},
 		Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5, AllowedTypes: []string{}},
 		RateLimit:  validRateLimit(),
 	}
@@ -519,16 +519,16 @@ func TestSettingHandler_PutRuntimeAppliesMaxConcurrency(t *testing.T) {
 	if err := json.Unmarshal(rc.Response.Body(), &out); err != nil {
 		t.Fatalf("解析响应: %v", err)
 	}
-	if out.SubAgent.MaxConcurrency != 9 {
-		t.Errorf("响应 max_concurrency = %d, want 9", out.SubAgent.MaxConcurrency)
+	if out.Delegation.MaxConcurrency != 9 {
+		t.Errorf("响应 max_concurrency = %d, want 9", out.Delegation.MaxConcurrency)
 	}
 
 	got, err := h.settings.Runtime(context.Background())
 	if err != nil {
 		t.Fatalf("Runtime: %v", err)
 	}
-	if got.SubAgent.MaxConcurrency != 9 {
-		t.Errorf("表内 max_concurrency = %d, want 9", got.SubAgent.MaxConcurrency)
+	if got.Delegation.MaxConcurrency != 9 {
+		t.Errorf("表内 max_concurrency = %d, want 9", got.Delegation.MaxConcurrency)
 	}
 	if n := h.registry.MaxConcurrency(); n != 9 {
 		t.Errorf("信号量容量 = %d, want 9（保存后应立即生效）", n)
@@ -543,7 +543,7 @@ func TestSettingHandler_PutRuntimeWithoutRegistry(t *testing.T) {
 	body := types.RuntimeSettingsPayload{
 		Memory:     types.MemorySettings{HistoryWindow: 10},
 		React:      types.ReactSettings{MaxIterations: 30, StepTimeout: 120, ErrorRetry: 1},
-		SubAgent:   types.SubAgentSettings{MaxConcurrency: 6, ExecTimeout: "5m", MaxTaskLength: 3000, MaxResultLength: 8000},
+		Delegation: types.DelegationSettings{MaxConcurrency: 6, ExecTimeout: "5m", MaxTaskLength: 3000, MaxResultLength: 8000},
 		Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5, AllowedTypes: []string{}},
 		RateLimit:  validRateLimit(),
 	}
@@ -561,7 +561,7 @@ func TestSettingHandler_PutRuntimeRejectsOutOfRange(t *testing.T) {
 		{"迭代上限为 0", types.RuntimeSettingsPayload{
 			Memory: types.MemorySettings{HistoryWindow: 10},
 			React:  types.ReactSettings{MaxIterations: 0, StepTimeout: 120, ErrorRetry: 1},
-			SubAgent: types.SubAgentSettings{MaxConcurrency: 4, ExecTimeout: "5m",
+			Delegation: types.DelegationSettings{MaxConcurrency: 4, ExecTimeout: "5m",
 				MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5},
 			RateLimit:  validRateLimit(),
@@ -569,7 +569,7 @@ func TestSettingHandler_PutRuntimeRejectsOutOfRange(t *testing.T) {
 		{"步超时为 0", types.RuntimeSettingsPayload{
 			Memory: types.MemorySettings{HistoryWindow: 10},
 			React:  types.ReactSettings{MaxIterations: 30, StepTimeout: 0, ErrorRetry: 1},
-			SubAgent: types.SubAgentSettings{MaxConcurrency: 4, ExecTimeout: "5m",
+			Delegation: types.DelegationSettings{MaxConcurrency: 4, ExecTimeout: "5m",
 				MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5},
 			RateLimit:  validRateLimit(),
@@ -577,7 +577,7 @@ func TestSettingHandler_PutRuntimeRejectsOutOfRange(t *testing.T) {
 		{"exec_timeout 非法", types.RuntimeSettingsPayload{
 			Memory: types.MemorySettings{HistoryWindow: 10},
 			React:  types.ReactSettings{MaxIterations: 30, StepTimeout: 120, ErrorRetry: 1},
-			SubAgent: types.SubAgentSettings{MaxConcurrency: 4, ExecTimeout: "abc",
+			Delegation: types.DelegationSettings{MaxConcurrency: 4, ExecTimeout: "abc",
 				MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5},
 			RateLimit:  validRateLimit(),
@@ -585,7 +585,7 @@ func TestSettingHandler_PutRuntimeRejectsOutOfRange(t *testing.T) {
 		{"附件单文件上限为 0", types.RuntimeSettingsPayload{
 			Memory: types.MemorySettings{HistoryWindow: 10},
 			React:  types.ReactSettings{MaxIterations: 30, StepTimeout: 120, ErrorRetry: 1},
-			SubAgent: types.SubAgentSettings{MaxConcurrency: 4, ExecTimeout: "5m",
+			Delegation: types.DelegationSettings{MaxConcurrency: 4, ExecTimeout: "5m",
 				MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 0, MaxTotalSize: 50, MaxCount: 5},
 			RateLimit:  validRateLimit(),
@@ -612,7 +612,7 @@ func TestSettingHandler_PutRuntimeRejectsMaxConcurrencyOutOfRange(t *testing.T) 
 		body := types.RuntimeSettingsPayload{
 			Memory:     types.MemorySettings{HistoryWindow: 10},
 			React:      types.ReactSettings{MaxIterations: 30, StepTimeout: 120, ErrorRetry: 1},
-			SubAgent:   types.SubAgentSettings{MaxConcurrency: n, ExecTimeout: "5m", MaxTaskLength: 3000, MaxResultLength: 8000},
+			Delegation: types.DelegationSettings{MaxConcurrency: n, ExecTimeout: "5m", MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5, AllowedTypes: []string{}},
 			RateLimit:  validRateLimit(),
 		}
@@ -737,7 +737,7 @@ func runtimeSections() map[string]string {
 	return map[string]string{
 		"memory":     `"memory":{"history_window":20}`,
 		"react":      `"react":{"max_iterations":30,"step_timeout":120,"error_retry":2}`,
-		"subagent":   `"subagent":{"max_concurrency":4,"exec_timeout":"5m","max_task_length":3000,"max_result_length":8000}`,
+		"delegation": `"delegation":{"max_concurrency":4,"exec_timeout":"5m","max_task_length":3000,"max_result_length":8000}`,
 		"attachment": `"attachment":{"max_size":10,"max_total_size":50,"max_count":5,"allowed_types":[]}`,
 		"rate_limit": `"rate_limit":{"enabled":true,"global_qps":0,"global_concurrency":0,"default_qps":50,"default_concurrency":20}`,
 	}
@@ -798,9 +798,9 @@ func TestSettingHandler_RuntimePayloadHasNoSchedule(t *testing.T) {
 	}
 }
 
-// subagentSectionWithMaxDepth 返回带 max_depth 的合法 subagent 分区片段。
-func subagentSectionWithMaxDepth(n int) string {
-	return `"subagent":{"max_concurrency":4,"exec_timeout":"5m","max_task_length":3000,"max_result_length":8000,"max_depth":` +
+// delegationSectionWithMaxDepth 返回带 max_depth 的合法 delegation 分区片段。
+func delegationSectionWithMaxDepth(n int) string {
+	return `"delegation":{"max_concurrency":4,"exec_timeout":"5m","max_task_length":3000,"max_result_length":8000,"max_depth":` +
 		strconv.Itoa(n) + `}`
 }
 
@@ -815,14 +815,14 @@ func getRuntimeMaxDepth(t *testing.T, h *SettingHandler) int {
 	if err := json.Unmarshal(rc.Response.Body(), &out); err != nil {
 		t.Fatalf("解析响应: %v", err)
 	}
-	return out.SubAgent.MaxDepth
+	return out.Delegation.MaxDepth
 }
 
 // 委派层数随请求体保存，并能经 GET 读回。
 func TestSettingHandler_MaxDepthRoundTrip(t *testing.T) {
 	h := newRuntimeHandlerForTest(t)
 
-	rc := callJSON(h.PutRuntime, consts.MethodPut, runtimeBodyWith(subagentSectionWithMaxDepth(4)), nil)
+	rc := callJSON(h.PutRuntime, consts.MethodPut, runtimeBodyWith(delegationSectionWithMaxDepth(4)), nil)
 	if rc.Response.StatusCode() != 200 {
 		t.Fatalf("PUT status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
 	}
@@ -831,8 +831,8 @@ func TestSettingHandler_MaxDepthRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(rc.Response.Body(), &out); err != nil {
 		t.Fatalf("解析响应: %v", err)
 	}
-	if out.SubAgent.MaxDepth != 4 {
-		t.Errorf("PUT 响应 max_depth = %d, want 4", out.SubAgent.MaxDepth)
+	if out.Delegation.MaxDepth != 4 {
+		t.Errorf("PUT 响应 max_depth = %d, want 4", out.Delegation.MaxDepth)
 	}
 
 	if got := getRuntimeMaxDepth(t, h); got != 4 {
@@ -844,12 +844,12 @@ func TestSettingHandler_MaxDepthRoundTrip(t *testing.T) {
 func TestSettingHandler_MaxDepthOmittedKeepsCurrent(t *testing.T) {
 	h := newRuntimeHandlerForTest(t)
 
-	rc := callJSON(h.PutRuntime, consts.MethodPut, runtimeBodyWith(subagentSectionWithMaxDepth(4)), nil)
+	rc := callJSON(h.PutRuntime, consts.MethodPut, runtimeBodyWith(delegationSectionWithMaxDepth(4)), nil)
 	if rc.Response.StatusCode() != 200 {
 		t.Fatalf("预置 PUT status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
 	}
 
-	// runtimeSections 的 subagent 分区不含 max_depth
+	// runtimeSections 的 delegation 分区不含 max_depth
 	rc = callJSON(h.PutRuntime, consts.MethodPut, joinSections(runtimeSections()), nil)
 	if rc.Response.StatusCode() != 200 {
 		t.Fatalf("不带 max_depth 的 PUT status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
@@ -865,7 +865,7 @@ func TestSettingHandler_MaxDepthOutOfRangeRejected(t *testing.T) {
 	h := newRuntimeHandlerForTest(t)
 
 	for _, n := range []int{-1, 11} {
-		rc := callJSON(h.PutRuntime, consts.MethodPut, runtimeBodyWith(subagentSectionWithMaxDepth(n)), nil)
+		rc := callJSON(h.PutRuntime, consts.MethodPut, runtimeBodyWith(delegationSectionWithMaxDepth(n)), nil)
 		if rc.Response.StatusCode() != 400 {
 			t.Fatalf("max_depth=%d: status=%d, want 400，body=%s", n, rc.Response.StatusCode(), rc.Response.Body())
 		}

@@ -19,7 +19,7 @@ Web 聊天界面在每条助手回复的底部信息栏展示本轮回复实际�
 
 #### 数据来源
 
-- **流式消息**：SSE 每个 `chat.completion.chunk` 的外层 `model` 字段已经是顶层执行者实际解析到的模型名（执行器在开始运行前调用 `SetModel`）；被委派执行的事件在 `delta` 中带 `chat_id`，其 chunk 的 `model` 是子 Agent 自己的模型。前端只取 **`chat_id` 为空（顶层）** 事件的 `model`，子 Agent 事件的模型不参与展示。
+- **流式消息**：SSE 每个 `chat.completion.chunk` 的外层 `model` 字段已经是顶层执行者实际解析到的模型名（执行器在开始运行前调用 `SetModel`）；被委派执行的事件在 `delta` 中带 `chat_id`，其 chunk 的 `model` 是被委派 Agent 自己的模型。前端只取 **`chat_id` 为空（顶层）** 事件的 `model`，被委派 Agent 事件的模型不参与展示。
 - **历史消息**：`repo.ChatRecord` 已按轮次持久化 `model`；`GET /sess/{sid}` 的 `memory.Message` 目前未携带该字段。为 `memory.Message` 增加 `Model` 字段，并在 `GetHistory` 组装消息时从 `ChatRecord.Model` 回填，序列化为 `model`。
 - 历史记录中 `model` 为空（旧数据）时，前端视作无值，不渲染。
 
@@ -42,7 +42,7 @@ Web 聊天界面在每条助手回复的底部信息栏展示本轮回复实际�
 
 #### 不在本次范围
 
-- 子 Agent 各自模型的展示（工具调用步骤内）。
+- 被委派 Agent 各自模型的展示（工具调用步骤内）。
 - 会话统计条（StatsBar）显示模型。
 - 模型名到厂商展示名的映射（直接展示模型配置名称）。
 

@@ -8,9 +8,9 @@
 
 项目中持久化数据按用途分为 4 类（详见 [数据库后端设计 §1.3](2026-06-10-database-backend-design.md#13-数据分类)）：
 
-1. **节点本地配置**（`env.yaml`）— 含数据库连接凭据，按节点本地维护
-2. **集群共享配置**（`config.yaml` / `skills/` / `subagents/` / `mcp/` / `GROOT.md`）— 本地 HOME 是运行时读取入口；多主机模式下通过 `groot push/pull/diff` 与 `shared_resources` 表同步
-3. **运行时数据**（cluster 成员 / schedule 任务（已于 2026-12-05 移除，旧数据原样保留） / memory 会话/对话）— SQLite 模式落 `~/.groot/groot.db`，MySQL/PG 模式落远端数据库
+1. **节点本地配置**（`bootstrap.yaml`）— 含数据库连接凭据，按节点本地维护
+2. **集群共享配置**（`agents/`，含各 Agent 的 `agent.md`、`skills/`、`mcp/`）— 本地 HOME 是运行时读取入口；多主机模式下通过 Web 工作空间面板的同步功能与 `shared_resources` 表同步
+3. **运行时数据**（cluster 成员 / memory 会话/对话）— SQLite 模式落 `~/.groot/groot.db`，MySQL/PG 模式落远端数据库
 4. **运行日志**（`logs/`）— 永远本地磁盘，不参与同步
 
 运行时数据已下沉到数据库后端，不再需要在文件系统上拼基目录；本文档只关心**本地文件系统路径**的解析规则。
@@ -29,12 +29,11 @@
 
 | 路径 | 固定位置 | 说明 |
 |------|----------|------|
-| `skills` | `{GROOT_HOME}/skills` | 全局 Skills 定义目录 |
-| `mcp` | `{GROOT_HOME}/mcp` | 全局 MCP 配置目录 |
-| `subagents` | `{GROOT_HOME}/subagents` | 子 Agent 定义目录 |
-| `GROOT.md` | `{GROOT_HOME}/GROOT.md` | 全局系统提示词 |
-| `config.yaml` | `{GROOT_HOME}/config.yaml` | 主配置文件 |
-| `env.yaml` | `{GROOT_HOME}/env.yaml` | 节点本地基础设施配置（数据库凭据，可选；不参与集群同步） |
+| `agents` | `{GROOT_HOME}/agents` | 全部 Agent 的定义目录 |
+| `agents/{name}/agent.md` | `{GROOT_HOME}/agents/{name}/agent.md` | 该 Agent 的定义与系统提示词 |
+| `agents/{name}/skills` | `{GROOT_HOME}/agents/{name}/skills` | 该 Agent 的 Skills 目录 |
+| `agents/{name}/mcp` | `{GROOT_HOME}/agents/{name}/mcp` | 该 Agent 的 MCP 配置目录 |
+| `bootstrap.yaml` | `{GROOT_HOME}/bootstrap.yaml` | 启动配置（端口、日志、数据库连接等） |
 | `groot.db` | `{GROOT_HOME}/groot.db` | SQLite 模式下的本地数据库；不参与集群同步 |
 
 memory 模块走数据库后端，不再有"memory 目录"概念（详见 [Memory 模块设计](2026-05-11-memory-design.md)）；附件不做持久化（详见 [附件与会话规则设计](2026-06-05-attachment-and-session-rules-design.md)），不再有"temp 目录"概念。
@@ -72,8 +71,7 @@ func ResolvePath(path, homeDir string) string {
 
 调用点：
 
-- [`cmd/groot/main.go`](../../../cmd/groot/main.go) `startServer` — 解析 `cfg.Logging.File.Directory`
-- [`internal/cmd/chat.go`](../../../internal/cmd/chat.go) `startEmbedServer` — TUI 嵌入服务模式下解析日志目录
+- [`cmd/groot/main.go`](../../../cmd/groot/main.go) — 解析 `boot.Logging.File.Directory`
 - [`internal/cmd/tail.go`](../../../internal/cmd/tail.go) `resolveLogDir` — `groot tail` 子命令查找日志目录
 
 ### 1.6 配置结构
@@ -106,7 +104,7 @@ type MemoryConfig struct {
 
 `Directory` 字段保留在结构体中以兼容历史 `config.yaml`，运行时不参与任何路径解析——memory 模块通过 `MemoryRepo` 接口走数据库。
 
-**DatabaseConfig**（节点本地，由 `env.yaml` 加载）：
+**DatabaseConfig**（节点本地，由 `bootstrap.yaml` 的 `database` 节加载）：
 
 ```go
 type DatabaseConfig struct {
@@ -118,7 +116,7 @@ type DatabaseConfig struct {
 }
 ```
 
-`env.yaml` 不存在或 `database` 节缺失时，`cfg.Database` 为 `nil`，[`db.Open`](../../../internal/db/db.go) 自动落到 `{GROOT_HOME}/groot.db` 的 SQLite 模式。
+`bootstrap.yaml` 不存在或 `database` 节缺失时，`cfg.Database` 为 `nil`，[`db.Open`](../../../internal/db/db.go) 自动落到 `{GROOT_HOME}/groot.db` 的 SQLite 模式。
 
 ### 1.7 主程序路径处理
 
@@ -126,9 +124,7 @@ type DatabaseConfig struct {
 
 ```go
 // 固定目录路径
-skillsDir := filepath.Join(homeDir, "skills")
-mcpDir := filepath.Join(homeDir, "mcp")
-subAgentDir := filepath.Join(homeDir, "subagents")
+agentsDir := filepath.Join(homeDir, agentdir.AgentsDir)
 
 // 可配置目录路径（使用 ResolvePath）
 cfg.Logging.File.Directory = config.ResolvePath(cfg.Logging.File.Directory, homeDir)
@@ -159,8 +155,18 @@ func NewHandler(cfg config.AttachmentConfig) *Handler {
 
 ### 1.9 设计原则
 
-1. **简化配置**：skills、mcp、subagents 目录通常不需要自定义位置，固定路径减少配置复杂度
+1. **简化配置**：`agents/` 及其下各 Agent 的 `agent.md`、`skills/`、`mcp/` 不需要自定义位置，固定路径减少配置复杂度
 2. **避免错误**：固定路径避免用户配置错误导致工具加载失败
-3. **运行时数据下沉到 DB**：cluster / schedule（已于 2026-12-05 移除，旧数据原样保留） / memory 三个模块走 `Repository` 接口，无需在文件系统上拼基目录；统一由 `env.yaml` 的 `database` 节决定 SQLite / MySQL / PostgreSQL
+3. **运行时数据下沉到 DB**：cluster / memory 等模块走 `Repository` 接口，无需在文件系统上拼基目录；统一由 `bootstrap.yaml` 的 `database` 节决定 SQLite / MySQL / PostgreSQL
 4. **保持灵活性**：日志目录可能需要放在不同存储位置（如 SSD），保留可配置性
-5. **env.yaml 节点本地化**：含数据库凭据等基础设施信息，每个节点独立维护，不参与 sync 分发
+5. **bootstrap.yaml 节点本地化**：含数据库凭据等基础设施信息，每个节点独立维护，不参与 sync 分发
+
+## 二、迭代说明
+
+### 2.1 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- **调整**：固定路径由根目录 `skills/`、`mcp/`、`subagents/` 与 `GROOT.md` 调整为 `agents/{name}/` 下的 `agent.md`、`skills/`、`mcp/`。
+- **调整**：节点本地配置由 `env.yaml` 调整为 `bootstrap.yaml`；`config.yaml` 不再由程序创建或读取。
+- **移除**：全局 `skills/`、`mcp/`、`subagents/` 与 `GROOT.md` 路径。

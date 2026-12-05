@@ -11,7 +11,7 @@ import (
 	"github.com/zfd81/groot/internal/logger"
 )
 
-// ToolsHandler 处理 GET /tools：列出 X-Agent-Name 指定的 Agent 的工具，
+// ToolsHandler 处理 GET /web/tools：列出 X-Agent-Name 指定的 Agent 的工具，
 // 省略时取 groot。数据来自注册表中对应条目；未命中注册表返回 400 unknown_agent。
 type ToolsHandler struct {
 	registry *agent.AgentRegistry

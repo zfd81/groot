@@ -34,7 +34,7 @@ import pytest
 import requests
 import yaml
 
-from conftest import GROOT_BIN, TEST_AUTH_SECRET, TEST_USER_ID, _web_login, bootstrap_api_key, ensure_default_model
+from conftest import GROOT_BIN, TEST_USER_ID, _web_login, bootstrap_api_key, ensure_default_model
 
 
 def _free_port() -> int:
@@ -67,22 +67,9 @@ def _write_minimal_config(home: str, port: int) -> None:
     cfg = {
         "agent": {"name": "groot", "version": "test"},
         "server": {"host": "127.0.0.1", "port": port},
-        # 认证始终开启：只需 JWT 签名密钥；API Key 通过 Web 端点创建
-        "security": {
-            "auth": {
-                "secret": TEST_AUTH_SECRET,
-            }
-        },
-        "memory": {"history_window": 20},
         "logging": {"level": "info", "format": "json", "output": ["stdout"]},
-        "subagent": {
-            "max_concurrency": 5,
-            "max_task_length": 4000,
-            "max_result_length": 8000,
-            "exec_timeout": "5m",
-        },
     }
-    with open(os.path.join(home, "config.yaml"), "w") as f:
+    with open(os.path.join(home, "bootstrap.yaml"), "w") as f:
         yaml.dump(cfg, f)
 
 
@@ -636,8 +623,8 @@ class TestAgentRouting:
 # ---------------------------------------------------------------------------
 
 
-class TestStatusSubAgents:
-    """/chat/status 响应字段验证。真实 LLM 下的 progress.sub_agents 在 real_llm 文件。"""
+class TestStatusDelegatedAgents:
+    """/chat/status 响应字段验证。真实 LLM 下的 progress.delegated_agents 在 real_llm 文件。"""
 
     def test_status_idle_session_has_chat_null(self):
         """TC-MA-050: 不存在的 session → status=idle, chat=null。"""

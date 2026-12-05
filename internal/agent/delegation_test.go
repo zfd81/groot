@@ -615,8 +615,8 @@ func TestDelegation_ParallelSameAgent(t *testing.T) {
 	if got := availableSlots(t, fx.reg); got != 1 {
 		t.Errorf("available slots = %d, want 1", got)
 	}
-	if snap := fx.scope.RuntimeState.SnapshotProgress("sess"); len(snap.SubAgents) != 0 {
-		t.Errorf("sub agents still marked running: %+v", snap.SubAgents)
+	if snap := fx.scope.RuntimeState.SnapshotProgress("sess"); len(snap.DelegatedAgents) != 0 {
+		t.Errorf("sub agents still marked running: %+v", snap.DelegatedAgents)
 	}
 }
 

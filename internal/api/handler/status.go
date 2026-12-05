@@ -99,7 +99,7 @@ func (h *StatusHandler) Serve(ctx context.Context, rc *app.RequestContext) {
 			"elapsed_time": duration,
 			"round":        round,
 			// 通过 SnapshotProgress 取深拷贝，避免在 JSON 序列化期间被
-			// AddSubAgent/RemoveSubAgent 等并发写者修改底层 SubAgents slice。
+			// AddDelegatedAgent/RemoveDelegatedAgent 等并发写者修改底层 DelegatedAgents slice。
 			"progress": h.runtimeState.SnapshotProgress(sessionID),
 		},
 	})

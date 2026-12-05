@@ -9,7 +9,7 @@
 
 sync 模块负责本地 HOME 目录（`~/.groot/`）与数据库 `shared_resources` 表之间的"集群共享配置"双向镜像同步，通过 Web 工作空间面板的同步对话框暴露给用户（HTTP 端点 `/web/sync/diff`、`/web/sync/push`、`/web/sync/pull`，Web 侧设计详见 [web-sync 设计文档](2026-09-14-web-sync-design.md)）。
 
-它的存在是为了在多实例集群部署下（MySQL / PostgreSQL 模式），让所有节点共享同一份"配置 / 技能 / 子 Agent / MCP / GROOT.md"等可同步资源——本地编辑后推送到数据库，新节点或落后节点从数据库拉取远端最新版镜像到本地。
+它的存在是为了在多实例集群部署下（MySQL / PostgreSQL 模式），让所有节点共享同一份 `agents/` 资源（各 Agent 的 `agent.md`、`skills/`、`mcp/`）——本地编辑后推送到数据库，新节点或落后节点从数据库拉取远端最新版镜像到本地。
 
 仅在 MySQL / PostgreSQL 模式下可用；SQLite 模式下所有同步操作统一返回 `ErrSyncDisabled`。
 
@@ -19,15 +19,11 @@ sync 模块负责本地 HOME 目录（`~/.groot/`）与数据库 `shared_resourc
 
 | 路径 | 类型 | 说明 |
 |---|---|---|
-| `config.yaml` | 文件 | 主配置 |
-| `skills/` | 目录 | 全局技能集合 |
-| `subagents/` | 目录 | 子 Agent 定义（含其 `skills/` 子目录） |
-| `mcp/` | 目录 | MCP 服务配置 |
-| `GROOT.md` | 文件 | 全局系统提示词 |
+| `agents/` | 目录 | 全部 Agent 的定义目录，含每个 Agent 的 `agent.md`、`skills/`、`mcp/` |
 
 明确排除（黑名单语义）：
 
-- `env.yaml` — 含数据库凭据，按节点本地维护
+- `bootstrap.yaml` — 含数据库凭据，按节点本地维护
 - `groot.db` — SQLite 数据库文件，不参与同步
 - `logs/` — 日志，按节点隔离
 - 任何根目录之外的路径
@@ -40,9 +36,8 @@ sync 模块负责本地 HOME 目录（`~/.groot/`）与数据库 `shared_resourc
 2. **路径遍历防护**：路径中含 `..` → `sync: path traversal not allowed: %q`
 3. **白名单根校验**：路径必须等于某个白名单根，或以 `<root>/` 为前缀，否则 `sync: path %q is not in sync whitelist`
 4. **skill 目录原子性**：禁止直接操作 skill 目录内的单个文件；必须以整个 skill 目录为单位同步：
-   - `skills/{skill}/{file...}` （深度 ≥ 3，根为 `skills`）→ 拒绝
-   - `subagents/{name}/skills/{skill}/{file...}` （深度 ≥ 5，第三段为 `skills`）→ 拒绝
-   - 报错示例：`sync: path "skills/weather/SKILL.md" is inside a skill directory — operate the skill directory instead (e.g. "skills/weather")`
+   - `agents/{name}/skills/{skill}/{file...}`（段数 ≥ 5，首段为 `agents`，第三段为 `skills`）→ 拒绝
+   - 报错示例：`sync: path "agents/groot/skills/weather/SKILL.md" is inside a skill directory — operate the skill directory instead (e.g. "agents/groot/skills/weather")`
 
 绝对路径不会通过白名单根前缀检查，自然被拒绝。
 
@@ -73,7 +68,7 @@ func NewSyncManager(homeDir string, r repo.ResourceRepo) SyncManager
 #### 1.4.2 ErrSyncDisabled
 
 ```go
-var ErrSyncDisabled = errors.New("sync: 仅在 MySQL/PostgreSQL 模式下可用 — 请在 env.yaml 中配置 database 节")
+var ErrSyncDisabled = errors.New("sync: 仅在 MySQL/PostgreSQL 模式下可用 — 请在 bootstrap.yaml 中配置 database 节")
 ```
 
 #### 1.4.3 paths 参数
@@ -127,7 +122,7 @@ type DiffResult struct {
 
 ### 1.7 path 约定
 
-- **远端 path**：相对 `~/.groot/` 的路径，如 `skills/weather/SKILL.md`、`subagents/qa/skills/lint/run.sh`、`GROOT.md`、`config.yaml`。直接作为 `shared_resources.path` 主键值，**大小写敏感**（MySQL 通过 `utf8mb4_bin` 保证；PG 默认敏感）
+- **远端 path**：相对 `~/.groot/` 的路径，如 `agents/groot/agent.md`、`agents/qa/skills/lint/run.sh`、`agents/groot/mcp/search.json`。直接作为 `shared_resources.path` 主键值，**大小写敏感**（MySQL 通过 `utf8mb4_bin` 保证；PG 默认敏感）
 - **本地路径**：`filepath.Join(localBase, filepath.FromSlash(rel))`，按 OS 分隔符
 - **相对路径键**：`filepath.Rel(localBase, path)` 后 `filepath.ToSlash`，永远用 `/` 分隔
 
@@ -220,8 +215,11 @@ os.Rename(tmp, localPath)
 
 变更路径满足以下条件之一即为"需重启"（`needsRestart`）：
 
-- `path == "config.yaml"`
-- `path` 以 `mcp/` 或 `subagents/` 前缀开始
+- `path` 为 `agents/{name}/agent.md`
+- `path` 以 `agents/{name}/mcp/` 前缀开始（含 `agents/{name}/mcp` 本身）
+- `path` 为 `agents/{name}`（整个 Agent 目录新增或删除）
+
+`agents/{name}/skills/...` 下的变更不需要重启，下一次请求即生效。
 
 任意条目命中时 `WebDiffView.NeedsRestart` 为 true，由前端在拉取完成后提示用户重启服务。
 
@@ -239,9 +237,9 @@ os.Rename(tmp, localPath)
 
 - 路径遍历：拒绝任何含 `..` 的输入
 - 白名单：只接受 `SyncableResourceRoots` 范围内的路径
-- skill 目录原子性：拒绝直接操作 `skills/<skill>/<file>` 与 `subagents/<name>/skills/<skill>/<file>`
+- skill 目录原子性：拒绝直接操作 `agents/<name>/skills/<skill>/<file>`
 - 权限：sync 操作不修改文件 mode，拉取写入新文件统一为 `0644`，新建目录 `0755`
-- 凭据隔离：数据库凭据从 env.yaml 加载，sync 模块不直接读 env
+- 凭据隔离：数据库凭据从 bootstrap.yaml 加载，sync 模块不直接读该文件
 
 ### 1.13 文件结构
 
@@ -320,3 +318,12 @@ internal/api/handler/
 - 重启提示仅 pull 输出
 - CLI `-y/--yes` 跳过确认
 - Phase A → Phase B 顺序保证
+
+### 2.3 统一 Agent 机制（2026-12-03）
+
+详见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
+- **调整**：同步白名单由 `config.yaml` / `skills/` / `subagents/` / `mcp/` / `GROOT.md` 收敛为单一根 `agents/`；各 Agent 的定义、skill 与 MCP 都在 `agents/{name}/` 下。
+- **调整**：skill 目录原子性规则改为 `agents/{name}/skills/{skill}/{file...}`。
+- **调整**：重启提示判定改为 `agents/{name}/agent.md`、`agents/{name}/mcp/` 与 `agents/{name}` 目录本身；`agents/{name}/skills/` 变更不需要重启。
+- **移除**：`config.yaml` 同步条目；节点本地配置 `bootstrap.yaml` 不参与同步。

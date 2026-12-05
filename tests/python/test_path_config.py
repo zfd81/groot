@@ -17,7 +17,7 @@ import glob
 import subprocess
 import signal
 import yaml
-from conftest import BASE_URL, TEST_HOME, TEST_PORT, TEST_AUTH_SECRET, GROOT_BIN
+from conftest import BASE_URL, TEST_HOME, TEST_PORT, GROOT_BIN
 
 
 # ============================================================================
@@ -60,9 +60,6 @@ def abs_path_server():
     config = {
         "agent": {"name": "groot", "version": "1.0.0"},
         "server": {"host": "0.0.0.0", "port": int(abs_port)},
-        "memory": {
-            "history_window": 20
-        },
         "logging": {
             "level": "debug",
             "format": "json",
@@ -73,21 +70,9 @@ def abs_path_server():
                 "max_age": 7
             }
         },
-        "attachment": {
-            "max_size": 50,
-            "max_total_size": 100,
-            "max_count": 10,
-            "allowed_types": ["txt", "json"]
-        },
-        "security": {
-            "auth": {
-                # 认证始终开启：只需 JWT 签名密钥
-                "secret": TEST_AUTH_SECRET
-            }
-        }
     }
 
-    config_path = os.path.join(home_dir, "config.yaml")
+    config_path = os.path.join(home_dir, "bootstrap.yaml")
     with open(config_path, "w") as f:
         yaml.dump(config, f)
 
@@ -99,6 +84,12 @@ def abs_path_server():
             return
     except:
         pass
+
+    # 测试目录复用：启动新进程前删除旧数据库，避免历史 schema 阻止当前版本启动
+    for name in ("groot.db", "groot.db-wal", "groot.db-shm"):
+        path = os.path.join(home_dir, name)
+        if os.path.exists(path):
+            os.remove(path)
 
     # 启动 groot 进程
     env = os.environ.copy()

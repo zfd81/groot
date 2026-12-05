@@ -112,7 +112,7 @@ const emptyResultText = "任务执行完成，但未获得明确结果"
 
 // delegationLimits 返回本次请求的最大委派深度与单次委派超时。
 // 深度非正取 3；超时无法解析或非正取 5 分钟。
-func delegationLimits(cfg config.SubAgentConfig) (maxDepth int, execTimeout time.Duration) {
+func delegationLimits(cfg config.DelegationConfig) (maxDepth int, execTimeout time.Duration) {
 	maxDepth = cfg.MaxDepth
 	if maxDepth <= 0 {
 		maxDepth = 3
@@ -227,7 +227,7 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 // streamClosed 报告 Engine 是否已写出流的结尾（usage 与 [DONE]）：它只在返回 nil error 时写出。
 func (e *Executor) run(ctx context.Context, sessionID string, task *Task, entry *AgentEntry, tree *ExecutionTree,
 	rt setting.RuntimeSettings, events EventWriter, log *logger.Logger) (streamClosed bool, err error) {
-	maxDepth, execTimeout := delegationLimits(rt.SubAgent)
+	maxDepth, execTimeout := delegationLimits(rt.Delegation)
 	var extraPrompt []string
 	if task.Prompt != "" {
 		extraPrompt = []string{task.Prompt}
@@ -243,8 +243,8 @@ func (e *Executor) run(ctx context.Context, sessionID string, task *Task, entry 
 			Registry:     e.registry,
 			Tree:         tree,
 			SessionID:    sessionID,
-			MaxTaskLen:   rt.SubAgent.MaxTaskLength,
-			MaxResultLen: rt.SubAgent.MaxResultLength,
+			MaxTaskLen:   rt.Delegation.MaxTaskLength,
+			MaxResultLen: rt.Delegation.MaxResultLength,
 			MaxDepth:     maxDepth,
 			ExecTimeout:  execTimeout,
 			RuntimeState: e.runtimeState,

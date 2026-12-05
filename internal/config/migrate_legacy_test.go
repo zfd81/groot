@@ -172,7 +172,7 @@ message:
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		t.Fatalf("生成的 bootstrap.yaml 非法: %v", err)
 	}
-	for _, banned := range []string{"memory", "react", "attachment", "subagent"} {
+	for _, banned := range []string{"memory", "react", "attachment", "delegation"} {
 		if _, ok := raw[banned]; ok {
 			t.Errorf("bootstrap.yaml 不应包含业务节 %q", banned)
 		}

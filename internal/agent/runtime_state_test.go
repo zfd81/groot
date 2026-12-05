@@ -213,33 +213,33 @@ func TestActiveChat_Progress(t *testing.T) {
 	}
 }
 
-// TestRuntimeState_SubAgentTracking 验证 AddSubAgent/RemoveSubAgent 正确维护
-// ChatProgress.SubAgents 列表，且对未注册的 session 是 no-op。
-func TestRuntimeState_SubAgentTracking(t *testing.T) {
+// TestRuntimeState_DelegationTracking 验证 AddDelegatedAgent/RemoveDelegatedAgent 正确维护
+// ChatProgress.DelegatedAgents 列表，且对未注册的 session 是 no-op。
+func TestRuntimeState_DelegationTracking(t *testing.T) {
 	r := NewRuntimeState()
 	_, _ = r.Register(context.Background(), "sess", "chat")
-	r.AddSubAgent("sess", "db-agent")
-	r.AddSubAgent("sess", "weather-agent")
+	r.AddDelegatedAgent("sess", "db-agent")
+	r.AddDelegatedAgent("sess", "weather-agent")
 	c, _ := r.Get("sess")
-	if len(c.Progress.SubAgents) != 2 {
-		t.Fatalf("expected 2 sub_agents, got %d", len(c.Progress.SubAgents))
+	if len(c.Progress.DelegatedAgents) != 2 {
+		t.Fatalf("expected 2 delegated_agents, got %d", len(c.Progress.DelegatedAgents))
 	}
-	r.RemoveSubAgent("sess", "db-agent")
+	r.RemoveDelegatedAgent("sess", "db-agent")
 	c, _ = r.Get("sess")
-	if len(c.Progress.SubAgents) != 1 || c.Progress.SubAgents[0].Name != "weather-agent" {
-		t.Fatalf("expected only weather-agent, got %+v", c.Progress.SubAgents)
+	if len(c.Progress.DelegatedAgents) != 1 || c.Progress.DelegatedAgents[0].Name != "weather-agent" {
+		t.Fatalf("expected only weather-agent, got %+v", c.Progress.DelegatedAgents)
 	}
 
 	// No active chat → no-op (no panic)
-	r.AddSubAgent("missing", "x")
-	r.RemoveSubAgent("missing", "x")
+	r.AddDelegatedAgent("missing", "x")
+	r.RemoveDelegatedAgent("missing", "x")
 }
 
-// TestRuntimeState_AddSubAgentConcurrent 验证多 goroutine 并发 AddSubAgent 不丢条目。
+// TestRuntimeState_AddDelegatedAgentConcurrent 验证多 goroutine 并发 AddDelegatedAgent 不丢条目。
 //
 // 在不加锁的旧实现下，原地 append 共享底层数组会导致写覆盖；race detector 也会
-// 直接报错。本测试在 -race 模式下若 AddSubAgent 没有 mu.Lock 必失败。
-func TestRuntimeState_AddSubAgentConcurrent(t *testing.T) {
+// 直接报错。本测试在 -race 模式下若 AddDelegatedAgent 没有 mu.Lock 必失败。
+func TestRuntimeState_AddDelegatedAgentConcurrent(t *testing.T) {
 	rt := NewRuntimeState()
 	if _, err := rt.Register(context.Background(), "sess", "chat"); err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestRuntimeState_AddSubAgentConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			rt.AddSubAgent("sess", fmt.Sprintf("agent-%d", i))
+			rt.AddDelegatedAgent("sess", fmt.Sprintf("agent-%d", i))
 		}(i)
 	}
 	wg.Wait()
@@ -259,8 +259,8 @@ func TestRuntimeState_AddSubAgentConcurrent(t *testing.T) {
 	if snap == nil {
 		t.Fatal("snapshot is nil")
 	}
-	if len(snap.SubAgents) != N {
-		t.Errorf("expected %d sub_agents, got %d", N, len(snap.SubAgents))
+	if len(snap.DelegatedAgents) != N {
+		t.Errorf("expected %d delegated_agents, got %d", N, len(snap.DelegatedAgents))
 	}
 }
 
@@ -271,16 +271,16 @@ func TestRuntimeState_SnapshotIsolatesFromMutation(t *testing.T) {
 	if _, err := rt.Register(context.Background(), "sess", "chat"); err != nil {
 		t.Fatal(err)
 	}
-	rt.AddSubAgent("sess", "a")
-	rt.AddSubAgent("sess", "b")
+	rt.AddDelegatedAgent("sess", "a")
+	rt.AddDelegatedAgent("sess", "b")
 	snap := rt.SnapshotProgress("sess")
-	if len(snap.SubAgents) != 2 {
-		t.Fatalf("expected 2, got %d", len(snap.SubAgents))
+	if len(snap.DelegatedAgents) != 2 {
+		t.Fatalf("expected 2, got %d", len(snap.DelegatedAgents))
 	}
-	rt.AddSubAgent("sess", "c")
-	rt.RemoveSubAgent("sess", "a")
-	if len(snap.SubAgents) != 2 {
-		t.Errorf("snapshot should be isolated; got %d", len(snap.SubAgents))
+	rt.AddDelegatedAgent("sess", "c")
+	rt.RemoveDelegatedAgent("sess", "a")
+	if len(snap.DelegatedAgents) != 2 {
+		t.Errorf("snapshot should be isolated; got %d", len(snap.DelegatedAgents))
 	}
 }
 
@@ -397,31 +397,31 @@ func TestRuntimeState_DeleteCancelsContext(t *testing.T) {
 	}
 }
 
-// TestRuntimeState_RemoveSubAgentRemovesOne 验证同名并行时每次只移除一个条目，
+// TestRuntimeState_RemoveDelegatedAgentRemovesOne 验证同名并行时每次只移除一个条目，
 // 另一条仍显示为运行中。
-func TestRuntimeState_RemoveSubAgentRemovesOne(t *testing.T) {
+func TestRuntimeState_RemoveDelegatedAgentRemovesOne(t *testing.T) {
 	rt := NewRuntimeState()
 	if _, err := rt.Register(context.Background(), "sess", "chat"); err != nil {
 		t.Fatal(err)
 	}
-	rt.AddSubAgent("sess", "a")
-	rt.AddSubAgent("sess", "b")
-	rt.AddSubAgent("sess", "a")
+	rt.AddDelegatedAgent("sess", "a")
+	rt.AddDelegatedAgent("sess", "b")
+	rt.AddDelegatedAgent("sess", "a")
 
-	rt.RemoveSubAgent("sess", "a")
+	rt.RemoveDelegatedAgent("sess", "a")
 	snap := rt.SnapshotProgress("sess")
-	if len(snap.SubAgents) != 2 || snap.SubAgents[0].Name != "b" || snap.SubAgents[1].Name != "a" {
-		t.Fatalf("after first remove: got %+v, want [b a]", snap.SubAgents)
+	if len(snap.DelegatedAgents) != 2 || snap.DelegatedAgents[0].Name != "b" || snap.DelegatedAgents[1].Name != "a" {
+		t.Fatalf("after first remove: got %+v, want [b a]", snap.DelegatedAgents)
 	}
 
-	rt.RemoveSubAgent("sess", "a")
+	rt.RemoveDelegatedAgent("sess", "a")
 	snap = rt.SnapshotProgress("sess")
-	if len(snap.SubAgents) != 1 || snap.SubAgents[0].Name != "b" {
-		t.Fatalf("after second remove: got %+v, want [b]", snap.SubAgents)
+	if len(snap.DelegatedAgents) != 1 || snap.DelegatedAgents[0].Name != "b" {
+		t.Fatalf("after second remove: got %+v, want [b]", snap.DelegatedAgents)
 	}
 
-	rt.RemoveSubAgent("sess", "a") // 没有匹配项时是空操作
-	if snap = rt.SnapshotProgress("sess"); len(snap.SubAgents) != 1 {
-		t.Fatalf("after third remove: got %+v, want [b]", snap.SubAgents)
+	rt.RemoveDelegatedAgent("sess", "a") // 没有匹配项时是空操作
+	if snap = rt.SnapshotProgress("sess"); len(snap.DelegatedAgents) != 1 {
+		t.Fatalf("after third remove: got %+v, want [b]", snap.DelegatedAgents)
 	}
 }

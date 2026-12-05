@@ -20,7 +20,7 @@ import (
 type LegacyBusiness struct {
 	Memory     MemoryConfig
 	React      ReactConfig
-	SubAgent   SubAgentConfig
+	Delegation DelegationConfig
 	Attachment AttachmentConfig
 	RateLimit  RateLimitConfig
 	Auth       AuthConfig
@@ -41,7 +41,7 @@ type legacyConfigFile struct {
 	React      ReactConfig       `yaml:"react"`
 	Attachment AttachmentConfig  `yaml:"attachment"`
 	Schedule   ScheduleBootstrap `yaml:"schedule"`
-	SubAgent   SubAgentConfig    `yaml:"subagent"`
+	Delegation DelegationConfig  `yaml:"subagent"` // 老 config.yaml 的键名，仅迁移时读取
 	Security   SecurityConfig    `yaml:"security"`
 	Logging    LoggingConfig     `yaml:"logging"`
 }
@@ -92,7 +92,7 @@ func MigrateLegacy(homeDir string) (*LegacyBusiness, error) {
 	return &LegacyBusiness{
 		Memory:     legacyCfg.Memory,
 		React:      legacyCfg.React,
-		SubAgent:   legacyCfg.SubAgent,
+		Delegation: legacyCfg.Delegation,
 		Attachment: legacyCfg.Attachment,
 		RateLimit:  legacyCfg.Security.RateLimit,
 		Auth:       legacyCfg.Security.Auth,

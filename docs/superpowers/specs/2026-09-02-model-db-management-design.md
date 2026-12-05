@@ -40,7 +40,7 @@ models 表（internal/db/migrate.go，sqlite/mysql/postgres 三方言 DDL）
 ```
 
 - **ModelRepo**：数据访问层，接口定义在 `internal/repo/model.go`，实现在 `internal/repo/modeldb/`，与 users 表的 Repo 模式一致。
-- **ModelService**：业务层，封装参数校验、默认模型的事务规则、连接测试、ChatModel 构建。engine、executor、subagent_registry、chat handler 持有 ModelService 接口，每次需要模型配置时按名称直查数据库（模型配置读频率低——每次 chat 请求读一次，SQLite 本地读为微秒级，不设缓存，多节点场景天然一致）。
+- **ModelService**：业务层，封装参数校验、默认模型的事务规则、连接测试、ChatModel 构建。engine、executor、delegation_registry、chat handler 持有 ModelService 接口，每次需要模型配置时按名称直查数据库（模型配置读频率低——每次 chat 请求读一次，SQLite 本地读为微秒级，不设缓存，多节点场景天然一致）。
 
 ### 1.4 数据模型
 

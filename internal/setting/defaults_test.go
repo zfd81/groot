@@ -14,12 +14,12 @@ func TestDefaults(t *testing.T) {
 		t.Errorf("react = %+v, want 20/60/2", r)
 	}
 
-	s := defaultSubAgent()
+	s := defaultDelegation()
 	if s.MaxConcurrency != 5 || s.ExecTimeout != "5m" {
-		t.Errorf("subagent 并发/超时 = %d/%q, want 5/5m", s.MaxConcurrency, s.ExecTimeout)
+		t.Errorf("delegation 并发/超时 = %d/%q, want 5/5m", s.MaxConcurrency, s.ExecTimeout)
 	}
 	if s.MaxTaskLength != 16000 || s.MaxResultLength != 8000 {
-		t.Errorf("subagent 长度 = %d/%d, want 16000/8000", s.MaxTaskLength, s.MaxResultLength)
+		t.Errorf("delegation 长度 = %d/%d, want 16000/8000", s.MaxTaskLength, s.MaxResultLength)
 	}
 
 	a := defaultAttachment()
@@ -43,8 +43,8 @@ func TestDefaults(t *testing.T) {
 }
 
 // 委派层数默认允许 3 层。
-func TestDefaultSubAgent_MaxDepth(t *testing.T) {
-	if got := defaultSubAgent().MaxDepth; got != 3 {
-		t.Errorf("subagent.max_depth = %d, want 3", got)
+func TestDefaultDelegation_MaxDepth(t *testing.T) {
+	if got := defaultDelegation().MaxDepth; got != 3 {
+		t.Errorf("delegation.max_depth = %d, want 3", got)
 	}
 }

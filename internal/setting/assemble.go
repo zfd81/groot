@@ -30,7 +30,7 @@ func (s *Settings) AssembleConfig(ctx context.Context) (*config.Config, error) {
 		Database:   s.static.Database,
 		Memory:     rt.Memory,
 		React:      rt.React,
-		SubAgent:   rt.SubAgent,
+		Delegation: rt.Delegation,
 		Attachment: rt.Attachment,
 		Schedule:   config.ScheduleConfig{MaxConcurrentTasks: s.static.Schedule.MaxConcurrentTasks},
 		Security: config.SecurityConfig{

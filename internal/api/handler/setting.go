@@ -193,9 +193,9 @@ func (h *SettingHandler) GetRuntime(ctx context.Context, rc *app.RequestContext)
 // PutRuntime 处理 PUT /web/settings/runtime，整体保存全部分区。
 // 任一项越界即整次拒绝，不做部分写入：半套生效的配置比拒绝更难排查。
 //
-// 子 Agent 并发上限在写表成功后同步到注册表的信号量。新上限只对随后新发起的
+// 委派并发上限在写表成功后同步到注册表的信号量。新上限只对随后新发起的
 // 调用生效：已经拿到名额的调用继续执行，已在排队的调用仍等旧信号量，
-// 因为提前打断正在跑的子 Agent 会丢掉它未返回的工作。
+// 因为提前打断正在运行的被委派执行 会丢掉它未返回的工作。
 //
 // 限流参数在写表成功后同步到限流器。已建桶的调用方保留旧容量，
 // 随后首次出现的调用方按新参数建桶，正在进行的请求不被打断。
@@ -212,14 +212,14 @@ func (h *SettingHandler) PutRuntime(ctx context.Context, rc *app.RequestContext)
 
 	// max_depth 缺省或为 0 时沿用当前值：请求体可以不携带该字段。
 	// 替换发生在校验之前，校验本身仍拒绝 0。
-	if req.SubAgent.MaxDepth == 0 {
-		cur, err := h.settings.SubAgent(ctx)
+	if req.Delegation.MaxDepth == 0 {
+		cur, err := h.settings.Delegation(ctx)
 		if err != nil {
-			h.log.Error("读取子 Agent 配置失败", zap.Error(err))
+			h.log.Error("读取委派配置失败", zap.Error(err))
 			errbody.Write(rc, 500, "内部错误", errbody.TypeAPI, "", errbody.CodeInternalError)
 			return
 		}
-		req.SubAgent.MaxDepth = cur.MaxDepth
+		req.Delegation.MaxDepth = cur.MaxDepth
 	}
 
 	next := payloadToRuntime(req, h.settings.RuntimeStatic())
@@ -236,7 +236,7 @@ func (h *SettingHandler) PutRuntime(ctx context.Context, rc *app.RequestContext)
 	// 写表在前、通知持有方在后：写表失败时上面已返回，不会留下
 	// 「实例已改、表里还是旧值」的状态
 	if h.registry != nil {
-		h.registry.SetMaxConcurrency(next.SubAgent.MaxConcurrency)
+		h.registry.SetMaxConcurrency(next.Delegation.MaxConcurrency)
 	}
 	if h.limiter != nil {
 		h.limiter.Reconfigure(next.RateLimit)
@@ -258,12 +258,12 @@ func runtimeToPayload(r setting.RuntimeSettings) types.RuntimeSettingsPayload {
 			StepTimeout:   r.React.StepTimeout,
 			ErrorRetry:    r.React.ErrorRetry,
 		},
-		SubAgent: types.SubAgentSettings{
-			MaxConcurrency:  r.SubAgent.MaxConcurrency,
-			ExecTimeout:     r.SubAgent.ExecTimeout,
-			MaxTaskLength:   r.SubAgent.MaxTaskLength,
-			MaxResultLength: r.SubAgent.MaxResultLength,
-			MaxDepth:        r.SubAgent.MaxDepth,
+		Delegation: types.DelegationSettings{
+			MaxConcurrency:  r.Delegation.MaxConcurrency,
+			ExecTimeout:     r.Delegation.ExecTimeout,
+			MaxTaskLength:   r.Delegation.MaxTaskLength,
+			MaxResultLength: r.Delegation.MaxResultLength,
+			MaxDepth:        r.Delegation.MaxDepth,
 		},
 		Attachment: types.AttachmentSettings{
 			MaxSize:      r.Attachment.MaxSize,
@@ -290,11 +290,11 @@ func payloadToRuntime(p types.RuntimeSettingsPayload, base setting.RuntimeSettin
 	out.React.MaxIterations = p.React.MaxIterations
 	out.React.StepTimeout = p.React.StepTimeout
 	out.React.ErrorRetry = p.React.ErrorRetry
-	out.SubAgent.MaxConcurrency = p.SubAgent.MaxConcurrency
-	out.SubAgent.ExecTimeout = strings.TrimSpace(p.SubAgent.ExecTimeout)
-	out.SubAgent.MaxTaskLength = p.SubAgent.MaxTaskLength
-	out.SubAgent.MaxResultLength = p.SubAgent.MaxResultLength
-	out.SubAgent.MaxDepth = p.SubAgent.MaxDepth
+	out.Delegation.MaxConcurrency = p.Delegation.MaxConcurrency
+	out.Delegation.ExecTimeout = strings.TrimSpace(p.Delegation.ExecTimeout)
+	out.Delegation.MaxTaskLength = p.Delegation.MaxTaskLength
+	out.Delegation.MaxResultLength = p.Delegation.MaxResultLength
+	out.Delegation.MaxDepth = p.Delegation.MaxDepth
 	out.Attachment.MaxSize = p.Attachment.MaxSize
 	out.Attachment.MaxTotalSize = p.Attachment.MaxTotalSize
 	out.Attachment.MaxCount = p.Attachment.MaxCount

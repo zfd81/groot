@@ -387,7 +387,7 @@ export const useChatStore = defineStore('chat', () => {
 
   // 应用单条 SSE 事件到当前助手消息。
   function applyEvent(msg: ChatMessage, ev: SseEvent) {
-    // 只采纳顶层事件（无 chat_id）的模型：被委派执行的 chunk.model 是子 Agent
+    // 只采纳顶层事件（无 chat_id）的模型：被委派执行的 chunk.model 是被委派 Agent
     // 自己的模型，不能覆盖整条回复的执行者模型。首个顶层 chunk 到达即可展示。
     if (!ev.chat_id && ev.model && !msg.model) msg.model = ev.model
     // 注意：不再用 ev.agent_name 覆盖 msg.agentName。顶部徽章只表示用户本次选定的

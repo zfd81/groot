@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	einoskill "github.com/cloudwego/eino/adk/middlewares/skill"
 	"github.com/cloudwego/eino-ext/adk/backend/local"
+	einoskill "github.com/cloudwego/eino/adk/middlewares/skill"
 )
 
 func TestSymlinkBackend_LoadRealSkills(t *testing.T) {

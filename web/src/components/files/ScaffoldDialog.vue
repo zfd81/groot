@@ -21,9 +21,9 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 // 与后端 scaffoldNameRe 一致：字母开头（不能以数字开头），之后仅字母、数字、下划线、连字符，≤64 字符。
-// 上限随类型变化：skill / mcp 为 64，agent 另受 MaxChildAgentNameLen=31 约束（见 nameValid）。
+// 上限随类型变化：skill / mcp 为 64，agent 另受 MaxAgentNameLen=31 约束（见 nameValid）。
 const NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
-// 与后端 memory.MaxChildAgentNameLen 一致。
+// 与后端 memory.MaxAgentNameLen 一致。
 const MAX_AGENT_NAME_LEN = 31
 
 const name = ref('')

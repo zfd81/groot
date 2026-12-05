@@ -1,5 +1,7 @@
 # GROOT.md 功能设计
 
+> **已废弃（2026-12-03）**：`GROOT.md` 已随统一 Agent 机制移除。默认 Agent `groot` 的系统提示词改为 `{GROOT_HOME}/agents/groot/agent.md` 的 Markdown 正文。本文档仅作历史记录，当前设计见 [统一 Agent 机制设计文档](2026-12-03-unified-agent-design.md)。
+
 ## 一、功能设计
 
 ### 1.1 功能概述

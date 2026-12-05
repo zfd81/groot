@@ -52,8 +52,8 @@ func randomString(n int) string {
 // chatIDSuffixRange 是 chat_id 后缀的取值个数（36^4）。
 const chatIDSuffixRange = 36 * 36 * 36 * 36
 
-// MaxChildAgentNameLen 是 Agent 名允许的最大字符数（Unicode 码点）。
-const MaxChildAgentNameLen = 31
+// MaxAgentNameLen 是 Agent 名允许的最大字符数（Unicode 码点）。
+const MaxAgentNameLen = 31
 
 // chatIDGenerator 保存生成 chat_id 所需的进程级状态。
 type chatIDGenerator struct {
