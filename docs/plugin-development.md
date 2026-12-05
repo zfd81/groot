@@ -458,7 +458,7 @@ async def handle(
     return {"result": text.upper() if uppercase else text}
 ```
 
-调用：
+调用（假设插件目录名为 `demo-form`）：
 
 ```bash
 curl -sS -X POST "$GROOT_BASE_URL/plugins/demo-form" \
@@ -518,7 +518,7 @@ curl -sS -X POST "http://127.0.0.1:54321/debug-upload" \
 
 `54321` 是示例端口，不要照抄成固定配置；dev 服务会自行选择端口并打印。文件路径必须是存在的本地文件。通过 Groot 调用时改为 `/plugins/debug-upload` 并携带 API Key。
 
-多个文件用 `List[UploadFile]`，同名字段重复传：
+多个文件用 `List[UploadFile]`，同名字段重复传。把 debug-upload 的 `handle` 换成下面这个，再准备两个文件调用：
 
 ```python
 from typing import List
@@ -534,10 +534,12 @@ async def handle(files: List[UploadFile] = File(...)) -> dict:
 ```
 
 ```bash
+printf 'one\n' > tests/temp/a.txt
+printf 'two\n' > tests/temp/b.txt
 curl -sS -X POST "$GROOT_BASE_URL/plugins/debug-upload" \
   -H "Authorization: Bearer $GROOT_API_KEY" \
-  -F "files=@a.txt" \
-  -F "files=@b.txt"
+  -F "files=@tests/temp/a.txt" \
+  -F "files=@tests/temp/b.txt"
 ```
 
 表单、文件和查询参数可以同时使用：文件走 `-F`，查询条件仍放在 URL 上。
@@ -675,7 +677,7 @@ async def handle() -> Response:
 
 ### 5.9 组合示例：一次请求用到所有作用域
 
-下面这个插件同时接收 JSON body、查询参数、请求头、Cookie 和宿主注入的身份，并把结果分别写回响应体、状态码、响应头和 Cookie。
+下面这个插件（假设目录名为 `demo-params`）同时接收 JSON body、查询参数、请求头、Cookie 和宿主注入的身份，并把结果分别写回响应体、状态码、响应头和 Cookie。
 
 ```python
 """demo-params：演示参数来源与响应作用域。"""
