@@ -209,10 +209,6 @@ func (h *SettingHandler) PutRuntime(ctx context.Context, rc *app.RequestContext)
 		errbody.Write(rc, 400, "缺少 rate_limit 分区", errbody.TypeInvalidRequest, "rate_limit", errbody.CodeInvalidRequest)
 		return
 	}
-	if req.Schedule == nil {
-		errbody.Write(rc, 400, "缺少 schedule 分区", errbody.TypeInvalidRequest, "schedule", errbody.CodeInvalidRequest)
-		return
-	}
 
 	// max_depth 缺省或为 0 时沿用当前值：请求体可以不携带该字段。
 	// 替换发生在校验之前，校验本身仍拒绝 0。
@@ -282,14 +278,12 @@ func runtimeToPayload(r setting.RuntimeSettings) types.RuntimeSettingsPayload {
 			DefaultQPS:         r.RateLimit.DefaultQPS,
 			DefaultConcurrency: r.RateLimit.DefaultConcurrency,
 		},
-		Schedule: &types.ScheduleSettings{Enabled: r.Schedule.Enabled},
 	}
 }
 
 // payloadToRuntime 把接口结构还原成配置对象的结构。
-// base 提供请求体不携带的字段：RateLimit.CleanupInterval、Schedule.MaxConcurrentTasks
-// 与 Schedule.SyncInterval；它们不进配置表，用 YAML 值即可。
-// 调用方须先保证 p.RateLimit 与 p.Schedule 非 nil。
+// base 提供请求体不携带的字段：RateLimit.CleanupInterval 不进配置表，用 YAML 值即可。
+// 调用方须先保证 p.RateLimit 非 nil。
 func payloadToRuntime(p types.RuntimeSettingsPayload, base setting.RuntimeSettings) setting.RuntimeSettings {
 	out := base
 	out.Memory.HistoryWindow = p.Memory.HistoryWindow
@@ -310,6 +304,5 @@ func payloadToRuntime(p types.RuntimeSettingsPayload, base setting.RuntimeSettin
 	out.RateLimit.GlobalConcurrency = p.RateLimit.GlobalConcurrency
 	out.RateLimit.DefaultQPS = p.RateLimit.DefaultQPS
 	out.RateLimit.DefaultConcurrency = p.RateLimit.DefaultConcurrency
-	out.Schedule.Enabled = p.Schedule.Enabled
 	return out
 }

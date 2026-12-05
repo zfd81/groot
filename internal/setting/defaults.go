@@ -60,7 +60,3 @@ func defaultRateLimit() config.RateLimitConfig {
 		DefaultConcurrency: 5,
 	}
 }
-
-// defaultScheduleEnabled 定时任务默认关闭：
-// 允许模型自行创建定时任务是一项需要明确开启的策略。
-func defaultScheduleEnabled() bool { return false }

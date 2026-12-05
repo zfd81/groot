@@ -50,3 +50,10 @@ func TestGenerateBootstrapTemplate_NoBusinessSections(t *testing.T) {
 		t.Error("模板应为 MySQL 与 PostgreSQL 各提供示例")
 	}
 }
+
+// TestGenerateBootstrapTemplate_NoSyncInterval 模板不应再出现已移除的 sync_interval。
+func TestGenerateBootstrapTemplate_NoSyncInterval(t *testing.T) {
+	if strings.Contains(GenerateBootstrapTemplate(), "sync_interval") {
+		t.Fatal("bootstrap 模板不应再出现 sync_interval")
+	}
+}

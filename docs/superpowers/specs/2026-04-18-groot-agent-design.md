@@ -17,8 +17,6 @@ Groot 是面向业务系统的 AI Agent 服务。通过 REST API 接入，让你
 - 流式进度反馈：通过 SSE 实时推送 thinking / tool_calls / tool_result / message 事件
 - 多 Agent 编排：主 Agent 通过 `call_agent` 工具调度子 Agent 完成专项任务
 - 热插拔扩展：Skills 支持动态添加，无需重启服务
-- 定时任务调度：通过对话创建定时任务，系统定时自动执行并推送结果
-- 任务结果通知：定时任务结束后，LLM 按自然语言通知要求调用 MCP 工具（邮件、Webhook、IM 等）发送结果
 
 ### 1.2 技术栈
 
@@ -102,7 +100,7 @@ llm:
 │  │  GET    /tools                  │  │                                 │ │
 │  │  GET    /models                 │  │                                 │ │
 │  │  GET    /health                 │  │                                 │ │
-│  │  /schedule/* (CRUD)             │  │                                 │ │
+│  │                                 │  │                                 │ │
 │  └─────────────────────────────────┘  └─────────────────────────────────┘ │
 │                                                                           │
 └───────────────────────────────────────────────────────────────────────────┘
@@ -137,15 +135,14 @@ llm:
 │  │  einoskill middleware ││                       ││  会话定时清理     │ │
 │  └───────────────────────┘└───────────────────────┘└───────────────────┘ │
 │                                                                           │
-│  ┌───────────────────────┐┌───────────────────────┐┌───────────────────┐ │
-│  │      Sub-Agents       ││       Schedule        ││       Notify      │ │
-│  ├───────────────────────┤├───────────────────────┤├───────────────────┤ │
-│  │  agent.md 注册表      ││  任务 CRUD（DB）      ││  自然语言通知要求 │ │
-│  │  call_agent 工具      ││  gocron 调度引擎      ││  收尾通知轮       │ │
-│  │  独立 MCP / Skills    ││  Task Runner          ││  LLM 调用 MCP     │ │
-│  │  semaphore 并发控制   ││  active/disabled/     ││  同会话落库       │ │
-│  │                       ││  archive 状态        ││                   │ │
-│  └───────────────────────┘└───────────────────────┘└───────────────────┘ │
+│  ┌───────────────────────┐                                               │
+│  │      Sub-Agents       │                                               │
+│  ├───────────────────────┤                                               │
+│  │  agent.md 注册表      │                                               │
+│  │  call_agent 工具      │                                               │
+│  │  独立 MCP / Skills    │                                               │
+│  │  semaphore 并发控制   │                                               │
+│  └───────────────────────┘                                               │
 │                                                                           │
 └───────────────────────────────────────────────────────────────────────────┘
                                     │
@@ -189,8 +186,6 @@ llm:
 | MCP（[internal/mcp/](internal/mcp)） | 加载 `{GROOT_HOME}/mcp/*.json` 配置，自动 `tools/list` 发现，向引擎注册 BaseTool 列表 |
 | Memory（[internal/memory/](internal/memory)） | Session 元数据 / 单轮 ChatRecord 持久化（`memory_sessions` / `memory_chats`），按需聚合历史消息，注入 `session_rules.md` 嵌入规则，`Cleanup` 定时清理 |
 | Runtime State（[runtime_state.go](internal/agent/runtime_state.go)） | 活跃对话注册 / 并发互斥（`sync.Map`）、子 Agent 运行状态快照 |
-| Schedule（[internal/schedule/](internal/schedule)） | 任务 CRUD（DB）、gocron 调度引擎、Task Runner（复用 Executor）、状态切换（active/disabled/archive） |
-| Notify（[internal/schedule/notify.go](internal/schedule/notify.go)） | 任务结束后按通知要求在同一会话执行收尾通知轮，由 LLM 调用 MCP 工具发送 |
 
 **System Layer（系统层）**
 
@@ -198,7 +193,7 @@ llm:
 |------|------|
 | Config（[internal/config/](internal/config)） | YAML 解析、环境变量展开、参数范围校验、默认值生成 |
 | Logger（[internal/logger/](internal/logger)） | zap JSON 结构化日志、按日期文件名滚动、`max_age` 天数清理 |
-| Cluster（[internal/cluster/](internal/cluster)） | 节点注册 / 心跳 / Leader 选举，Leader 启停定时任务回调 |
+| Cluster（[internal/cluster/](internal/cluster)） | 节点注册 / 心跳 / Leader 选举，Leader 启停内置调度作业（集群消息清理） |
 | DB / Repo（[internal/db/](internal/db) / [internal/repo/](internal/repo)） | sqlx 抽象、SQLite/MySQL/PG 三方言、Repo 工厂统一注入 |
 
 ### 2.3 依赖关系说明
@@ -213,9 +208,6 @@ llm:
 - Engine → einoskill middleware：通过 `agentConfig.Handlers` 挂载 skill 处理
 - Executor → Memory：写入 `ChatRecord` 与历史 Message
 - Executor → RuntimeState：注册活跃对话、子 Agent 状态记账
-- Schedule.Runner → Executor：定时触发时构造 Task 调用 `Executor.Execute`
-- Schedule.Runner → Executor：任务结束后以通知要求构造收尾通知轮，复用 `Executor.Execute` 在同一会话执行
-- Schedule.Engine → Memory：注册 `Cleanup` 定时任务
 
 **工具注册机制：**
 
@@ -234,7 +226,6 @@ llm:
 | 工具类型 | 名称 | 描述 |
 |---------|------|------|
 | 内置 | call_agent | 调用指定子 Agent 执行任务（仅主 Agent 编排模式） |
-| 内置 | schedule_create / schedule_list / schedule_inspect / schedule_disable / schedule_enable / schedule_archive / schedule_history / schedule_delete | 定时任务管理工具，仅在 `schedule.enabled=true` 且当前实例为 Leader 时由主 Agent 注册 |
 | Skill | （由 `einoskill` 工具加载，工具名 = skill 名） | 由 SKILL.md 定义；摘要进 system prompt，正文按需通过 skill 工具加载 |
 | MCP | 由 MCP Server `tools/list` 自动发现 | 名称、描述、参数定义来自 MCP Server |
 
@@ -255,14 +246,14 @@ llm:
 │   └── {agent-name}/agent.md      # 子 Agent 入口文件
 ├── {logDir}/                      # 日志目录（可配置位置，默认 logs）
 │   └── groot-{date}.log           # 日志文件
-└── groot.db                       # SQLite 模式下的本地数据库（cluster / schedule / memory / shared_resources 全部表）
+└── groot.db                       # SQLite 模式下的本地数据库（cluster / memory / shared_resources 全部表）
 ```
 
 **目录说明：**
 - `skills`、`mcp`、`subagents` 目录固定在 `{GROOT_HOME}` 下，不可配置
-- 运行时数据（cluster 成员注册 / schedule 任务 / memory 会话与对话）落到数据库后端：
+- 运行时数据（cluster 成员注册 / memory 会话与对话）落到数据库后端：
   - SQLite 模式（默认）：`~/.groot/groot.db`
-  - MySQL/PG 模式：远端数据库的 `cluster_members` / `schedule_tasks` / `schedule_executions` / `memory_sessions` / `memory_chats` 五张表
+  - MySQL/PG 模式：远端数据库的 `cluster_members` / `memory_sessions` / `memory_chats` 三张表
   详见 [数据库后端设计](2026-06-10-database-backend-design.md)
 - 集群共享配置（`config.yaml` / `skills/` / `subagents/` / `mcp/` / `GROOT.md`）：本地 HOME 是运行时读取入口；MySQL/PG 模式下通过 Web 工作空间面板的同步功能同步到 `shared_resources` 表，详见 [sync 模块设计](2026-06-08-sync-design.md)
 - `logs` 目录可通过 `logging.file.directory` 配置，支持相对/绝对路径，永远落本地磁盘（不参与同步）
@@ -671,7 +662,6 @@ Memory 模块负责会话数据的持久化存储。基于 `repo.MemoryRepo` 接
 - **历史按需聚合**：不存独立的 history.json，每次 LLM 上下文构建时通过 `LoadHistory` 从 `memory_chats` 实时聚合
 - **全量保存、按需截断**：DB 中保存全部轮次，传递给 LLM 的上下文只取最近 N 轮
 - **事务原子性**：`SaveChat` 在事务内完成 `INSERT memory_chats + UPDATE memory_sessions.round`，乐观锁防并发同 round 冲突
-- **定时清理**：会话过期清理由 gocron 统一调度（调度由 Schedule 模块管理）
 
 > 详细设计见 [Memory 模块设计](2026-05-11-memory-design.md)。
 
@@ -809,38 +799,6 @@ POST /chat（已知 sessionID）:
 | Solo | `X-Agent-Name` 传子 Agent 名 | 子 Agent 名 | 不挂载（避免无限嵌套） |
 
 > 详细设计见 [多 Agent 设计文档](2026-05-24-multi-agent-design.md)。
-
-### 4.7 Schedule（定时任务调度）
-
-定时任务调度模块，用户通过对话创建定时任务，系统在指定时间自动执行 Agent 指令。
-
-**核心能力：**
-
-| 能力 | 说明 |
-|------|------|
-| 任务 CRUD | 通过 8 个内置工具（`schedule_create/list/inspect/disable/enable/archive/history/delete`）由主 Agent 调用，REST 接口暴露在 `/schedule/*` |
-| 持久化 | 任务定义与执行历史落 `schedule_tasks` / `schedule_executions` 表 |
-| gocron 调度 | 统一管理所有系统定时任务（含 Memory `Cleanup` 与目录同步），单 goroutine 轮询 |
-| Task Runner | 定时触发时通过 `Schedule.Runner` 复用 `agent.Executor` 执行 |
-| 状态管理 | `active` / `disabled` / `archive` 三态切换 |
-| Leader 限定 | 仅集群 Leader 启动调度引擎与工具注册，避免多节点重复触发 |
-
-> 详细设计见 [定时任务调度系统设计](2026-05-11-schedule-design.md)。
-
-### 4.8 Notify（定时任务通知）
-
-定时任务的通知由 LLM 完成：用户以自然语言描述通知要求，任务结束后系统在同一会话中执行一轮收尾通知，LLM 调用已配置的 MCP 工具发送。
-
-**核心能力：**
-
-| 能力 | 说明 |
-|------|------|
-| 自然语言要求 | `on_success` / `on_failure` 各为一段通知要求，留空不通知 |
-| 收尾通知轮 | 指令包含任务名称、状态、耗时、结果或错误与通知要求，2 分钟超时 |
-| 渠道即 MCP | 邮件、Webhook、IM 等发送能力均来自 `{GROOT_HOME}/mcp/` 中配置的 MCP |
-| 过程可追溯 | 通知轮作为会话的一轮对话落库，可在会话日志中查看工具调用 |
-
-> 详细设计见 [定时任务通知设计](2026-09-30-schedule-notification-design.md)。
 
 ---
 
@@ -1021,7 +979,6 @@ LLM 瞬时错误重试由 `react.error_retry` 控制，由 eino `ModelRetryConfi
 | `status` | 查看运行实例状态 |
 | `skills` | Skills 管理（list / install / uninstall） |
 | `mcp` | MCP Servers 管理（list） |
-| `schedule` | 定时任务管理（list / inspect / history / delete / disable / enable / archive） |
 | `chat` | 启动交互式聊天 TUI（HTTP+SSE 连接到 groot 服务） |
 | `tail` | 实时日志查看（支持 `-n` / `-l` / `-k` 过滤） |
 | `push` / `pull` / `diff` | MySQL/PG 模式下与 `shared_resources` 表的双向同步 |
@@ -1132,11 +1089,9 @@ security:
     default_concurrency: 5         # 每个 API Key 默认并发
     cleanup_interval: 5m           # 空闲限流器清理间隔
 
-# 定时任务配置
+# 调度器构造参数
 schedule:
-  enabled: false                   # 是否允许 Agent 创建定时任务（不影响系统级清理任务）
   max_concurrent_tasks: 3          # 最大并发执行数
-  sync_interval: 30s               # 任务列表同步间隔
 
 # 日志配置
 logging:
@@ -1200,6 +1155,10 @@ logging:
 - 调整：`memory.GenerateChatID()` 生成的 `chat_id` 由 17 位纯数字时间戳调整为 `{YYYYMMDDHHMMSSmmm}_{后缀}`（后缀为 4 位 base36），固定 22 个字符。接口发起的顶层对话、被委派的执行、定时任务执行与定时任务通知都由它生成。
 - 调整：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`，`chat_id` 的唯一范围由全表调整为所属会话。
 
+### 9.4 移除 Agent 定时任务层（2026-12-05）
+
+- 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。
+
 ---
 
 ## 附录
@@ -1230,11 +1189,10 @@ logging:
 | 表 | 说明 |
 |---|---|
 | `cluster_members` | 集群成员注册 / 心跳 |
-| `schedule_tasks` / `schedule_executions` | 定时任务定义 / 执行历史 |
 | `memory_sessions` / `memory_chats` | 会话元数据 / 单轮对话记录 |
 | `shared_resources` | MySQL/PG 模式下集群共享配置的远端权威副本（push/pull/diff 同步对象） |
 
 **说明：**
 - `{logDir}` 由 `logging.file.directory` 配置决定，默认 `{GROOT_HOME}/logs`
 - 附件不写文件系统，仅在请求生命周期内驻留（详见 [附件设计 §1.5](2026-06-05-attachment-and-session-rules-design.md)）
-- 会话元数据 / 单轮对话记录 / 集群成员 / 定时任务全部落数据库；本地文件系统只存配置、文档、Skills/MCP/SubAgent 资产、日志和 SQLite 数据库
+- 会话元数据 / 单轮对话记录 / 集群成员全部落数据库；本地文件系统只存配置、文档、Skills/MCP/SubAgent 资产、日志和 SQLite 数据库

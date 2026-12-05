@@ -42,8 +42,8 @@ func TestLoadBootstrap_AllCommented(t *testing.T) {
 	if b.Server.Host != "0.0.0.0" || b.Server.Port != 8080 {
 		t.Errorf("server = %+v, want 0.0.0.0:8080", b.Server)
 	}
-	if b.Schedule.MaxConcurrentTasks != 3 || b.Schedule.SyncInterval != "30s" {
-		t.Errorf("schedule = %+v, want 3/30s", b.Schedule)
+	if b.Schedule.MaxConcurrentTasks != 3 {
+		t.Errorf("schedule = %+v, want max_concurrent_tasks=3", b.Schedule)
 	}
 	if b.Security.RateLimit.CleanupInterval != "5m" {
 		t.Errorf("cleanup_interval = %q, want 5m", b.Security.RateLimit.CleanupInterval)
@@ -79,7 +79,8 @@ logging:
 message: # 已下线的节，残留时应被忽略
   queue_size: 512
 schedule:
-  sync_interval: 10s
+  max_concurrent_tasks: 9
+  sync_interval: 10s   # 已移除的键，应被忽略
 security:
   rate_limit:
     cleanup_interval: 1m
@@ -99,8 +100,8 @@ security:
 	if b.Logging.Format != "json" {
 		t.Errorf("同节内缺省值未填充: format=%q", b.Logging.Format)
 	}
-	if b.Schedule.SyncInterval != "10s" {
-		t.Errorf("schedule = %+v", b.Schedule)
+	if b.Schedule.MaxConcurrentTasks != 9 {
+		t.Errorf("schedule = %+v, want max_concurrent_tasks=9", b.Schedule)
 	}
 	if b.Security.RateLimit.CleanupInterval != "1m" {
 		t.Errorf("cleanup_interval = %q", b.Security.RateLimit.CleanupInterval)

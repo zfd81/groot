@@ -8,7 +8,7 @@
 - 无 Key / 无效 Key / 已删除的 Key → 401，错误体 error.type=authentication_error、
   error.code=invalid_api_key
 - Key 有效但权限不足 → 403，错误体 error.code=insufficient_permissions
-- 权限点：chat / status / detail / history / session / schedule / all
+- 权限点：chat / status / detail / history / session / delete / all
 - 会话类接口（/chat/completions、/chat/*、/sess/*）须携带 user 标识（请求体顶层 user
   或请求头 user）；认证（401）与权限（403）校验先于用户标识校验，
   无 Key / 无效 Key 的用例无需携带

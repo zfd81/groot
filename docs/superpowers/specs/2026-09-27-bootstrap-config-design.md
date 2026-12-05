@@ -6,12 +6,12 @@
 
 Groot 的文件配置集中于一个文件：`~/.groot/bootstrap.yaml`。它承载启动路径上读取的配置——进程起来之前、数据库打开之前就必须确定的那部分参数：服务地址与端口、日志、数据库连接、以及各常驻组件的构造参数。
 
-业务配置存放于数据库配置表，由 Web 设置面板维护，保存即写表；限流、发送渠道、调度开关等项按各自的生效机制在线生效（见《限流、消息发送器与调度开关的运行时配置设计文档》）。
+业务配置存放于数据库配置表，由 Web 设置面板维护，保存即写表；限流、发送渠道等项按各自的生效机制在线生效。
 
 两个存放地各司其职：
 
 - **bootstrap.yaml**：回答「进程怎么起」——监听哪个端口、日志写到哪、连哪个数据库。这些项的读取点在数据库可用之前，只能放文件；改动需重启。
-- **配置表**：回答「服务怎么跑」——限多少流、往哪投递消息、允不允许模型建定时任务。这些项在数据库可用之后才被使用，放表里即可经界面维护，且多节点共享同一数据库时天然共享同一份值。
+- **配置表**：回答「服务怎么跑」——限多少流、往哪投递消息。这些项在数据库可用之后才被使用，放表里即可经界面维护，且多节点共享同一数据库时天然共享同一份值。
 
 解决的问题：
 
@@ -25,7 +25,7 @@ Groot 的文件配置集中于一个文件：`~/.groot/bootstrap.yaml`。它承�
 
 1. **读取点在数据库连接建立之前**。日志器在 `db.Open` 之前构造——数据库打不开这件事本身要能写进日志；数据库连接参数更是打开数据库的前提。这些项别无选择，只能放文件。
 2. **不连数据库的 CLI 需要读到**。`groot status` 读 `server.port` 探活，`groot tail` 读 `logging.file.directory` 定位日志文件。这两条命令面向的场景恰恰包含「服务没起来」「数据库有问题」，不能以数据库可用为前提。
-3. **值是常驻组件的构造参数**。消息层的队列容量与工作协程数、调度器的并发数与目录同步间隔、限流器空闲桶的回收周期，都在组件构造时固化进实例，改动本来就需要重启。放表得不到「保存即生效」的收益，反而制造「表里改了、实际没变」的误解，因此放文件。
+3. **值是常驻组件的构造参数**。消息层的队列容量与工作协程数、调度器的并发数、限流器空闲桶的回收周期，都在组件构造时固化进实例，改动本来就需要重启。放表得不到「保存即生效」的收益，反而制造「表里改了、实际没变」的误解，因此放文件。
 
 不满足以上任何一条的项进配置表。
 
@@ -38,12 +38,11 @@ Groot 的文件配置集中于一个文件：`~/.groot/bootstrap.yaml`。它承�
 | `logging.*` | bootstrap.yaml |
 | `database.*` | bootstrap.yaml |
 | `message.queue_size` / `message.workers` | bootstrap.yaml |
-| `schedule.max_concurrent_tasks` / `schedule.sync_interval` | bootstrap.yaml |
+| `schedule.max_concurrent_tasks` | bootstrap.yaml |
 | `security.rate_limit.cleanup_interval` | bootstrap.yaml |
 | `security.auth.secret` / `security.auth.header_name` | 配置表（启动时读一次） |
 | `security.rate_limit` 其余五项 | 配置表 |
 | `memory.*` / `react.*` / `subagent.*` / `attachment.*` | 配置表 |
-| `schedule.enabled` | 配置表 |
 | `message.senders.*` | 配置表 |
 
 ### 1.4 文件形态
@@ -78,7 +77,7 @@ LoadBootstrap            读取 bootstrap.yaml，缺省值由代码补齐
   → 其余组件             api.NewServer、限流器、消息层、调度器等
 ```
 
-`Settings.AssembleConfig` 把 bootstrap 静态项与配置表业务项组装成一个 `config.Config` 快照，交给 `api.NewServer` 等以整份配置为入参的构造方。快照体现启动时刻的表内值；运行期的在线生效不依赖该快照，仍由各持有对象完成——限流器 `Reconfigure`、消息层 `SetSender`、内置工具门控与调度接口每次求值读表。
+`Settings.AssembleConfig` 把 bootstrap 静态项与配置表业务项组装成一个 `config.Config` 快照，交给 `api.NewServer` 等以整份配置为入参的构造方。快照体现启动时刻的表内值；运行期的在线生效不依赖该快照，仍由各持有对象完成——限流器 `Reconfigure`、消息层 `SetSender`；调度并发是启动期构造参数，恒取 `bootstrap.yaml`。
 
 不连数据库的 CLI 走短路径：`groot status` 与 `groot tail` 只执行 `LoadBootstrap` 取 `server.port` 与 `logging.file.directory`；bootstrap.yaml 不存在时回落读取 `config.yaml` 中的同名项，两个文件都没有时使用代码默认值。
 
@@ -149,3 +148,7 @@ LoadBootstrap            读取 bootstrap.yaml，缺省值由代码补齐
 - `groot init` 产出物从 config.yaml + env.yaml 改为 bootstrap.yaml 全注释模板（0600、不含密钥）；`groot status` / `groot tail` 改读 bootstrap.yaml，并向老 config.yaml 回落以兼容服务从未启动过的老部署，两个文件都没有时用代码默认值。
 - Web 文件面板只读文件清单改为 bootstrap.yaml；遗留的 config.yaml / env.yaml 同样只读（已不生效，可改会造成误解）。
 - 1.5 节「密钥不经界面暴露、换密钥需直接改表」的表述随认证配置面板落地而过时：两项认证配置改为经设置面板的认证分组管理（重启生效），见《认证配置面板设计文档》（2026-09-27-auth-settings-panel-design.md）。
+
+### 2.2 移除 Agent 定时任务层（2026-12-05）
+
+- 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。

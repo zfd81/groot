@@ -206,11 +206,6 @@ func getRequiredPermission(path, method string) string {
 		return "session"
 	}
 
-	// Schedule endpoints
-	if strings.HasPrefix(path, "/schedule") {
-		return "schedule"
-	}
-
 	// Default: require all
 	return "all"
 }

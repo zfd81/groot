@@ -41,13 +41,6 @@ Groot 提供 RESTful HTTP API，客户端通过 API 与 AI Agent 交互。核心
 | `/skills` | GET | 列出可用 Skill | JSON |
 | `/tools` | GET | 列出可用 MCP 工具（按 MCP 分组） | JSON |
 | `/models` | GET | 列出已配置 LLM 模型 | JSON |
-| `/schedule/` | GET | 列出定时任务（支持 `?status=`） | JSON 数组 |
-| `/schedule/:id` | GET | 查看任务详情 | JSON |
-| `/schedule/:id` | DELETE | 删除任务 | JSON |
-| `/schedule/:id/disable` | POST | 禁用任务 | JSON |
-| `/schedule/:id/enable` | POST | 启用任务 | JSON |
-| `/schedule/:id/archive` | POST | 归档任务 | JSON |
-| `/schedule/:id/history` | GET | 查看执行历史 | JSON 数组 |
 
 `/health` 不经过认证 / 限流中间件，其余端点全部挂在带 `AuthMiddleware` + `RateLimitMiddleware` 的 group 下（见 [`router.go`](../../../internal/api/router.go) `apiGroup`）。
 
@@ -61,9 +54,9 @@ ID 生成实现见 [`internal/memory/idgen.go`](../../../internal/memory/idgen.g
 | `chat_id` | `{YYYYMMDDHHMMSSmmm}_{后缀}`（后缀为 4 位 base36，固定 22 个字符） | `20260418103000523_k3f9` |
 | `step_id` | `{YYYYMMDD}-{HHMMSSmmm}-{random6}` | `20260418-103000000-a1b2c3` |
 
-`chat_id` 由 `memory.GenerateChatID()` 生成。所有来源使用同一种格式：接口发起的顶层对话、子 Agent 的执行、定时任务执行、定时任务通知。`chat_id` 在所属会话内唯一，定位一条记录需要同时给出 `session_id` 与 `chat_id`。
+`chat_id` 由 `memory.GenerateChatID()` 生成。所有来源使用同一种格式：接口发起的顶层对话、子 Agent 的执行。`chat_id` 在所属会话内唯一，定位一条记录需要同时给出 `session_id` 与 `chat_id`。
 
-路径中的 `:sid` 为 `session_id`，`:cid` 为 `chat_id`，`:id` 为调度任务 ID。
+路径中的 `:sid` 为 `session_id`，`:cid` 为 `chat_id`。
 
 #### 1.2.3 请求体大小限制
 
@@ -98,8 +91,6 @@ ID 生成实现见 [`internal/memory/idgen.go`](../../../internal/memory/idgen.g
 - `/skills` — 直接返回 `{"skills":[...], "total":N}`。
 - `/tools` — 直接返回 `map[mcp_name]ToolsGroup`。
 - `/models` — 直接返回 `{"models":[...], "default":"...", "total":N}`。
-- `/schedule/`、`/schedule/:id`、`/schedule/:id/history` — 直接返回数组或对象。
-- `/schedule/:id/disable` 等动作 — 返回 `{"status": "动作名", "id": "..."}`。
 
 错误响应包含 `status`（错误码）和 `message`（可读描述）：
 
@@ -711,55 +702,6 @@ backend 为 nil 或 `List` 失败时返回 `{"skills":[], "total":0}`。
 | `default` | string | `llm.default_model` |
 | `total` | int | 已配置模型总数 |
 
-### 1.8 调度管理
-
-定时任务的创建通过 Agent 对话中的内置工具完成，API 仅提供查看和管理能力。**调度端点仅在 Leader 实例可用**，Follower / 未启动调度的实例返回 503。实现：[`internal/api/handler/schedule.go`](../../../internal/api/handler/schedule.go)。
-
-#### 1.8.1 端点列表
-
-| 端点 | 方法 | 说明 |
-|------|------|------|
-| `/schedule/` | GET | 列出任务（`?status=active|disabled|archive|all`，默认 `all`） |
-| `/schedule/:id` | GET | 查看任务详情 |
-| `/schedule/:id` | DELETE | 删除任务（物理删除） |
-| `/schedule/:id/disable` | POST | 禁用任务（active → disabled） |
-| `/schedule/:id/enable` | POST | 启用任务（disabled → active） |
-| `/schedule/:id/archive` | POST | 归档任务 |
-| `/schedule/:id/history` | GET | 查看执行历史 |
-
-#### 1.8.2 处理流程
-
-```
-请求到达 → ScheduleHandler
-  ├─ *h.mgr == nil → 503 schedule_unavailable
-  └─ 调用 schedule.Manager 对应方法
-        ├─ List(status) / Get(id) / GetHistory(id)
-        ├─ Delete(id) → Unregister + 物理删除
-        ├─ Disable(id) → Unregister + 目录 active → disabled
-        ├─ Enable(id) → 目录 disabled → active + Register
-        └─ Archive(id) → 目录 → archive
-```
-
-#### 1.8.3 响应格式
-
-- `GET /schedule/`：直接返回 `[]*Task` 数组（即便为空也返回 `[]`）。
-- `GET /schedule/:id`：直接返回 `*Task` 对象。
-- `GET /schedule/:id/history`：直接返回 `[]ExecutionRecord` 数组。
-- 操作类响应：
-
-```json
-{"status": "deleted", "id": "task-check-health"}
-{"status": "disabled", "id": "task-check-health"}
-{"status": "enabled", "id": "task-check-health"}
-{"status": "archived", "id": "task-check-health"}
-```
-
-- 错误响应：`mgr` 为 nil → 503 `schedule_unavailable`；`Get` 失败 → 404 `task_not_found`；其余失败 → 500 `schedule_error`。
-
-#### 1.8.4 RESTful 设计说明
-
-调度端点遵循两段式路径 `/schedule/` + `/schedule/:id`，禁用 / 启用 / 归档等动作通过动词后缀表达（`/disable`、`/enable`、`/archive`），采用 POST 而非 PUT/PATCH，与 HTTP DELETE 及标准查询明确区分。
-
 ---
 
 ## 二、横切关注点
@@ -812,7 +754,6 @@ security:
 | `session` | `/sess/...`（除 `/sess/history` 外） |
 | `skills` | `/skills` |
 | `tools` | `/tools` |
-| `schedule` | `/schedule...` |
 | `all` | 上述全部 |
 | 无需权限 | `/health`（不进入认证中间件） |
 
@@ -934,12 +875,10 @@ attachment:
 | 403 | `forbidden` | 权限不足 |
 | 404 | `session_not_found` | 会话不存在 |
 | 404 | `chat_not_found` | 对话记录不存在 |
-| 404 | `task_not_found` | 调度任务不存在 |
+| 404 | `task_not_found` | 对话记录不存在或不属于该会话 |
 | 409 | `chat_limit_exceeded` | 会话已有活跃对话 |
 | 429 | `rate_limited` | 触发 API 限流 |
 | 500 | `error` | 通用服务端错误（如读取历史失败） |
-| 500 | `schedule_error` | 调度操作失败 |
-| 503 | `schedule_unavailable` | 调度服务不可用（非 Leader 或未启动） |
 
 ---
 
@@ -976,3 +915,7 @@ attachment:
 - **调整**：`chat_id` 由 17 位纯数字时间戳调整为 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符；接口响应中的 `chat_id` 与路径中的 `:cid` 随之变化。
 - **移除**：ID 格式表中子 Agent `chat_id` 的单独一行（`{parentChatID}_{HHMMSSmmm}_{random4}_{agentName}`）；子 Agent 的执行与顶层对话使用同一种格式。
 - **调整**：`chat_id` 的唯一范围由全表调整为所属会话，`memory_chats` 的主键调整为 `(session_id, chat_id)`。
+
+### 3.3 移除 Agent 定时任务层（2026-12-05）
+
+- 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。

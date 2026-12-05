@@ -830,18 +830,6 @@ async function openAgentTools(a: AgentInfo) {
               </div>
             </div>
           </div>
-
-          <div class="config-group">
-            <div class="group-title">{{ t('settings.configSchedule') }}</div>
-            <div class="row">
-              <div class="row-label">
-                <div class="label-title">{{ t('settings.scheduleEnabled') }}</div>
-                <div class="label-desc">{{ t('settings.scheduleEnabledDesc') }}</div>
-              </div>
-              <el-switch v-model="runtime.schedule.enabled" :loading="runtimeSaving" @change="saveRuntime" />
-            </div>
-          </div>
-
         </div>
 
         <!-- 账户：修改密码 -->

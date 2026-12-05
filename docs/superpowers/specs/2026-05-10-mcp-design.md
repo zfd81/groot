@@ -62,6 +62,8 @@ MCP 目录固定为 `{GROOT_HOME}/mcp`，不可配置。
 
 定义见 [`internal/mcp/manager.go`](../../../internal/mcp/manager.go)：
 
+> 注：Agent 对话定时任务（`/schedule` 接口、`schedule` 权限点、内置调度工具、`schedule_tasks` / `schedule_executions`）已于 2026-12-05 移除；旧数据原样保留，不再产生新数据。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。
+
 ```go
 type Manager struct {
     mcps         map[string]*MCPConfig       // MCP 配置（name → config）
@@ -244,7 +246,7 @@ type Manager struct {
 
 > `tools` 数组每项只需填 `name`，`description` 和 `inputSchema` 字段由 MCP Server 自动发现填充，不在配置中覆盖。
 
-### 内置工具注册
+### 内置工具注册（已于 2026-12-05 移除）
 
 除 MCP 配置外，系统支持直接注册内置工具（非 MCP Server 来源）。这些工具以 `"schedule"` 为 MCP 名注册：
 

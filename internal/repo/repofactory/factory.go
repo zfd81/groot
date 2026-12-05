@@ -11,16 +11,13 @@ import (
 	"github.com/zfd81/groot/internal/repo/modeldb"
 	"github.com/zfd81/groot/internal/repo/resourcedb"
 	"github.com/zfd81/groot/internal/repo/resourcelocal"
-	"github.com/zfd81/groot/internal/repo/scheduledb"
 	"github.com/zfd81/groot/internal/repo/settingdb"
 	"github.com/zfd81/groot/internal/repo/userdb"
-	"github.com/zfd81/groot/internal/schedule"
 )
 
 // Repos holds all domain repositories constructed from one DB connection.
 type Repos struct {
 	Member         repo.MemberRepo
-	Schedule       schedule.ScheduleRepo
 	Memory         repo.MemoryRepo
 	Resource       repo.ResourceRepo
 	User           repo.UserRepo
@@ -50,7 +47,6 @@ func NewRepos(sqlxDB *sqlx.DB, dialect db.Dialect, homeDir string) *Repos {
 	}
 	return &Repos{
 		Member:         memberdb.New(sqlxDB, dialect),
-		Schedule:       scheduledb.New(sqlxDB, dialect),
 		Memory:         memorydb.New(sqlxDB, dialect),
 		Resource:       resourceRepo,
 		User:           userdb.New(sqlxDB, dialect),

@@ -354,32 +354,15 @@
 
 ### 1.6 运行时配置迁移测试
 
-位于 `internal/ratelimit/limiter_test.go`、`internal/mcp/manager_builtin_test.go`、
-`internal/setting/runtime_test.go` 与 `internal/api/handler/setting_test.go`。
+位于 `internal/ratelimit/limiter_test.go`、`internal/setting/runtime_test.go` 与
+`internal/api/handler/setting_test.go`。
 
 覆盖点：
 
 - 限流器：重建后新调用方按新上限、已建桶保留旧容量（取与还落在同一桶）、开关在线关停与恢复、全局桶重建、重建与请求并发（-race）、关停期间在途请求归还不泄漏名额、全局参数未变时桶实例不换、参数归零后全局桶为空、重建与清理协程并发
-- 内置工具门控：门控关闭时 GetTools 与 ListTools 均不含该组、ToolCount 同口径、未挂门控的组一律可见、GetTool 尊重门控、同名 MCP 的工具不被挡且同组内置工具仍被挡、一次 GetTools/ListTools 门控各求值一次
 - 配置对象（限流）：五项边界表驱动（0 表示不限制、负数与超上限拒绝）、表内缺键保持 YAML、脏数据回落、rows 含五键且不含 cleanup_interval、NaN 拒绝且表内 "NaN" 退回基准值、限流五键经假仓库往返
-- 配置对象（调度）：开关往返，尤其 false 能写进表而非回落 YAML 的 true、schedule.enabled 脏值回落与空表回落
-- 设置 handler：限流保存后限流器 Config 即刻更新且 CleanupInterval 保持、越界 400 且限流器不变、回读含限流分区、缺 rate_limit 分区 400（消息含 rate_limit）、缺 schedule 分区 400、限流保存后 GET 回读 7/3/true；调度开关经接口往返、调度接口在开关关闭时 503
-
----
-
-### 1.7 定时任务通知测试
-
-位于 `internal/schedule/notify_test.go`；`TestRunner_ChatIDPerExecution`、`TestRunner_ExecutionRecordHasFinishedAt`、`TestRunner_NotifyRoundHasOwnChatID` 位于 `internal/schedule/runner_test.go`（外部测试包 `schedule_test`，经 `export_test.go` 的 `NewRunnerWithExecutor` 注入执行器替身，使用真实 SQLite 会话库与调度库）。
-
-| 测试函数 | 测试内容 |
-|---------|---------|
-| TestNotificationConfig_UnmarshalJSON | 字符串取原值；旧数组 `["webhook"]`、null、字段缺失均解码为空要求 |
-| TestNotificationConfig_TaskRoundTrip | 含旧格式通知字段的任务 payload 可加载，序列化往返后通知要求不丢失 |
-| TestBuildNotifyInstruction | 成功指令含任务名、ID、状态、结果、要求与约束且不含错误段；失败指令含错误信息；超长结果按上限截断并带截断标记 |
-| TestRunner_Notify | 要求为空或全空白时不调用执行器；completed 取成功要求，failed / cancelled 取失败要求；在原会话执行，ID 为统一格式的 `chat_id`（匹配 `^\d{17}_[0-9a-z]{4}$`），Caller 为 `schedule_notify`，模型取任务定义；执行器返回失败时不 panic |
-| TestRunner_ChatIDPerExecution | 定时触发（`Run`）与立即执行（`RunImmediate`）各执行一次：两次任务轮的 `chat_id` 均为统一格式且互不相同；每个任务各有一条调度执行记录，其 `chat_id` 等于任务轮的 `agent.Task.ID`、`session_id` 等于执行所在会话；任务轮的 `StartTime` 非零且与调度执行记录的 `started_at` 毫秒值相同 |
-| TestRunner_ExecutionRecordHasFinishedAt | 定时触发（`Run`）与立即执行（`RunImmediate`）各执行一次：每条调度执行记录的 `finished_at` 非空，不早于执行器被调用的时刻、不晚于 Runner 返回的时刻，且不早于 `started_at` |
-| TestRunner_NotifyRoundHasOwnChatID | 配置了成功通知的任务执行一次：执行器被调用两次（任务轮、通知轮），通知轮的 Caller 为 `schedule_notify`，与任务轮在同一会话；通知轮的 `chat_id` 为统一格式且不同于任务轮 |
+- 设置 handler：限流保存后限流器 Config 即刻更新且 CleanupInterval 保持、越界 400 且限流器不变、回读含限流分区、缺 rate_limit 分区 400（消息含 rate_limit）、限流保存后 GET 回读 7/3/true
+- 运行时配置接口不再包含已移除的调度分区：GET 响应不含 schedule 分区；旧客户端 PUT 多传 `schedule` 字段被忽略且仍 200；表内遗留的 `schedule.enabled` 行不被整体保存改写（`TestSetRuntime_DoesNotWriteSchedule`、`TestSettingHandler_RuntimePayloadHasNoSchedule`）
 
 ---
 
@@ -455,7 +438,7 @@
 - 存活探测（`TestOthersAliveProbe`，`internal/api/alive_test.go`）：成员列表仅本机 → false；本机 + 心跳 1 秒前的其他成员 → true；本机 + 心跳 10 秒前的其他成员 → false；空列表 → false；`ListAll` 出错 → false
 - 跨节点取消接收方（`TestClusterHandler_CancelsLocal`、`TestClusterHandler_MissIsNotError`、`TestClusterHandler_ChatIDMismatchIsNotError`、`TestClusterHandler_EmptyChatIDMatchesAny`、`TestClusterHandler_BadPayload`、`TestClusterHandler_NilLoggerDefaultsToNop`）：`chat` 模块处理器解析 `chat.cancel` 载荷并调用本地 `Cancel`，命中时关闭执行 ctx 且状态为 `cancelled`；未命中、cid 不匹配均不返回错误；chat_id 为空按会话取消任意活跃对话；载荷非法返回 error；logger 为 nil 时使用空日志器
 - `POST /chat/{sid}/{cid}/stop`（`TestStop_LocalHit200`、`TestStop_MissBroadcast202`、`TestStop_MissNoBroadcast409`、`TestStop_ForeignIs404`、`TestStop_MissingSession404`、`TestStop_MissingUser400`、`TestStop_EmptyTenant403`、`TestStop_WebAdminBypasses`、`TestStop_MissingParams400`）：本地命中 → 200 `success` 且执行 ctx 关闭；本地未命中且已广播 → 202 `accepted`；本地未命中且无法广播 → 409 `chat_not_running`；归属不符 / 会话不存在 → 404 `session_not_found`；缺用户 400、缺租户 403；Web 管理员放行；`sid` 或 `cid` 为空 → 400
-- `DELETE /sess/{sid}`（`TestDeleteSession_OwnerOK`、`TestDeleteSession_ForeignIs404`、`TestDeleteSession_MissingIs404`、`TestDeleteSession_WebAdminDeletesScheduledSession`、`TestDeleteSession_RunningCancelledThenDeleted`、`TestDeleteSession_RunningWaitTimeout409`、`TestDeleteSession_ConcurrentChatBlockedByPlaceholder`、`TestDeleteSession_PlaceholderRaceReturns409`、`TestDeleteSession_OthersAliveBroadcastsWhenIdle`、`TestDeleteSession_NoOthersAliveDoesNotBroadcast`、`TestDeleteSession_MissingUser400`、`TestDeleteSession_MissingSid400`）：本人删除 → 200 且会话与对话记录全部清空；归属不符 / 不存在 → 404；Web 管理员可删除归属为空的定时任务会话；运行中会话先取消再删除；等待超时 → 409 `chat_still_running` 且数据未删；占位期间并发 `POST /chat` 续聊收到 409；占位被抢先 → 409 且数据未删；本地无活跃对话且集群中有其他存活节点时广播 `chat.cancel`，没有其他存活节点时不广播也不等待宽限期；缺用户 400、`sid` 为空 400
+- `DELETE /sess/{sid}`（`TestDeleteSession_OwnerOK`、`TestDeleteSession_ForeignIs404`、`TestDeleteSession_MissingIs404`、`TestDeleteSession_WebAdminDeletesScheduledSession`、`TestDeleteSession_RunningCancelledThenDeleted`、`TestDeleteSession_RunningWaitTimeout409`、`TestDeleteSession_ConcurrentChatBlockedByPlaceholder`、`TestDeleteSession_PlaceholderRaceReturns409`、`TestDeleteSession_OthersAliveBroadcastsWhenIdle`、`TestDeleteSession_NoOthersAliveDoesNotBroadcast`、`TestDeleteSession_MissingUser400`、`TestDeleteSession_MissingSid400`）：本人删除 → 200 且会话与对话记录全部清空；归属不符 / 不存在 → 404；Web 管理员可删除归属为空的历史遗留会话；运行中会话先取消再删除；等待超时 → 409 `chat_still_running` 且数据未删；占位期间并发 `POST /chat` 续聊收到 409；占位被抢先 → 409 且数据未删；本地无活跃对话且集群中有其他存活节点时广播 `chat.cancel`，没有其他存活节点时不广播也不等待宽限期；缺用户 400、`sid` 为空 400
 - `/chat` 处理器清理（`TestChatHandler_RegisterStateCleanedOnCreateSessionFailure`）：`Register` 之后创建会话失败返回 500 时运行时状态被删除（`RunningCount` 为 0），后续 `Wait` 立即返回
 - 权限点（`TestGetRequiredPermission_StopAndDelete`、`TestAPIKeys_CreateWithDeletePermission`）：`/chat/{sid}/{cid}/stop` POST 映射到 `chat`，`/sess/{sid}` DELETE 映射到 `delete`，`/sess/{sid}` GET 仍为 `session`；`delete` 在 `ValidPermissions` 内，可用于创建 API Key
 
@@ -1076,26 +1059,6 @@
 | TestSSEStreamingOutput | test_sse_flow.py | SSE 流式输出 |
 | TestSSEPrintDebug | test_sse_flow.py | SSE 调试输出；TC-Debug-001 末尾事件为 usage 或 error |
 
-### 2.18 调度 API 测试
-
-任务与执行记录已入库（`schedule_tasks` / `schedule_executions` 表）；用例通过
-Python sqlite3 直插数据库预置数据，List/Get/History API 直接读库，无需等待
-sync_interval 同步周期。非 Leader 或 `schedule.enabled=false` 时端点返回
-503 schedule_unavailable，该分支在 CLI 命令组的独立实例用例（TC-CLI-108）上覆盖。
-
-| 测试类 | 测试文件 | 测试内容 |
-|-------|---------|---------|
-| TestScheduleListAPI | test_schedule_api.py | 列出定时任务（空列表、有数据、状态过滤 active/disabled/archive） |
-| TestScheduleGetAPI | test_schedule_api.py | 查询任务详情（存在、不存在） |
-| TestScheduleDeleteAPI | test_schedule_api.py | 删除定时任务 |
-| TestScheduleDisableAPI | test_schedule_api.py | 禁用定时任务（active → disabled） |
-| TestScheduleEnableAPI | test_schedule_api.py | 启用定时任务（disabled → active） |
-| TestScheduleArchiveAPI | test_schedule_api.py | 归档定时任务（active/disabled → archive） |
-| TestScheduleHistoryAPI | test_schedule_api.py | 查询执行历史（空、有记录，按 started_at 降序） |
-| TestScheduleAPIAuth | test_schedule_api.py | 调度 API 认证（401 验证） |
-| TestScheduleAPIResponseFormat | test_schedule_api.py | 调度 API 响应格式验证 |
-| TestScheduleToolsVisible | test_schedule_api.py | 调度工具在 /web/tools 中可见（Leader + schedule.enabled=true） |
-
 ### 2.19 补充测试
 
 （LLM 错误、MCP 工具错误、技能错误、优雅关闭、配置热更新边界、多模型配置、
@@ -1239,7 +1202,7 @@ curl -N -X POST http://localhost:8080/chat/completions \
 | — | 已消耗 token 后执行出错 | `error` chunk 与 `[DONE]` 之间有一条 usage chunk |
 | — | 请求 `tools: []` 或 `tool_choice: "none"` | 本轮模型看不到任何工具，SSE 无 `tool_calls`；MCP 工具、`call_agent` 与 skill 均不执行 |
 | — | 挂载 `call_agent` 时的系统提示词 | 末尾包含本次可委派名单与使用时机；`agent_name` 参数枚举为本次可委派名单；未挂载时提示段与枚举都不出现 |
-| — | 多层委派、定时任务中的委派 | 各层被委派记录的 `chat_id` 均为统一格式，固定 22 个字符，长度与委派层数、发起方无关 |
+| — | 多层委派 | 各层被委派记录的 `chat_id` 均为统一格式，固定 22 个字符，长度与委派层数、发起方无关 |
 | — | 并发超过 `subagent.max_concurrency` | 排队等待名额；等待下游委派返回期间让出名额 |
 | — | token 用量 | 每次执行的用量记在自己的记录上；流式末尾的 usage chunk 与 executions 的 `usage` 是整棵树的合计 |
 | — | 顶层记录的 `result` 与非流式响应的 `content` | 只含顶层执行者的输出，不含被委派执行的正文 |
@@ -1302,7 +1265,7 @@ curl -N -X POST http://localhost:8080/chat/completions \
 | TC-WEB-009 | test_web_auth.py | 用户已存在时 `/web/me` 的 needs_setup 为 false |
 | TC-WEB-010 | test_web_auth.py | `/web/password` 旧密码错误返回 401 wrong_password（会话保留） |
 | TC-WEB-011 | test_web_auth.py | 修改密码全流程：改后旧密码登录失败、新密码登录成功（测后改回原密码） |
-| TC-WEB-012 | test_web_auth.py | Web Cookie 通行 API 组端点（/sess/history、/schedule，等同 all 权限） |
+| TC-WEB-012 | test_web_auth.py | Web Cookie 通行 API 组端点（/sess/history，等同 all 权限） |
 | TC-WEB-013 | test_web_auth.py | 修改密码新密码不足 8 位返回 400 |
 
 登录类用例：Web 登录认证始终启用，用户保存在数据库中；测试前需通过 `POST /web/setup`（或 Web 界面）创建用户，重置用 `groot user reset`。
@@ -1364,11 +1327,11 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 |---------|---------|---------|
 | TC-CLI-101 | test_cli_commands.py | `groot init` 生成 bootstrap.yaml（权限 0600、全注释模板、不含密钥）、空的 `agents/groot/agent.md`、`agents/groot/skills`、`agents/groot/mcp` 与 `logs` 目录；home 根下不生成 `GROOT.md`、`skills/`、`mcp/`、`subagents/`，不生成 config.yaml/env.yaml |
 | TC-CLI-102 | test_cli_commands.py | 重复 init 跳过已有文件，bootstrap.yaml 内容不被覆盖；未知 flag 报错退出 |
-| TC-CLI-103 | test_cli_commands.py | `groot --help` 含 init/status/tail/user，不含已移除的 chat/schedule/push/pull/diff 子命令 |
+| TC-CLI-103 | test_cli_commands.py | `groot --help` 含 init/status/tail/user，不含已移除的 chat/push/pull/diff 子命令 |
 | TC-CLI-104 | test_cli_commands.py | `groot status` 目标端口无实例：打印「未检测到运行中的 Groot 实例」，退出码 0 |
 | TC-CLI-105 | test_cli_commands.py | `groot status` 对运行中共享服务输出健康信息（状态/端口） |
 | TC-CLI-107 | test_cli_commands.py | `groot user reset -y` 空表：提示「用户表为空」，退出码 0 |
-| TC-CLI-108 | test_cli_commands.py | 独立实例全流程：空库弱密码 setup 400 → setup 成功 → schedule 未启用时 /schedule 返回 503 schedule_unavailable → user reset -y 后 needs_setup 回到 true |
+| TC-CLI-108 | test_cli_commands.py | 独立实例全流程：空库弱密码 setup 400 → setup 成功 → user reset -y 后 needs_setup 回到 true |
 
 ### 2.26 文件面板 API 测试
 
@@ -1393,7 +1356,7 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | TC-TENANT-003 | `GET /chat/status/{sid}`：B 查询 A 正在运行的会话 → 200 `idle`、`round_count=0`、`chat=null` |
 | TC-TENANT-004 | 跨租户同名用户互不可见：两把不同租户的 Key 使用相同请求头 `user`，各自的 `/sess/history`、`/sess/search`、`/sess/{sid}` 互不可见（`/sess/{sid}` 返回 404） |
 | TC-TENANT-005 | 无租户 Key 调用会话类接口 → 403 `forbidden`"API Key 未绑定租户"（需直接向 `api_keys` 表写入 `tenant_id=''` 的 Key 构造） |
-| TC-TENANT-006 | 缺少或非法请求头 `user`（空、含空格、超 64 字符）调用 `/chat`、`/chat/status/x`、`/sess/history`、`/sess/search?q=a` → 400 `invalid_request`；`/audio/transcriptions`、`/schedule` 不受影响 |
+| TC-TENANT-006 | 缺少或非法请求头 `user`（空、含空格、超 64 字符）调用 `/chat`、`/chat/status/x`、`/sess/history`、`/sess/search?q=a` → 400 `invalid_request`；`/audio/transcriptions` 不受影响 |
 | TC-TENANT-007 | Web 登录 Cookie 调用 `/sess/history`、`/sess/{sid}` 不带请求头 `user` → 200，且可见全部租户的会话 |
 | TC-TENANT-008 | `POST /web/apikeys` 缺 `tenant_id` / 纯空白 / 含非法字符 → 400 `invalid_tenant`；创建响应与列表含 `tenant_id` |
 
@@ -1413,7 +1376,7 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | TC-DEL-002 | 删除运行中会话：会话正在执行对话时调 DELETE → 对话被中止，SSE 流收尾后接口返回 200；会话与对话记录全部清空 |
 | TC-DEL-003 | 删除归属不符或不存在的会话 → 404 `session_not_found`；缺请求头 `user` → 400；无租户 Key → 403 |
 | TC-DEL-004 | 权限点隔离：仅含 `delete` 权限的 Key 可 `DELETE /sess/{sid}` → 200，但 `GET /sess/{sid}` → 403 `forbidden`；仅含 `session` 权限的 Key 调 DELETE → 403 |
-| TC-DEL-005 | Web 登录 Cookie 删除定时任务产生的会话（归属为空）→ 200 |
+| TC-DEL-005 | Web 登录 Cookie 删除归属为空的历史遗留会话 → 200 |
 | TC-DEL-006 | `POST /web/apikeys` 以 `permissions: ["delete"]` 创建 Key → 200，列表中回显 `delete` |
 
 ---
@@ -1540,16 +1503,16 @@ cd tests/python && pytest test_api_endpoints.py -v
 
 | 测试类型 | 测试类/函数数 | 测试文件数 |
 |---------|-------------|-----------|
-| Go 单元测试 | 1389 个函数 | 144 |
-| Python 系统测试 | 427 个测试函数 | 34 |
+| Go 单元测试 | 1359 个函数 | 137 |
+| Python 系统测试 | 405 个测试函数 | 33 |
 | Python 插件与 SDK 单元测试 | 51 个测试（pytest --collect-only，其中 1 个需 MLX 模型会 skip） | 7 |
 
-**总计**: 约 1867 个测试点覆盖核心功能。
+**总计**: 约 1815 个测试点覆盖核心功能。
 
 统计方法：
 
 - Go：`grep -rhE '^func Test[A-Za-z0-9_]*\(' --include='*_test.go' internal cmd pkg | wc -l` 得函数数，`find internal cmd pkg -name '*_test.go' | wc -l` 得文件数（子测试不单独计数）。
-- Python 系统测试：`grep -rhE '^\s*(async )?def test_' tests/python --include='*.py' | wc -l` 得测试函数数（参数化用例按一个函数计，因此与 `pytest --collect-only` 的结果可能不同），`ls tests/python/test_*.py | wc -l` 得文件数。
+- Python 系统测试：`grep -rhE '^\s*(async )?def test_' tests/python --include='*.py' --exclude-dir=.venv --exclude-dir=venv | wc -l` 得测试函数数（参数化用例按一个函数计，因此与 `pytest --collect-only` 的结果可能不同），`ls tests/python/test_*.py | wc -l` 得文件数。
 - Python 插件与 SDK 单元测试：沿用此前 `pytest --collect-only` 的结果，本次未重新收集。
 
 ---

@@ -17,7 +17,7 @@ func TestOpen_SQLite(t *testing.T) {
 		t.Errorf("expected SQLite dialect, got %v", dialect)
 	}
 	tables := []string{
-		"cluster_members", "schedule_tasks", "schedule_executions",
+		"cluster_members",
 		"memory_sessions", "memory_chats", "shared_resources", "users",
 	}
 	for _, tbl := range tables {

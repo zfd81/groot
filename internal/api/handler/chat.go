@@ -23,7 +23,7 @@ import (
 )
 
 // taskExecutor 是对话执行依赖，*agent.Executor 满足它。
-// 抽成接口是为了 handler 单元测试能注入替身。做法与 schedule.Runner 的 taskExecutor 一致。
+// 抽成接口是为了 handler 单元测试能注入替身。
 type taskExecutor interface {
 	Execute(ctx context.Context, sessionID string, task *agent.Task, events agent.EventWriter)
 }

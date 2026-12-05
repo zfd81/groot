@@ -12,7 +12,7 @@ Groot 在对话上有一项 OpenAI 没有的能力：会话由服务端维护，
 
 - 客户端不必为 Groot 写专用 SDK，直接用 OpenAI 官方 SDK 接入。
 - 参数命名、返回值结构、鉴权方式、错误结构在一套体系内统一，减少跨系统对接时的理解成本。
-- Groot 特有的能力（服务端会话、Agent 选择、无状态图片解析、定时任务、会话管理）以扩展字段与扩展接口的形式保留，不与 OpenAI 规范冲突。
+- Groot 特有的能力（服务端会话、Agent 选择、无状态图片解析、会话管理）以扩展字段与扩展接口的形式保留，不与 OpenAI 规范冲突。
 
 ### 1.2 能力清单
 
@@ -30,7 +30,6 @@ Groot 在对话上有一项 OpenAI 没有的能力：会话由服务端维护，
 | 图片解析 | `POST /image/understanding`，无状态图片转文字 |
 | 会话管理 | `/sess/*` 系列，会话详情、历史、检索、改名、删除 |
 | 任务查询与控制 | `/chat/status/*`、`/chat/{sid}`、`/chat/{sid}/{cid}`、`/chat/{sid}/{cid}/stop` |
-| 定时任务 | `/schedule/*` 系列 |
 | Bearer 鉴权 | 标准 `Authorization: Bearer <API Key>` |
 | OpenAI 错误体 | 全部接口的失败响应统一为 `{"error": {...}}` 结构 |
 | Web 界面自用 | Web 界面沿用 Cookie 会话，调用同一批接口 |
@@ -57,13 +56,6 @@ Groot 在对话上有一项 OpenAI 没有的能力：会话由服务端维护，
 | `/sess/{sid}` | DELETE | `delete` | 会话删除 |
 | `/sess/history` | GET | `history` | 会话列表 |
 | `/sess/search` | GET | `session` | 会话检索 |
-| `/schedule/` | GET | `schedule` | 定时任务列表 |
-| `/schedule/{id}` | GET | `schedule` | 定时任务详情 |
-| `/schedule/{id}` | DELETE | `schedule` | 定时任务删除 |
-| `/schedule/{id}/disable` | POST | `schedule` | 停用 |
-| `/schedule/{id}/enable` | POST | `schedule` | 启用 |
-| `/schedule/{id}/archive` | POST | `schedule` | 归档 |
-| `/schedule/{id}/history` | GET | `schedule` | 执行历史 |
 | `/web/health` | GET | 无 | 健康检查，免鉴权 |
 
 `/web/*` 下的界面专用路由保持 Cookie 会话鉴权，与会话相关的接口共用与对外接口相同的 handler。
@@ -98,7 +90,7 @@ Authorization: Bearer <API Key>
 |---|---|---|
 | `POST /chat/completions` | 请求体 `user` | OpenAI 标准字段，由对话 handler 读取 |
 | `/sess/*`、`/chat/*`（`/chat/completions` 除外） | 请求头 `user` | 这些接口在 OpenAI 中没有对应路由，且多数是 `GET`/`DELETE`，没有请求体；沿用 Groot 原有的「标识走请求头」方式，只把名字从 `X-User-ID` 改为 `user` |
-| `/audio/*`、`/image/understanding`、`/schedule/*` | 不使用 | 这些接口不关联会话归属 |
+| `/audio/*`、`/image/understanding` | 不使用 | 这些接口不关联会话归属 |
 
 ```
 POST /chat/completions
@@ -110,7 +102,7 @@ user: u_10086
 
 取值限字母、数字、下划线、连字符，长度 1..64，与既有的标识校验规则一致。中间件从请求头读出并注入上下文；`/chat/completions` 的 handler 在读请求体后自行覆盖该值。
 
-会话类 handler 在缺少或非法时报 400 `invalid_request`，`param` 为 `user`，与既有逻辑一致；`/audio/*`、`/image/understanding`、`/schedule/*` 不读该值。Web Cookie 调用方视为管理员，`user` 可以缺省，会话归属不受限制。
+会话类 handler 在缺少或非法时报 400 `invalid_request`，`param` 为 `user`，与既有逻辑一致；`/audio/*`、`/image/understanding` 不读该值。Web Cookie 调用方视为管理员，`user` 可以缺省，会话归属不受限制。
 
 #### 1.3.4 错误响应
 
@@ -145,7 +137,6 @@ user: u_10086
 | 403 | `permission_error` | `tenant_not_bound` | API Key 未绑定租户，无法确定会话归属 |
 | 404 | `invalid_request_error` | `session_not_found` | 会话不存在或不属于当前调用方 |
 | 404 | `invalid_request_error` | `task_not_found` | 对话 ID 不存在 |
-| 404 | `invalid_request_error` | `schedule_not_found` | 定时任务不存在 |
 | 409 | `invalid_request_error` | `chat_limit_exceeded` | 同一会话已有对话正在执行 |
 | 409 | `invalid_request_error` | `chat_still_running` | 会话仍在执行，暂不能删除或改名 |
 | 413 | `invalid_request_error` | `file_too_large` | 上传文件超过单文件上限或附件总体积上限 |
@@ -153,7 +144,6 @@ user: u_10086
 | 499 | `invalid_request_error` | `client_closed_request` | 调用方在拿到响应前放弃请求 |
 | 500 | `api_error` | `internal_error` | 服务端内部错误 |
 | 502 | `api_error` | `upstream_error` | 上游模型服务返回错误 |
-| 503 | `api_error` | `schedule_unavailable` | 定时任务服务不可用或未启用 |
 
 流式响应中出错时，HTTP 状态码保持 200，错误以 SSE 事件下发：
 
@@ -575,8 +565,6 @@ user: u_10086
 
 `/sess/search` 在 `q` 为空时返回空结果，此时不校验 `user`。
 
-`/schedule/*` 不关联会话归属，不要求 `user`。
-
 ### 1.10 Web 界面接口
 
 Web 界面端点保持 Cookie 会话鉴权，路径与用途不变：
@@ -602,7 +590,7 @@ Web 界面端点保持 Cookie 会话鉴权，路径与用途不变：
 
 | 位置 | 职责 |
 |---|---|
-| `internal/api/router.go` | 路由注册：`/chat/completions`、`/models`、`/audio/*`、`/image/understanding`、`/sess/*`、`/chat/*`、`/schedule/*` |
+| `internal/api/router.go` | 路由注册：`/chat/completions`、`/models`、`/audio/*`、`/image/understanding`、`/sess/*`、`/chat/*` |
 | `internal/api/handler/chat.go` | 对话补全：解析请求、组装任务、流式与非流式两条输出路径 |
 | `internal/api/handler/chat_req.go` | 请求解析：`messages` 与内容片段到 `agent.Task` 的转换 |
 | `internal/api/errbody/errbody.go` | OpenAI 错误体构造与写出，handler 与 middleware 共用 |
@@ -655,7 +643,7 @@ Web 界面端点保持 Cookie 会话鉴权，路径与用途不变：
 
 - 移除 `POST /chat`，由 `POST /chat/completions` 取代，旧路径不做兼容映射。
 - 新增 `GET /models`（对外），返回 OpenAI 列表格式。原 `/web/models` 的配置管理接口不变。
-- `/audio/transcriptions`、`/audio/speech`、`/image/understanding`、`/sess/*`、`/schedule/*`、`/chat/status/*` 路径不变。
+- `/audio/transcriptions`、`/audio/speech`、`/image/understanding`、`/sess/*`、`/chat/status/*` 路径不变。
 
 **认证**
 
@@ -685,7 +673,7 @@ Web 界面端点保持 Cookie 会话鉴权，路径与用途不变：
 - `/audio/transcriptions` 移除 `model` 回显，改为原样透传上游响应体与 `Content-Type`。
 - `/audio/speech` 移除响应头 `X-Model-Name`。
 - 流式 chunk 的 `usage` 在未开启 `stream_options.include_usage` 时为 `null`，此前每个 chunk 都带 `"usage":null` 且末尾无条件下发用量 chunk。
-- 全部错误响应改为 OpenAI 信封（`status`/`message` 两字段的结构不再出现），包括限流中间件的 429、鉴权中间件的 401/403、`/sess/*` 与 `/schedule/*` 的错误，以及 `/web/*` 下的界面专用端点。`middleware/websession.go` 的未登录 401 与 `middleware/auth.go` 的 401 合并为同一构造。
+- 全部错误响应改为 OpenAI 信封（`status`/`message` 两字段的结构不再出现），包括限流中间件的 429、鉴权中间件的 401/403、`/sess/*` 的错误，以及 `/web/*` 下的界面专用端点。`middleware/websession.go` 的未登录 401 与 `middleware/auth.go` 的 401 合并为同一构造。
 
 **逻辑**
 
@@ -741,7 +729,6 @@ Web 界面端点保持 Cookie 会话鉴权，路径与用途不变：
 | 非流式执行失败 | 200 + `finish_reason: "error"` + `message.error` | 与流式路径的「流内含错误事件」对称；HTTP 层已经完整返回，用 5xx 会让 SDK 抛异常而丢失会话 ID |
 | `/image/understanding` 的响应 | 保留 `text`/`model`/`usage` | 该路由在 OpenAI 中没有对应项，按「OpenAI 没有的接口保持 Groot 原接口」处理 |
 | `/image/understanding` 的 `model` 位置 | 请求体 | 虽然接口本身保留，但参数名与位置对齐 OpenAI 的 `model` |
-| `/schedule/*` 的错误体 | 改为 OpenAI 信封 | 用户要求这些接口「验证方式和参数名要和 OpenAI 保持一致」，错误体属于验/返回方式 |
 | Web 端「认证请求头名」 | 整块移除 | Bearer 是唯一定式，没有可配置的请求头名 |
 | 错误信封的适用范围 | 全部接口，含 `/web/*` 与中间件 | 两套错误体意味着前端与客户端都要写两套解析；`/web/*` 只改变错误体，不影响其 Cookie 鉴权与路径 |
 | 错误体的放置位置 | `internal/api/errbody` | handler 与 middleware 都要用；放在 handler 下会让 middleware 反向依赖 handler |
@@ -751,3 +738,7 @@ Web 界面端点保持 Cookie 会话鉴权，路径与用途不变：
 | 非流式无正文时的兜底 | 沿用「任务执行完成，但未获得明确结果」 | 该文本同时写入 `Task.Result`，两条路径必须同源；单独改聚合器会让响应与对话记录分叉 |
 | Web 朗读音色为空 | 界面提示先填写，不发请求 | 服务端不再为对外接口提供默认音色；服务端按入口区分默认值是隐藏的第二套规则 |
 | Web 转录的 `response_format` | 固定 `json` | 界面按 `{"text": "..."}` 解析，透传语义下必须显式要求 JSON |
+
+### 2.4 移除 Agent 定时任务层（2026-12-05）
+
+- 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。

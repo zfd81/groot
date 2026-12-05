@@ -20,7 +20,7 @@ const form = ref({ name: '', tenant_id: '', expires_in: '1y', permissions: ['all
 const formCardEl = ref<HTMLElement | null>(null)
 
 const expiresOptions = ['1d', '7d', '1mo', '6mo', '1y', '10y'] as const
-const permissionOptions = ['chat', 'status', 'detail', 'history', 'session', 'delete', 'schedule', 'all'] as const
+const permissionOptions = ['chat', 'status', 'detail', 'history', 'session', 'delete', 'all'] as const
 
 // 行内查看面板：openKeyId 为当前展开的 Key id（空串 = 未展开），
 // 同一时刻最多展开一个，且与创建表单互斥。处于 v-for 内，用函数 ref。

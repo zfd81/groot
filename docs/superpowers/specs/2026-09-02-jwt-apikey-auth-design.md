@@ -26,7 +26,7 @@ API Key 的元数据保存在数据库中，管理员通过 Web 界面的系统�
 - 创建 Key 时指定：名称（唯一）、过期时间（1天 / 7天 / 1个月 / 半年 / 1年 / 10年，自创建时刻起算）、权限范围（多选）。
 - Key 创建后不可编辑；需要变更时删除重建（保证还原出的 JWT 恒等于最初签发的那个）。
 - 删除即吊销：删除数据库行后，调用方手中的 JWT 虽验签仍通过，但因 `jti` 反查不到而被拒绝。
-- 权限模型：权限点为 `chat`、`status`、`detail`、`history`、`session`、`schedule`、`all`，请求路径到权限点的映射关系见中间件 `getRequiredPermission`。
+- 权限模型：权限点为 `chat`、`status`、`detail`、`history`、`session`、`delete`、`all`，请求路径到权限点的映射关系见中间件 `getRequiredPermission`。
 
 ### 1.3 配置设计
 
@@ -149,3 +149,7 @@ Go 单元测试：
 - 调整：认证中间件从"遍历配置列表比对明文 Key"改为"JWT 验签 + 数据库反查吊销状态"；`caller`、限流、路径→权限点映射逻辑保持原有行为。
 - 调整：API Key 从可随时改配置变为创建后不可编辑（删除重建代替修改）。
 - Web Cookie 登录体系无变化。
+
+### 2.2 移除 Agent 定时任务层（2026-12-05）
+
+- 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。

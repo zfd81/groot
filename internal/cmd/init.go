@@ -65,7 +65,7 @@ func RunInit(homeDir string) error {
 	}
 
 	// 创建子目录：默认 Agent 的定义目录（agents/groot/ 及其 mcp/、skills/）与日志目录。
-	// memory / schedules / cluster 等运行时数据在数据库（SQLite/MySQL/PG）中，不对应目录。
+	// memory / cluster 等运行时数据在数据库（SQLite/MySQL/PG）中，不对应目录。
 	// Python 插件布局（plugins/）由 `groot plugins init` 负责。
 	grootDir := filepath.Join(agentdir.AgentsDir, agentdir.MainAgentName)
 	subDirs := []string{

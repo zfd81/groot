@@ -25,10 +25,9 @@ type Bootstrap struct {
 	Security SecurityBootstrap `yaml:"security,omitempty"`
 }
 
-// ScheduleBootstrap 调度器的构造参数。enabled 开关在配置表中。
+// ScheduleBootstrap 调度器的构造参数。
 type ScheduleBootstrap struct {
-	MaxConcurrentTasks int    `yaml:"max_concurrent_tasks,omitempty"`
-	SyncInterval       string `yaml:"sync_interval,omitempty"`
+	MaxConcurrentTasks int `yaml:"max_concurrent_tasks,omitempty"`
 }
 
 // SecurityBootstrap 只承载限流空闲桶的回收周期（后台协程的定时参数）。
@@ -85,9 +84,6 @@ func applyBootstrapDefaults(b *Bootstrap) {
 
 	if b.Schedule.MaxConcurrentTasks == 0 {
 		b.Schedule.MaxConcurrentTasks = 3
-	}
-	if b.Schedule.SyncInterval == "" {
-		b.Schedule.SyncInterval = "30s"
 	}
 
 	if b.Security.RateLimit.CleanupInterval == "" {

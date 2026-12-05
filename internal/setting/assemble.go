@@ -3,7 +3,7 @@
 // config.Config，供 api.NewServer 等按整体接收配置的构造路径使用。
 //
 // 这是启动时的一次快照。业务项的在线生效不经过它 —— 限流参数经
-// RateLimiter.Reconfigure、调度开关经门控读表。
+// RateLimiter.Reconfigure。
 package setting
 
 import (
@@ -32,7 +32,7 @@ func (s *Settings) AssembleConfig(ctx context.Context) (*config.Config, error) {
 		React:      rt.React,
 		SubAgent:   rt.SubAgent,
 		Attachment: rt.Attachment,
-		Schedule:   rt.Schedule,
+		Schedule:   config.ScheduleConfig{MaxConcurrentTasks: s.static.Schedule.MaxConcurrentTasks},
 		Security: config.SecurityConfig{
 			Auth:      auth,
 			RateLimit: rt.RateLimit,

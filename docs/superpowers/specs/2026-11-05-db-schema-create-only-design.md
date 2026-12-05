@@ -10,8 +10,8 @@ Groot 启动时在目标数据库上建立运行所需的全部表结构。建�
 
 ### 1.2 能力清单
 
-1. 启动时按方言（SQLite / MySQL / PostgreSQL）执行各自的建表语句，建出 12 张表：
-   `cluster_members`、`schedule_tasks`、`schedule_executions`、`memory_sessions`、`memory_chats`、`shared_resources`、`users`、`models`、`settings`、`api_keys`、`cluster_messages`、`cluster_message_consumers`。
+1. 启动时按方言（SQLite / MySQL / PostgreSQL）执行各自的建表语句，建出 10 张表：
+   `cluster_members`、`memory_sessions`、`memory_chats`、`shared_resources`、`users`、`models`、`settings`、`api_keys`、`cluster_messages`、`cluster_message_consumers`。
 2. 表上的索引随建表语句一并建立：SQLite / PostgreSQL 用独立的 `CREATE INDEX IF NOT EXISTS`，MySQL 用 `CREATE TABLE` 内的 `KEY` / `UNIQUE KEY` 子句。
 3. 建表幂等：表与索引已存在时跳过，重复启动不改动已有数据，也不报错。
 4. 不含任何修改既有表结构或既有数据的语句——没有 `ALTER TABLE ADD COLUMN`，没有 `DROP INDEX`，没有针对历史结构的探测，没有对历史记录的回填。
@@ -100,3 +100,7 @@ func Migrate(db *sqlx.DB, dialect Dialect) error {
 - 调整：`Migrate` 恢复为只执行建表语句。带旧结构的开发库按 1.4 手工删除后重建。
 - 移除：依赖补列与回填行为的测试（`parent_chat_migration_test.go`、`root_chat_migration_test.go`、`example_parent_chat_integration_test.go`）。
 - 新增：测试 `TestDDLStatements_MemoryChatsRelationColumnsAndIndex`、`TestMigrate_FreshDBHasMemoryChatsRelationColumnsAndIndex`、`TestMigrate_LeavesExistingTableStructureUntouched`、`TestMigrate_LeavesExistingRowsUntouched`。
+
+### 2.4 移除 Agent 定时任务层（2026-12-05）
+
+- 移除：`/schedule` 接口、`schedule` 权限点、定时任务表与内置调度工具。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。

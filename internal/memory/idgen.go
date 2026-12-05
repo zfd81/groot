@@ -17,7 +17,7 @@ func GenerateSessionID() string {
 	return fmt.Sprintf("%s_%s", ts, random)
 }
 
-// GenerateChatID 生成对话ID，所有来源（接口顶层对话、委派执行、定时任务）共用。
+// GenerateChatID 生成对话ID，所有来源（接口顶层对话、委派执行）共用。
 // 格式: {YYYYMMDDHHMMSSmmm}_{base36x4}，共 22 个字符；时间为本地时区、精确到毫秒。
 // 同一进程内严格不重复，机制见 chatIDGenerator.next；夏令时回拨使本地时间重复的那一小时除外，见设计文档 1.4.2。
 func GenerateChatID() string {

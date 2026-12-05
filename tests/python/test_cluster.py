@@ -60,7 +60,6 @@ def _create_cluster_config(home: str, port: int) -> None:
         # 认证始终开启（新 JWT API Key 机制）；集群用例只访问免认证端点
         "security": {"auth": {"secret": TEST_AUTH_SECRET}},
         "memory": {"history_window": 20},
-        "schedule": {"enabled": False, "max_concurrent_tasks": 10, "sync_interval": "30s"},
         "logging": {"level": "info", "format": "console", "output": ["stdout"]},
         "attachment": {"max_size": 50, "max_total_size": 100, "max_count": 10,
                        "allowed_types": ["txt"]},

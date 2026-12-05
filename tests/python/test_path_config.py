@@ -5,7 +5,7 @@
 - 固定目录（不可配置，位于 GROOT_HOME 下）：agents/（每个 Agent 一个子目录，含 agent.md、skills/、mcp/）、logs（默认）
 - 默认 Agent 的目录 agents/groot/（含 agent.md、skills/、mcp/）缺失时由服务启动自动创建
 - 可配置目录：logging.file.directory（支持相对/绝对路径；相对路径相对于 GROOT_HOME）
-- 业务数据（模型/记忆/调度/集群等）全部存数据库 {GROOT_HOME}/groot.db，无目录配置
+- 业务数据（模型/记忆/集群等）全部存数据库 {GROOT_HOME}/groot.db，无目录配置
 
 绝对路径测试目录：tests/abs_path_test/
 """
@@ -265,7 +265,7 @@ PATH_RESOLUTION_RULES = """
      - 相对路径 "logs" -> {GROOT_HOME}/logs
      - 绝对路径 "/var/log" -> /var/log
 
-3. 业务数据（模型/记忆/调度/集群成员等）全部存数据库：
+3. 业务数据（模型/记忆/集群成员等）全部存数据库：
    - SQLite 文件位置固定为 {GROOT_HOME}/groot.db
 
 测试示例：

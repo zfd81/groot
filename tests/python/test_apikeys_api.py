@@ -9,7 +9,7 @@ GET /web/apikeys/:id/token 任意次重取结果都应与创建时返回的 toke
 - tenant：TrimSpace 后非空、≤64 字符、仅字母/数字/下划线/短横线 → 违反 400 invalid_tenant
 - expires_in：仅 1d/7d/1mo/6mo/1y/10y → 非法 400 invalid_expires_in
 - permissions：非空且都在 ValidPermissions（chat/status/detail/history/
-  session/delete/schedule/all）内 → 违反 400 invalid_permissions
+  session/delete/all）内 → 违反 400 invalid_permissions
 - 名称重复 → 409 invalid_request
 - token/delete 目标 id 不存在 → 404 not_found
 

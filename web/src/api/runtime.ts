@@ -36,17 +36,12 @@ export interface RateLimitSettings {
   default_concurrency: number // 每个调用方，0 表示不限制
 }
 
-export interface ScheduleSettings {
-  enabled: boolean // 是否允许在对话中创建定时任务
-}
-
 export interface RuntimeSettings {
   memory: MemorySettings
   react: ReactSettings
   subagent: SubAgentSettings
   attachment: AttachmentSettings
   rate_limit: RateLimitSettings
-  schedule: ScheduleSettings
 }
 
 // 取值边界，与后端 internal/setting/runtime.go 中的常量保持一致。
@@ -86,7 +81,6 @@ export function defaultRuntimeSettings(): RuntimeSettings {
       default_qps: 10,
       default_concurrency: 5,
     },
-    schedule: { enabled: false },
   }
 }
 
@@ -121,7 +115,6 @@ export function cloneRuntimeSettings(s: RuntimeSettings): RuntimeSettings {
       default_qps: s.rate_limit.default_qps,
       default_concurrency: s.rate_limit.default_concurrency,
     },
-    schedule: { enabled: s.schedule.enabled },
   }
 }
 

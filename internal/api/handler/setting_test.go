@@ -398,7 +398,7 @@ func TestSettingHandler_PutVoiceTrimsModel(t *testing.T) {
 // 业务项的基准层是代码默认值。
 func runtimeBoot() config.Bootstrap {
 	return config.Bootstrap{
-		Schedule: config.ScheduleBootstrap{MaxConcurrentTasks: 3, SyncInterval: "30s"},
+		Schedule: config.ScheduleBootstrap{MaxConcurrentTasks: 3},
 		Security: config.SecurityBootstrap{
 			RateLimit: config.RateLimitBootstrap{CleanupInterval: "1m"},
 		},
@@ -408,11 +408,6 @@ func runtimeBoot() config.Bootstrap {
 // validRateLimit 返回一份合法的限流分区，供请求体字面量复用。
 func validRateLimit() *types.RateLimitSettings {
 	return &types.RateLimitSettings{Enabled: true, DefaultQPS: 50, DefaultConcurrency: 20}
-}
-
-// validSchedule 返回一份合法的调度分区（关闭），供请求体字面量复用。
-func validSchedule() *types.ScheduleSettings {
-	return &types.ScheduleSettings{Enabled: false}
 }
 
 // newRuntimeHandlerForTest 建一个带 bootstrap 静态层、真实配置表与真实限流器的 handler。
@@ -476,7 +471,6 @@ func TestSettingHandler_PutRuntimeThenGet(t *testing.T) {
 		SubAgent:   types.SubAgentSettings{MaxConcurrency: 4, ExecTimeout: "10m", MaxTaskLength: 4000, MaxResultLength: 9000},
 		Attachment: types.AttachmentSettings{MaxSize: 20, MaxTotalSize: 80, MaxCount: 8, AllowedTypes: []string{".jpg"}},
 		RateLimit:  validRateLimit(),
-		Schedule:   validSchedule(),
 	}
 	raw, _ := json.Marshal(body)
 	rc := callJSON(h.PutRuntime, consts.MethodPut, string(raw), nil)
@@ -513,7 +507,6 @@ func TestSettingHandler_PutRuntimeAppliesMaxConcurrency(t *testing.T) {
 		SubAgent:   types.SubAgentSettings{MaxConcurrency: 9, ExecTimeout: "5m", MaxTaskLength: 3000, MaxResultLength: 8000},
 		Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5, AllowedTypes: []string{}},
 		RateLimit:  validRateLimit(),
-		Schedule:   validSchedule(),
 	}
 	raw, _ := json.Marshal(body)
 	rc := callJSON(h.PutRuntime, consts.MethodPut, string(raw), nil)
@@ -553,7 +546,6 @@ func TestSettingHandler_PutRuntimeWithoutRegistry(t *testing.T) {
 		SubAgent:   types.SubAgentSettings{MaxConcurrency: 6, ExecTimeout: "5m", MaxTaskLength: 3000, MaxResultLength: 8000},
 		Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5, AllowedTypes: []string{}},
 		RateLimit:  validRateLimit(),
-		Schedule:   validSchedule(),
 	}
 	raw, _ := json.Marshal(body)
 	if rc := callJSON(h.PutRuntime, consts.MethodPut, string(raw), nil); rc.Response.StatusCode() != 200 {
@@ -573,7 +565,6 @@ func TestSettingHandler_PutRuntimeRejectsOutOfRange(t *testing.T) {
 				MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5},
 			RateLimit:  validRateLimit(),
-			Schedule:   validSchedule(),
 		}},
 		{"步超时为 0", types.RuntimeSettingsPayload{
 			Memory: types.MemorySettings{HistoryWindow: 10},
@@ -582,7 +573,6 @@ func TestSettingHandler_PutRuntimeRejectsOutOfRange(t *testing.T) {
 				MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5},
 			RateLimit:  validRateLimit(),
-			Schedule:   validSchedule(),
 		}},
 		{"exec_timeout 非法", types.RuntimeSettingsPayload{
 			Memory: types.MemorySettings{HistoryWindow: 10},
@@ -591,7 +581,6 @@ func TestSettingHandler_PutRuntimeRejectsOutOfRange(t *testing.T) {
 				MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5},
 			RateLimit:  validRateLimit(),
-			Schedule:   validSchedule(),
 		}},
 		{"附件单文件上限为 0", types.RuntimeSettingsPayload{
 			Memory: types.MemorySettings{HistoryWindow: 10},
@@ -600,7 +589,6 @@ func TestSettingHandler_PutRuntimeRejectsOutOfRange(t *testing.T) {
 				MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 0, MaxTotalSize: 50, MaxCount: 5},
 			RateLimit:  validRateLimit(),
-			Schedule:   validSchedule(),
 		}},
 	}
 	for _, tc := range cases {
@@ -627,7 +615,6 @@ func TestSettingHandler_PutRuntimeRejectsMaxConcurrencyOutOfRange(t *testing.T) 
 			SubAgent:   types.SubAgentSettings{MaxConcurrency: n, ExecTimeout: "5m", MaxTaskLength: 3000, MaxResultLength: 8000},
 			Attachment: types.AttachmentSettings{MaxSize: 10, MaxTotalSize: 50, MaxCount: 5, AllowedTypes: []string{}},
 			RateLimit:  validRateLimit(),
-			Schedule:   validSchedule(),
 		}
 		raw, _ := json.Marshal(body)
 		rc := callJSON(h.PutRuntime, consts.MethodPut, string(raw), nil)
@@ -753,7 +740,6 @@ func runtimeSections() map[string]string {
 		"subagent":   `"subagent":{"max_concurrency":4,"exec_timeout":"5m","max_task_length":3000,"max_result_length":8000}`,
 		"attachment": `"attachment":{"max_size":10,"max_total_size":50,"max_count":5,"allowed_types":[]}`,
 		"rate_limit": `"rate_limit":{"enabled":true,"global_qps":0,"global_concurrency":0,"default_qps":50,"default_concurrency":20}`,
-		"schedule":   `"schedule":{"enabled":false}`,
 	}
 }
 
@@ -788,53 +774,27 @@ func joinSections(secs map[string]string) string {
 	return "{" + strings.Join(parts, ",") + "}"
 }
 
-// TestSettingHandler_PutRuntimeScheduleEnabled 验证调度开关经接口往返后保持。
-func TestSettingHandler_PutRuntimeScheduleEnabled(t *testing.T) {
+// TestSettingHandler_RuntimePayloadHasNoSchedule 验证 /web/settings/runtime
+// 的响应不再携带 schedule 分区；旧客户端提交多出的 schedule 字段被忽略。
+func TestSettingHandler_RuntimePayloadHasNoSchedule(t *testing.T) {
 	h := newRuntimeHandlerForTest(t)
 
 	rc := callJSON(h.GetRuntime, consts.MethodGet, "", nil)
-	var cur types.RuntimeSettingsPayload
-	if err := json.Unmarshal(rc.Response.Body(), &cur); err != nil {
-		t.Fatalf("解析响应: %v", err)
-	}
-	if cur.Schedule == nil {
-		t.Fatal("GET 响应应总是携带 schedule 分区")
-	}
-	cur.Schedule.Enabled = true
-	body, err := json.Marshal(cur)
-	if err != nil {
-		t.Fatalf("序列化请求: %v", err)
-	}
-
-	rc = callJSON(h.PutRuntime, consts.MethodPut, string(body), nil)
 	if rc.Response.StatusCode() != 200 {
-		t.Fatalf("PutRuntime status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+		t.Fatalf("GET status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	if strings.Contains(string(rc.Response.Body()), `"schedule"`) {
+		t.Errorf("响应不应携带 schedule 分区，得到 %s", rc.Response.Body())
 	}
 
-	rc = callJSON(h.GetRuntime, consts.MethodGet, "", nil)
-	var out types.RuntimeSettingsPayload
-	if err := json.Unmarshal(rc.Response.Body(), &out); err != nil {
-		t.Fatalf("解析回读响应: %v", err)
+	// 旧客户端仍可能带上 schedule：多出的字段应被 JSON 解码忽略，保存照常成功。
+	body := runtimeBodyWith(`"schedule":{"enabled":true}`)
+	rc = callJSON(h.PutRuntime, consts.MethodPut, body, nil)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("PUT status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
 	}
-	if out.Schedule == nil || !out.Schedule.Enabled {
-		t.Errorf("schedule.enabled 回读应为 true，得到 %+v", out.Schedule)
-	}
-}
-
-// TestSettingHandler_PutRuntimeRejectsMissingSchedule 验证不带 schedule 分区的请求被拒绝，
-// 否则旧客户端保存任意一项都会把调度工具静默关掉。
-func TestSettingHandler_PutRuntimeRejectsMissingSchedule(t *testing.T) {
-	h := newRuntimeHandlerForTest(t)
-
-	// 带合法 rate_limit、不带 schedule
-	body := runtimeBodyWithout("schedule")
-	rc := callJSON(h.PutRuntime, consts.MethodPut, body, nil)
-	if rc.Response.StatusCode() != 400 {
-		t.Fatalf("status=%d, want 400，body=%s", rc.Response.StatusCode(), rc.Response.Body())
-	}
-	assertEnvelopeError(t, rc, 400, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
-	if !strings.Contains(string(rc.Response.Body()), "schedule") {
-		t.Errorf("响应应指明缺少 schedule 分区，得到 %s", rc.Response.Body())
+	if strings.Contains(string(rc.Response.Body()), `"schedule"`) {
+		t.Errorf("响应不应携带 schedule 分区，得到 %s", rc.Response.Body())
 	}
 }
 

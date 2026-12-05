@@ -141,8 +141,8 @@ func TestAuth_RevokedToken(t *testing.T) {
 // TestAuth_PermissionDenied Key 无所需权限点返回 403。
 func TestAuth_PermissionDenied(t *testing.T) {
 	m, _, _, token := newTestMiddleware(t)
-	// 预置 Key 只有 chat+history，访问 /schedule 需要 schedule 权限
-	rc := serveAuth(m, consts.MethodGet, "/schedule", func(rc *app.RequestContext) {
+	// 预置 Key 只有 chat+history，DELETE /sess/x 需要 delete 权限
+	rc := serveAuth(m, consts.MethodDelete, "/sess/x", func(rc *app.RequestContext) {
 		rc.Request.Header.Set("Authorization", "Bearer "+token)
 	})
 	if rc.Response.StatusCode() != 403 {
@@ -165,11 +165,34 @@ func TestAuth_AllPermission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
-	rc := serveAuth(m, consts.MethodGet, "/schedule", func(rc *app.RequestContext) {
+	rc := serveAuth(m, consts.MethodDelete, "/sess/x", func(rc *app.RequestContext) {
 		rc.Request.Header.Set("Authorization", "Bearer "+token)
 	})
 	if code := rc.Response.StatusCode(); code == 401 || code == 403 {
 		t.Fatalf("all permission should pass, got %d", code)
+	}
+}
+
+// TestAuth_UnknownSchedulePermissionStillAuthenticates 已有 Key 带已移除的权限点时，
+// 认证照常通过，只是不满足任何具体权限点。
+func TestAuth_UnknownSchedulePermissionStillAuthenticates(t *testing.T) {
+	m, keys, _, _ := newTestMiddleware(t)
+	k := &repo.APIKey{
+		ID: "20261205120001", Name: "legacy", Permissions: []string{"schedule"},
+		ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now(),
+	}
+	if err := keys.Create(context.Background(), k); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	token, err := auth.Sign(k, testSecret)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	rc := serveAuth(m, consts.MethodGet, "/sess/history", func(rc *app.RequestContext) {
+		rc.Request.Header.Set("Authorization", "Bearer "+token)
+	})
+	if rc.Response.StatusCode() != 403 {
+		t.Fatalf("status = %d, want 403（认证通过但无 history 权限）", rc.Response.StatusCode())
 	}
 }
 
@@ -372,7 +395,7 @@ func TestGetRequiredPermission(t *testing.T) {
 		{"/chat/x/y", consts.MethodGet, "detail"},
 		{"/sess/history", consts.MethodGet, "history"},
 		{"/sess/x", consts.MethodGet, "session"},
-		{"/schedule/1", consts.MethodDelete, "schedule"},
+		{"/schedule/1", consts.MethodDelete, "all"},
 		{"/unknown", consts.MethodGet, "all"},
 	}
 	for _, tt := range tests {

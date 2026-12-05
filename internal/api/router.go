@@ -44,7 +44,6 @@ func RegisterRoutes(h *server.Hertz,
 	toolsH *handler.ToolsHandler,
 	modelsH *handler.ModelsHandler,
 	modelsPublicH *handler.ModelsPublicHandler,
-	scheduleH *handler.ScheduleHandler,
 	webAuthH *handler.WebAuthHandler,
 	apiKeysH *handler.APIKeysHandler,
 	clusterH *handler.ClusterHandler,
@@ -169,16 +168,4 @@ func RegisterRoutes(h *server.Hertz,
 	apiGroup.PATCH("/sess/:sid", sessionH.RenameSession)
 	apiGroup.GET("/sess/history", sessionH.ListSessions)
 	apiGroup.GET("/sess/search", sessionH.SearchSessions)
-
-	// Schedule endpoints
-	if scheduleH != nil {
-		scheduleGroup := apiGroup.Group("/schedule")
-		scheduleGroup.GET("/", scheduleH.List)
-		scheduleGroup.GET("/:id", scheduleH.Get)
-		scheduleGroup.DELETE("/:id", scheduleH.Delete)
-		scheduleGroup.POST("/:id/disable", scheduleH.Disable)
-		scheduleGroup.POST("/:id/enable", scheduleH.Enable)
-		scheduleGroup.POST("/:id/archive", scheduleH.Archive)
-		scheduleGroup.GET("/:id/history", scheduleH.History)
-	}
 }

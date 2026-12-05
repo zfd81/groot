@@ -14,9 +14,7 @@ import (
 // 业务项的基准层是代码默认值。
 func staticCfg() config.Bootstrap {
 	return config.Bootstrap{
-		Schedule: config.ScheduleBootstrap{
-			MaxConcurrentTasks: 5, SyncInterval: "30s",
-		},
+		Schedule: config.ScheduleBootstrap{MaxConcurrentTasks: 5},
 		Security: config.SecurityBootstrap{
 			RateLimit: config.RateLimitBootstrap{CleanupInterval: "5m"},
 		},
@@ -46,10 +44,6 @@ func TestRuntime_EmptyTableUsesDefaults(t *testing.T) {
 	wantRL.CleanupInterval = "5m" // 回收周期来自 bootstrap
 	if got.RateLimit != wantRL {
 		t.Errorf("RateLimit = %+v, want %+v", got.RateLimit, wantRL)
-	}
-	wantSched := config.ScheduleConfig{Enabled: false, MaxConcurrentTasks: 5, SyncInterval: "30s"}
-	if got.Schedule != wantSched {
-		t.Errorf("Schedule = %+v, want %+v（Enabled 默认关闭，其余来自 bootstrap）", got.Schedule, wantSched)
 	}
 }
 
@@ -87,7 +81,6 @@ func TestRuntime_DirtyValueFallsBack(t *testing.T) {
 	f.data[key("global", "", KeyReactMaxIterations)] = "abc"
 	f.data[key("global", "", KeySubAgentExecTimeout)] = "5 分钟"
 	f.data[key("global", "", KeyAttachmentAllowedTypes)] = "not-json"
-	f.data[key("global", "", KeyScheduleEnabled)] = "maybe"
 
 	got, err := s.Runtime(context.Background())
 	if err != nil {
@@ -101,9 +94,6 @@ func TestRuntime_DirtyValueFallsBack(t *testing.T) {
 	}
 	if len(got.Attachment.AllowedTypes) != 0 {
 		t.Errorf("AllowedTypes = %v, want 保持默认的空", got.Attachment.AllowedTypes)
-	}
-	if got.Schedule.Enabled {
-		t.Error("Schedule.Enabled 脏数据应退回默认值 false")
 	}
 }
 
@@ -190,7 +180,6 @@ func validCfg() RuntimeSettings {
 		SubAgent:   config.SubAgentConfig{MaxConcurrency: 3, ExecTimeout: "5m", MaxTaskLength: 5000, MaxResultLength: 8000, MaxDepth: 3},
 		Attachment: config.AttachmentConfig{MaxSize: 50, MaxTotalSize: 100, MaxCount: 10},
 		RateLimit:  config.RateLimitConfig{Enabled: true, DefaultQPS: 100, DefaultConcurrency: 10},
-		Schedule:   config.ScheduleConfig{Enabled: false},
 	}
 }
 
@@ -375,55 +364,17 @@ func TestRuntimeSettings_RowsIncludeRateLimit(t *testing.T) {
 	}
 }
 
-// TestRuntime_ScheduleEnabledRoundTrip 验证调度开关经配置表往返后保持，
-// 尤其是开启：基准值是代码默认的 false，true 必须能写进表并读回。
-func TestRuntime_ScheduleEnabledRoundTrip(t *testing.T) {
-	s := New(staticCfg(), newFakeRepo())
-	ctx := context.Background()
-
-	cur, err := s.Runtime(ctx)
-	if err != nil {
-		t.Fatalf("Runtime: %v", err)
+// TestSetRuntime_DoesNotWriteSchedule 验证调度开关已不属于运行时配置：
+// 整体保存不再写入 schedule.enabled 行，表内已有的该行也不会被改写。
+func TestSetRuntime_DoesNotWriteSchedule(t *testing.T) {
+	f := newFakeRepo()
+	f.data[key("global", "", "schedule.enabled")] = "true"
+	s := New(staticCfg(), f)
+	if err := s.SetRuntime(context.Background(), validCfg()); err != nil {
+		t.Fatalf("SetRuntime: %v", err)
 	}
-	if cur.Schedule.Enabled {
-		t.Fatalf("表为空时应回落到默认的 false，得到 %v", cur.Schedule.Enabled)
-	}
-
-	cur.Schedule.Enabled = true
-	if err := s.SetRuntime(ctx, cur); err != nil {
-		t.Fatalf("SetRuntime 打开: %v", err)
-	}
-	got, err := s.Runtime(ctx)
-	if err != nil {
-		t.Fatalf("Runtime 回读: %v", err)
-	}
-	if !got.Schedule.Enabled {
-		t.Error("schedule.enabled 应已打开：true 必须能写进表")
-	}
-
-	got.Schedule.Enabled = false
-	if err := s.SetRuntime(ctx, got); err != nil {
-		t.Fatalf("SetRuntime 关闭: %v", err)
-	}
-	again, err := s.Runtime(ctx)
-	if err != nil {
-		t.Fatalf("Runtime 二次回读: %v", err)
-	}
-	if again.Schedule.Enabled {
-		t.Error("schedule.enabled 应已关闭：false 必须能写进表")
-	}
-
-	// Schedule() 单独读取也应看到表值：它是 mcp 门控每次求值时调用的方法
-	got.Schedule.Enabled = true
-	if err := s.SetRuntime(ctx, got); err != nil {
-		t.Fatalf("SetRuntime 再次打开: %v", err)
-	}
-	sc, err := s.Schedule(ctx)
-	if err != nil {
-		t.Fatalf("Schedule: %v", err)
-	}
-	if !sc.Enabled || sc.MaxConcurrentTasks != 5 || sc.SyncInterval != "30s" {
-		t.Errorf("Schedule() = %+v, want Enabled=true 且其余两项保持 bootstrap 值", sc)
+	if v := f.data[key("global", "", "schedule.enabled")]; v != "true" {
+		t.Errorf("已有的 schedule.enabled 行不应被改写，得到 %q", v)
 	}
 }
 

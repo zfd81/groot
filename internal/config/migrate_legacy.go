@@ -18,28 +18,32 @@ import (
 // 各字段为解析原文件的结果，零值表示原文件未设置该项 ——
 // 写表方（setting 包）遵循「只迁非零值、表内已有值不覆盖」。
 type LegacyBusiness struct {
-	Memory          MemoryConfig
-	React           ReactConfig
-	SubAgent        SubAgentConfig
-	Attachment      AttachmentConfig
-	RateLimit       RateLimitConfig
-	ScheduleEnabled bool
-	Auth            AuthConfig
+	Memory     MemoryConfig
+	React      ReactConfig
+	SubAgent   SubAgentConfig
+	Attachment AttachmentConfig
+	RateLimit  RateLimitConfig
+	Auth       AuthConfig
 }
 
 // legacyConfigFile 描述老 config.yaml 的顶层结构（bootstrap 项与业务项的并集）。
 // 不复用 Config：这里是老格式解析的冻结快照，与将来会被删除的 Config
 // 加载路径解耦，Config 的字段演进不影响老文件的迁移语义。
+//
+// Schedule 字段有意复用 ScheduleBootstrap，而不是在旧格式快照中另立一份：
+// 老 config.yaml 与新 bootstrap.yaml 的 schedule 节共用同一结构。因此
+// ScheduleBootstrap 的字段演进会影响旧文件的迁移语义——例如移除
+// sync_interval 后，旧文件中的该键在解析时被静默忽略，正是经由这条复用路径发生的。
 type legacyConfigFile struct {
-	Agent      AgentConfig      `yaml:"agent"`
-	Server     ServerConfig     `yaml:"server"`
-	Memory     MemoryConfig     `yaml:"memory"`
-	React      ReactConfig      `yaml:"react"`
-	Attachment AttachmentConfig `yaml:"attachment"`
-	Schedule   ScheduleConfig   `yaml:"schedule"`
-	SubAgent   SubAgentConfig   `yaml:"subagent"`
-	Security   SecurityConfig   `yaml:"security"`
-	Logging    LoggingConfig    `yaml:"logging"`
+	Agent      AgentConfig       `yaml:"agent"`
+	Server     ServerConfig      `yaml:"server"`
+	Memory     MemoryConfig      `yaml:"memory"`
+	React      ReactConfig       `yaml:"react"`
+	Attachment AttachmentConfig  `yaml:"attachment"`
+	Schedule   ScheduleBootstrap `yaml:"schedule"`
+	SubAgent   SubAgentConfig    `yaml:"subagent"`
+	Security   SecurityConfig    `yaml:"security"`
+	Logging    LoggingConfig     `yaml:"logging"`
 }
 
 // legacyEnvFile 描述老 env.yaml 的顶层结构。
@@ -86,13 +90,12 @@ func MigrateLegacy(homeDir string) (*LegacyBusiness, error) {
 	}
 
 	return &LegacyBusiness{
-		Memory:          legacyCfg.Memory,
-		React:           legacyCfg.React,
-		SubAgent:        legacyCfg.SubAgent,
-		Attachment:      legacyCfg.Attachment,
-		RateLimit:       legacyCfg.Security.RateLimit,
-		ScheduleEnabled: legacyCfg.Schedule.Enabled,
-		Auth:            legacyCfg.Security.Auth,
+		Memory:     legacyCfg.Memory,
+		React:      legacyCfg.React,
+		SubAgent:   legacyCfg.SubAgent,
+		Attachment: legacyCfg.Attachment,
+		RateLimit:  legacyCfg.Security.RateLimit,
+		Auth:       legacyCfg.Security.Auth,
 	}, nil
 }
 
@@ -139,7 +142,6 @@ func buildBootstrapFromLegacy(lc legacyConfigFile, db *DatabaseConfig) *Bootstra
 		Database: db,
 		Schedule: ScheduleBootstrap{
 			MaxConcurrentTasks: lc.Schedule.MaxConcurrentTasks,
-			SyncInterval:       lc.Schedule.SyncInterval,
 		},
 		Security: SecurityBootstrap{RateLimit: RateLimitBootstrap{
 			CleanupInterval: lc.Security.RateLimit.CleanupInterval,

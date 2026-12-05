@@ -500,6 +500,8 @@ log.Error("集群消息清理失败", zap.Error(err))
 - **共享资源**：复用 `instance_id`、数据库连接
 - **独立关注点**：集群管理关注成员注册和选举，消息系统关注指令传递
 
+> 注：Agent 对话定时任务（`/schedule` 接口、`schedule` 权限点、内置调度工具、`schedule_tasks` / `schedule_executions`）已于 2026-12-05 移除；旧数据原样保留，不再产生新数据。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。
+
 ### 13.2 与定时任务通知
 
 - **职责分离**：
@@ -507,9 +509,9 @@ log.Error("集群消息清理失败", zap.Error(err))
   - 定时任务通知：由 LLM 调用 MCP 工具完成（见 [定时任务通知设计](2026-09-30-schedule-notification-design.md)），不经过集群消息
 - **命名约定**：仓储层类型与目录统一带 `Cluster` 前缀（`ClusterMessageRepo`、`clustermsgdb`），避免与业务"通知"混淆
 
-### 13.3 与 schedule 模块
+### 13.3 与 schedule 模块（已于 2026-12-05 移除）
 
-- **复用调度器**：清理任务复用 `schedule.CleanupTask` 的调度机制
+- **复用调度器**：清理任务复用 `schedule.CleanupTask` 的调度机制（该模块已于 2026-12-05 移除；清理任务现在只依赖 `internal/scheduler` 与集群消息清理）
 - **Leader 执行**：清理任务只在 Leader 执行，和定时任务保持一致
 
 ## 十四、迭代说明

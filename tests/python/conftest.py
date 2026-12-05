@@ -381,7 +381,7 @@ class SSEClient:
 def server():
     """启动测试服务器（session级别）"""
     # 创建测试目录（无论服务器是否已运行）
-    # 模型/记忆/调度等数据均已入库（{GROOT_HOME}/groot.db），无需创建 memory、schedules 目录
+    # 模型/记忆等数据均已入库（{GROOT_HOME}/groot.db），无需创建 memory 目录
     os.makedirs(TEST_HOME, exist_ok=True)
     # 固定目录：默认 Agent 的资源目录 agents/groot/skills、agents/groot/mcp
     # （agents/groot/agent.md 缺失时由服务启动自动补建为空文件）
@@ -403,11 +403,6 @@ def server():
         },
         "memory": {
             "history_window": 20
-        },
-        "schedule": {
-            "enabled": True,
-            "max_concurrent_tasks": 10,
-            "sync_interval": "30s"
         },
         "logging": {"level": "debug", "format": "json", "output": ["stdout"]},
         "attachment": {
@@ -605,7 +600,7 @@ def assert_session_id_format(session_id: str):
 
 def assert_chat_id_format(chat_id: str):
     """验证 chat_id 格式：{YYYYMMDDHHMMSSmmm}_{后缀}，17 位毫秒时间戳 + 下划线 + 4 位 0-9a-z，
-    共 22 个字符。顶层对话、被委派执行、定时任务执行与通知使用同一种格式
+    共 22 个字符。顶层对话与被委派执行使用同一种格式
     （见 memory/idgen.go GenerateChatID）。"""
     assert chat_id, "chat_id 不能为空"
     assert not chat_id.startswith("chat_"), "chat_id 不应有 chat_ 前缀"

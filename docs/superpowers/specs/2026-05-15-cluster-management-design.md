@@ -10,7 +10,7 @@
 
 ### 1.1 概述
 
-Groot 支持同一集群内运行多个实例共享同一组持久化数据，自动选举 Leader 来执行全局唯一任务（清理 session、同步调度、运行用户定时任务等），避免多实例重复执行。Leader 宕机后自动故障转移。
+Groot 支持同一集群内运行多个实例共享同一组持久化数据，自动选举 Leader 来执行全局唯一任务（清理 session、同步调度、运行用户定时任务（已于 2026-12-05 移除，旧数据原样保留）等），避免多实例重复执行。Leader 宕机后自动故障转移。
 
 集群成员发现、心跳、选举全部基于 **`MemberRepo` 接口**（`internal/repo/member.go`）实现，底层落到 `cluster_members` 表：
 
@@ -202,6 +202,8 @@ self, err := c.repo.Get(c.ctx, c.regID)
 | Schedule sync | `schedule.NewSyncTask` | 30 秒（默认）|
 | 用户定时任务 | `schedule.Engine` 加载 | 按 cron / 单次 / interval 定义 |
 
+> 注：Agent 对话定时任务（`/schedule` 接口、`schedule` 权限点、内置调度工具、`schedule_tasks` / `schedule_executions`）已于 2026-12-05 移除；旧数据原样保留，不再产生新数据。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。上表中的 `Schedule sync` 与 `用户定时任务` 两项已移除，Leader 仍负责调度器与集群消息清理。
+
 #### 1.7.1 角色切换的启停
 
 - 升为 leader → `onBecomeLeader()` 回调：创建新的 gocron 实例，注册全局任务，`Start()`
@@ -268,6 +270,8 @@ func DetermineRole(selfID string, members []*repo.Member, timeout time.Duration)
 | 同一毫秒启动两个实例 | reg_id 由 `time.Now().Format("20060102150405.000")` 生成，理论上同毫秒可能冲突；`Register` 走 UPSERT 后两个实例都成功，但其中一个会丢失（被另一个的 INSERT 覆盖）。极小概率，不做特殊处理 |
 | 时钟回退 | `time.Since(m.HeartbeatAt)` 可能为负值，仍小于 timeout，视为存活；自检通过；不影响正确性 |
 | Leader 网络分区 | 分区一侧的 follower 看不到 Leader 心跳，会另选新 Leader（split-brain）。当前不做防御——多 Leader 写入时 DB 主表（schedule_tasks）的乐观锁 (`version`) 会拒绝并发覆盖；执行历史 (`schedule_executions`) 走 `INSERT IGNORE` execution_id 唯一约束，重复执行不会重复写库 |
+
+> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
 
 ### 1.11 模块结构
 

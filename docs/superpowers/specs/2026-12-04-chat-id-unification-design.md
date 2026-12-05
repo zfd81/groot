@@ -1,5 +1,7 @@
 # chat_id 统一格式与会话内主键设计文档
 
+> 注：Agent 对话定时任务（`/schedule` 接口、`schedule` 权限点、内置调度工具、`schedule_tasks` / `schedule_executions`）已于 2026-12-05 移除；旧数据原样保留，不再产生新数据。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。本文中涉及"定时任务执行""定时任务通知"来源的描述，仅用于说明这些历史数据的 `chat_id` 格式。
+
 ## 一、功能设计
 
 ### 1.1 功能概述

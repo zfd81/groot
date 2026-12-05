@@ -96,18 +96,25 @@ func TestLoadGlobalConfig_InvalidDuration(t *testing.T) {
 }
 
 func TestValidPermission(t *testing.T) {
-	valid := []string{"chat", "status", "detail", "history", "delete", "session", "schedule", "all"}
+	valid := []string{"chat", "status", "detail", "history", "delete", "session", "all"}
 	for _, p := range valid {
 		if !ValidPermission(p) {
 			t.Errorf("ValidPermission(%q) = false, want true", p)
 		}
 	}
 
-	invalid := []string{"Chat", "foo", ""}
+	invalid := []string{"Chat", "foo", "", "schedule"}
 	for _, p := range invalid {
 		if ValidPermission(p) {
 			t.Errorf("ValidPermission(%q) = true, want false", p)
 		}
+	}
+}
+
+func TestPermissionFor_RemovedScheduleFallsBackToAll(t *testing.T) {
+	cfg := GlobalConfig{Permission: map[string]string{"p": "schedule"}}
+	if got := permissionFor(cfg, "p"); got != "all" {
+		t.Fatalf("permissionFor(schedule) = %q, want all", got)
 	}
 }
 

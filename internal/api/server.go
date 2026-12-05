@@ -21,7 +21,6 @@ import (
 	"github.com/zfd81/groot/internal/plugin"
 	"github.com/zfd81/groot/internal/ratelimit"
 	"github.com/zfd81/groot/internal/repo"
-	"github.com/zfd81/groot/internal/schedule"
 	"github.com/zfd81/groot/internal/setting"
 )
 
@@ -41,7 +40,6 @@ func NewServer(
 	runtime *agent.RuntimeState,
 	exec *agent.Executor,
 	registry *agent.AgentRegistry,
-	scheduleMgr **schedule.Manager,
 	users repo.UserRepo,
 	models *llm.ModelService,
 	apiKeys repo.APIKeyRepo,
@@ -120,7 +118,6 @@ func NewServer(
 	toolsH := handler.NewToolsHandler(registry, log)
 	modelsH := handler.NewModelsHandler(models, settings, log)
 	modelsPublicH := handler.NewModelsPublicHandler(models, log)
-	scheduleH := handler.NewScheduleHandler(scheduleMgr, settings, log)
 	webAuthH := handler.NewWebAuthHandler(users, webStore, log)
 	apiKeysH := handler.NewAPIKeysHandler(apiKeys, cfg.Security, log)
 	// 集群消息服务未挂接时 sender 必须是 nil 接口，而不是包着 nil 指针的非空接口
@@ -155,7 +152,7 @@ func NewServer(
 	// Register routes
 	RegisterRoutes(h, authMW, rateLimitMW, webStore,
 		chatH, statusH, detailH, stopH, sessionH,
-		healthH, skillsH, agentsH, toolsH, modelsH, modelsPublicH, scheduleH, webAuthH, apiKeysH, clusterH, logsH, filesH, syncH, transcriptionH, speechH, imageH, settingH, pluginMgr)
+		healthH, skillsH, agentsH, toolsH, modelsH, modelsPublicH, webAuthH, apiKeysH, clusterH, logsH, filesH, syncH, transcriptionH, speechH, imageH, settingH, pluginMgr)
 
 	return &Server{
 		hertz:  h,

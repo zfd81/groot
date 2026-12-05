@@ -372,6 +372,84 @@ func TestMigrate_LeavesExistingRowsUntouched(t *testing.T) {
 	}
 }
 
+func TestMigrate_FreshDBHasNoScheduleTables(t *testing.T) {
+	sqlxDB := openEmptyDB(t)
+	if err := Migrate(sqlxDB, DialectSQLite); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	for _, tbl := range []string{"schedule_tasks", "schedule_executions"} {
+		var n int
+		if err := sqlxDB.Get(&n, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, tbl); err != nil {
+			t.Fatalf("query sqlite_master: %v", err)
+		}
+		if n != 0 {
+			t.Errorf("新库不应创建表 %s", tbl)
+		}
+	}
+}
+
+func TestMigrate_PreservesExistingScheduleTables(t *testing.T) {
+	for _, test := range []struct {
+		table      string
+		createStmt string
+		insertStmt string
+		query      string
+		want       string
+	}{
+		{
+			table:      "schedule_tasks",
+			createStmt: `CREATE TABLE schedule_tasks (task_id TEXT PRIMARY KEY, name TEXT NOT NULL)`,
+			insertStmt: `INSERT INTO schedule_tasks (task_id, name) VALUES ('old', 'kept')`,
+			query:      `SELECT name FROM schedule_tasks WHERE task_id='old'`,
+			want:       "kept",
+		},
+		{
+			table:      "schedule_executions",
+			createStmt: `CREATE TABLE schedule_executions (execution_id TEXT PRIMARY KEY, detail TEXT NOT NULL)`,
+			insertStmt: `INSERT INTO schedule_executions (execution_id, detail) VALUES ('exec-old', 'history-kept')`,
+			query:      `SELECT detail FROM schedule_executions WHERE execution_id='exec-old'`,
+			want:       "history-kept",
+		},
+	} {
+		t.Run(test.table, func(t *testing.T) {
+			sqlxDB := openEmptyDB(t)
+			if _, err := sqlxDB.Exec(test.createStmt); err != nil {
+				t.Fatalf("create %s: %v", test.table, err)
+			}
+			if _, err := sqlxDB.Exec(test.insertStmt); err != nil {
+				t.Fatalf("insert %s: %v", test.table, err)
+			}
+			if err := Migrate(sqlxDB, DialectSQLite); err != nil {
+				t.Fatalf("Migrate: %v", err)
+			}
+			var got string
+			if err := sqlxDB.Get(&got, test.query); err != nil {
+				t.Fatalf("旧表 %s 的数据不应被删除或改写: %v", test.table, err)
+			}
+			if got != test.want {
+				t.Fatalf("got = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// TestDDLStatements_NoScheduleTables 防 DDL 漂移：三种方言都不再新建
+// schedule_tasks / schedule_executions，建表语句整体也不应出现这两个表名；
+// 同时断言每种方言的 CREATE TABLE 数量，兜住本地跑不到的 MySQL/PG 路径。
+func TestDDLStatements_NoScheduleTables(t *testing.T) {
+	for _, d := range []Dialect{DialectSQLite, DialectMySQL, DialectPostgres} {
+		ddl := strings.Join(ddlStatements(d), "\n")
+		for _, table := range []string{"schedule_tasks", "schedule_executions"} {
+			if strings.Contains(ddl, table) {
+				t.Errorf("dialect %v: 建表语句不应包含 %s", d, table)
+			}
+		}
+		if got := strings.Count(ddl, "CREATE TABLE"); got != 10 {
+			t.Errorf("dialect %v: CREATE TABLE 数量 = %d, want 10", d, got)
+		}
+	}
+}
+
 // extractCreateTable 返回 ddl 中建 table 表的那条 CREATE TABLE 语句；找不到返回空串。
 func extractCreateTable(ddl, table string) string {
 	marker := "CREATE TABLE IF NOT EXISTS " + table + " ("

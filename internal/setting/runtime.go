@@ -2,7 +2,7 @@
 // 运行时配置：保存即生效的配置分类。
 //
 // 取值优先级为「配置表、代码默认值」两层：表内只保存使用者明确改过的项，
-// 未设置的项由代码默认值兜底。个别不进表的字段（限流回收周期、调度器构造参数）
+// 未设置的项由代码默认值兜底。个别不进表的字段（限流回收周期）
 // 恒取 bootstrap.yaml 的值。
 //
 // 能放进这里的前提是「读取点位于请求路径上」：读取点在启动路径上的配置项
@@ -49,8 +49,6 @@ const (
 	KeyRateLimitGlobalConcurrency  = "security.rate_limit.global_concurrency"
 	KeyRateLimitDefaultQPS         = "security.rate_limit.default_qps"
 	KeyRateLimitDefaultConcurrency = "security.rate_limit.default_concurrency"
-
-	KeyScheduleEnabled = "schedule.enabled"
 )
 
 // 各配置项的取值边界。写入前校验，避免把会让 Agent 无法工作的值存进表里
@@ -100,17 +98,12 @@ const (
 // RateLimit 的生效方式同样需要通知持有方：写表之外还需调用
 // ratelimit.RateLimiter.Reconfigure 替换限流参数。其 CleanupInterval
 // 不进配置表，恒为 bootstrap.yaml 值——它是后台回收协程的周期，改动需重启。
-//
-// Schedule 只有 Enabled 进配置表。MaxConcurrentTasks 与 SyncInterval 是调度器
-// 的构造参数，改动需重启，恒为 bootstrap.yaml 值。Enabled 的生效载体是
-// mcp.Manager 上的内置工具门控：它每次取工具时读一次这里的值，因此写表即生效。
 type RuntimeSettings struct {
 	Memory     config.MemoryConfig
 	React      config.ReactConfig
 	SubAgent   config.SubAgentConfig
 	Attachment config.AttachmentConfig
 	RateLimit  config.RateLimitConfig
-	Schedule   config.ScheduleConfig
 }
 
 // ErrInvalidSetting 配置值越界。包装它的错误由 handler 映射为 400。
@@ -301,14 +294,6 @@ func attachmentFrom(base config.AttachmentConfig, vals map[string]string) config
 	return base
 }
 
-// scheduleFrom 只叠加 Enabled；其余两个字段保持 base（bootstrap.yaml）值。
-func scheduleFrom(base config.ScheduleConfig, vals map[string]string) config.ScheduleConfig {
-	if raw, ok := vals[KeyScheduleEnabled]; ok {
-		base.Enabled = parseBool(raw, base.Enabled)
-	}
-	return base
-}
-
 func rateLimitFrom(base config.RateLimitConfig, vals map[string]string) config.RateLimitConfig {
 	if raw, ok := vals[KeyRateLimitEnabled]; ok {
 		base.Enabled = parseBool(raw, base.Enabled)
@@ -356,7 +341,6 @@ func (r RuntimeSettings) rows() []*repo.Setting {
 		{KeyRateLimitGlobalConcurrency, strconv.Itoa(r.RateLimit.GlobalConcurrency)},
 		{KeyRateLimitDefaultQPS, formatFloat(r.RateLimit.DefaultQPS)},
 		{KeyRateLimitDefaultConcurrency, strconv.Itoa(r.RateLimit.DefaultConcurrency)},
-		{KeyScheduleEnabled, strconv.FormatBool(r.Schedule.Enabled)},
 	}
 	out := make([]*repo.Setting, 0, len(kv))
 	for _, it := range kv {
@@ -435,7 +419,7 @@ func formatFloat(f float64) string {
 }
 
 // RuntimeStatic 返回不查数据库的运行时配置：代码默认值叠加 bootstrap.yaml
-// 中的三个构造参数（限流回收周期、调度并发与同步周期）。
+// 中的限流回收周期。
 // 供调用方在配置表读取失败时降级使用：配置表故障不应阻断对话执行。
 func (s *Settings) RuntimeStatic() RuntimeSettings {
 	rl := defaultRateLimit()
@@ -446,10 +430,5 @@ func (s *Settings) RuntimeStatic() RuntimeSettings {
 		SubAgent:   defaultSubAgent(),
 		Attachment: defaultAttachment(),
 		RateLimit:  rl,
-		Schedule: config.ScheduleConfig{
-			Enabled:            defaultScheduleEnabled(),
-			MaxConcurrentTasks: s.static.Schedule.MaxConcurrentTasks,
-			SyncInterval:       s.static.Schedule.SyncInterval,
-		},
 	}
 }

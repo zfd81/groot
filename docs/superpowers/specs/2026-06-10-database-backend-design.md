@@ -40,6 +40,8 @@
   - [2.2 SQLite 驱动切换为纯 Go 实现](#22-sqlite-驱动切换为纯-go-实现)
   - [2.3 2026-12-04 chat_id 统一格式与会话内主键](#23-2026-12-04-chat_id-统一格式与会话内主键)
 
+> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
+
 ---
 
 ## 一、功能设计
@@ -90,12 +92,16 @@ GROOT_HOME/
 #   memory_chats       — 每次对话的完整记录
 ```
 
+> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
+
 | 类别 | 代表内容 | SQLite 模式 | MySQL/PG 模式 | 参与配置同步 |
 |---|---|---|---|---|
 | ① 运行日志 | `logs/` | 本地文件 | 本地文件 | ❌ |
 | ② 节点本地配置 | `env.yaml` | 本地文件 | 本地文件 | ❌ |
 | ③ 集群共享配置 | `config.yaml` / `skills/` / `subagents/` / `mcp/` / `GROOT.md` | 本地文件（直接读） | 本地文件（运行时读）+ `shared_resources` 表（权威副本） | ❌ SQLite / ✅ MySQL/PG |
 | ④ 运行时数据 | `cluster_members` / `schedule_tasks` / `schedule_executions` / `memory_sessions` / `memory_chats` | `~/.groot/groot.db` | 远端数据库 | ❌ |
+
+> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
 
 #### 1.3.1 节点本地配置
 
@@ -150,6 +156,8 @@ GROOT_HOME/
 | 定时任务执行历史 | `schedule_executions` | 每次执行的完整记录 |
 | 会话元数据 | `memory_sessions` | 多轮对话的容器 |
 | 对话记录 | `memory_chats` | 每次 `/chat` 的结构化记录 |
+
+> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
 
 #### 1.3.4 运行日志
 
@@ -259,7 +267,7 @@ database:
 | `task_id` | 与 chat_id 同格式或 UUID | 待定 | `schedule` 模块生成，保证全局唯一 |
 | `execution_id` | 与 chat_id 同格式或 UUID | 待定 | `schedule` 模块生成，保证全局唯一 |
 
-`chat_id` 对所有来源使用同一种格式：接口发起的顶层对话、子 Agent 的执行、定时任务执行、定时任务通知。同一毫秒内并发生成时采用"随机起点 + 同毫秒自增"策略避免碰撞，同一进程内严格不重复（详见 `internal/memory/idgen.go`）。
+`chat_id` 对所有来源使用同一种格式：接口发起的顶层对话、子 Agent 的执行、定时任务执行、定时任务通知（已于 2026-12-05 移除，旧数据原样保留）。同一毫秒内并发生成时采用"随机起点 + 同毫秒自增"策略避免碰撞，同一进程内严格不重复（详见 `internal/memory/idgen.go`）。
 
 ### 1.7 抽象层路线
 
@@ -309,6 +317,8 @@ internal/schedule/
 数据模型是整个数据库后端的基石——所有方言、所有 Repository 实现、所有业务读写路径都建立在它之上。本节定义全部 6 张表的结构、约束、索引、语义。
 
 > **DDL 方言说明**：以下所有 DDL 均为 **MySQL 示例**。PostgreSQL 方言差异（`BIGINT GENERATED ALWAYS AS IDENTITY` 替代 `AUTO_INCREMENT`、`TEXT` 替代 `LONGTEXT`、`BYTEA` 替代 `LONGBLOB`、`CREATE INDEX` 替代 `KEY`、大小写敏感无需 `COLLATE utf8mb4_bin`）由 `internal/db/` 方言适配层统一处理，schema 逻辑本身不分叉。
+
+> 注：该表自 2026-12-05 起不再新建，旧库中的表与数据原样保留（见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)）。
 
 #### 1.9.1 设计原则
 
@@ -388,7 +398,11 @@ CREATE TABLE cluster_members (
 | 文件内容 `role|host:port|pid` | `role` / `host` / `port` / `pid` 列 |
 | 文件丢失（`ErrNotFound`） | `SELECT ... WHERE reg_id=?` 返回空 |
 
+> 注：Agent 对话定时任务（`/schedule` 接口、`schedule` 权限点、内置调度工具、`schedule_tasks` / `schedule_executions`）已于 2026-12-05 移除；旧数据原样保留，不再产生新数据。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。以下 `schedule_tasks` / `schedule_executions` 的 DDL 与 `ScheduleRepo` 仓储描述为历史设计，新库不再创建，旧库原样保留。
+
 #### 1.9.4 schedule_tasks
+
+> 已于 2026-12-05 移除；以下为历史设计，新库不再创建，旧库数据原样保留。
 
 **职责**：用户定时任务的权威定义。
 
@@ -437,6 +451,8 @@ CREATE TABLE schedule_tasks (
 | `LoadTask` 遍历三个目录 | `SELECT ... WHERE task_id=?` |
 
 #### 1.9.5 schedule_executions
+
+> 已于 2026-12-05 移除；以下为历史设计，新库不再创建，旧库数据原样保留。
 
 **职责**：任务每次执行的记录（append-only）。
 
@@ -807,6 +823,8 @@ type MemberRepo interface {
 该逻辑与现有 `internal/cluster/cluster.go` 的心跳流程完全一致，只是把"文件 mtime"换成了"`heartbeat_at` 列"。
 
 #### 1.10.2 ScheduleRepo
+
+> 已于 2026-12-05 移除；以下为历史设计，新库不再创建，旧库数据原样保留。
 
 **位置**：`internal/repo/schedule.go`，实现在 `internal/repo/scheduledb/`
 

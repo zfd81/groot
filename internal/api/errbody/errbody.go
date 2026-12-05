@@ -44,7 +44,6 @@ const (
 	CodeTenantNotBound          = "tenant_not_bound"
 	CodeSessionNotFound         = "session_not_found"
 	CodeTaskNotFound            = "task_not_found"
-	CodeScheduleNotFound        = "schedule_not_found"
 	CodeChatLimitExceeded       = "chat_limit_exceeded"
 	CodeChatStillRunning        = "chat_still_running"
 	CodeFileTooLarge            = "file_too_large"
@@ -52,7 +51,6 @@ const (
 	CodeClientClosedRequest     = "client_closed_request"
 	CodeInternalError           = "internal_error"
 	CodeUpstreamError           = "upstream_error"
-	CodeScheduleUnavailable     = "schedule_unavailable"
 	CodePluginUnavailable       = "plugin_unavailable"
 	CodeUnknownAgent            = "unknown_agent"
 )

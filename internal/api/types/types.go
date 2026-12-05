@@ -347,8 +347,6 @@ type SpeechRequest struct {
 // 前端无需为两个方向维护两套结构。
 //
 // 不含 security.rate_limit.cleanup_interval：它是后台回收协程的周期，改动需重启才生效。
-// 也不含 schedule.max_concurrent_tasks 与 schedule.sync_interval：它们是调度器的构造参数，
-// 改动同样需重启。
 //
 // 分区字段为指针当且仅当其全零值是合法配置；其余分区的零值会被 Validate 拒绝，
 // 缺失即被捕获，无需指针。
@@ -360,8 +358,6 @@ type RuntimeSettingsPayload struct {
 	// 指针：全零对该分区是合法值（关闭限流、各维度不限制），
 	// 需要区分「未携带」与「显式关闭」，未携带时拒绝而不是静默关掉限流。
 	RateLimit *RateLimitSettings `json:"rate_limit"`
-	// 指针：{enabled:false} 是合法值，需要区分「未携带」与「显式关闭」
-	Schedule *ScheduleSettings `json:"schedule"`
 }
 
 // MemorySettings 对话历史相关配置。
@@ -400,12 +396,6 @@ type RateLimitSettings struct {
 	GlobalConcurrency  int     `json:"global_concurrency"`
 	DefaultQPS         float64 `json:"default_qps"`
 	DefaultConcurrency int     `json:"default_concurrency"`
-}
-
-// ScheduleSettings 定时任务相关的可配置项。
-// 只有开关：并发数与同步间隔是调度器构造参数，改动需重启，不在此列。
-type ScheduleSettings struct {
-	Enabled bool `json:"enabled"` // 是否允许在对话中创建定时任务
 }
 
 // AuthSettingsPayload 是 /web/settings/auth 系列接口的响应体。

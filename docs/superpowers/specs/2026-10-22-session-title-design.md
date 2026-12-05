@@ -33,7 +33,7 @@
 
 ### 1.5 接口
 
-**创建时写入。** `memory.Manager.CreateSession(sessionID, tenantID, userID, title string)`。`/chat` 处理器在新建会话时传入 `truncateTitle(req.Instruction)`；定时任务创建会话时传入 `truncateTitle(task.TaskDef.Instruction)`（`internal/schedule/runner.go` 两处）；定时任务由对话创建，指令即创建时的用户要求，不为空。
+**创建时写入。** `memory.Manager.CreateSession(sessionID, tenantID, userID, title string)`。`/chat` 处理器在新建会话时传入 `truncateTitle(req.Instruction)`；定时任务创建会话时传入 `truncateTitle(task.TaskDef.Instruction)`（`internal/schedule/runner.go` 两处）；定时任务由对话创建，指令即创建时的用户要求，不为空（该创建路径已于 2026-12-05 移除）。
 
 **重命名。** `PATCH /sess/{sid}`，权限点 `session`。
 

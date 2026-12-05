@@ -40,7 +40,7 @@ Session（会话）
 - 时间戳精确到毫秒
 - `random4` / `random6` 由小写字母 + 数字组成
 - 随机源统一 `crypto/rand`
-- `chat_id` 对所有来源使用同一种格式：接口发起的顶层对话、被委派的执行、定时任务执行、定时任务通知。它只标识一次执行，记录之间的关系由 `parent_chat_id`、`root_chat_id`、`agent_name` 表达
+- `chat_id` 对所有来源使用同一种格式：接口发起的顶层对话、被委派的执行、定时任务执行、定时任务通知（已于 2026-12-05 移除，旧数据原样保留）。它只标识一次执行，记录之间的关系由 `parent_chat_id`、`root_chat_id`、`agent_name` 表达
 
 #### 1.2.1 chat_id 唯一性
 
@@ -78,7 +78,7 @@ Session（会话）
 | `chat_id` | 与 `session_id` 组成联合主键 | 业务 ID，在所属会话内唯一 |
 | `session_id` / `round` | 外键风格 + INT | 所属 session + 该 session 内的轮次（主 Agent 推进 round；子 Agent 沿用父 round） |
 | `agent_name` | VARCHAR(64) | 主 Agent 为空字符串 `''`；子 Agent 为对应 agent name |
-| `caller` | VARCHAR(64) | `user` / `schedule` / `internal_system` 等 |
+| `caller` | VARCHAR(64) | `user` / `schedule`（已于 2026-12-05 移除，仅为历史数据可能存在的值）/ `internal_system` 等 |
 | `prompt` / `instruction` / `result` | LONGTEXT | 系统提示 + 用户指令 + 助手回复 |
 | `steps` | LONGTEXT JSON | ReAct 步骤数组（每行的 steps 各自记录该 Agent 自身的工具调用序列） |
 | `status` | VARCHAR(16) | `'running' \| 'completed' \| 'failed' \| 'cancelled'` |

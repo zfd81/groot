@@ -13,7 +13,7 @@ import (
 func TestAssembleConfig(t *testing.T) {
 	b := config.Bootstrap{}
 	b.Server = config.ServerConfig{Host: "127.0.0.1", Port: 9090}
-	b.Schedule = config.ScheduleBootstrap{MaxConcurrentTasks: 8, SyncInterval: "15s"}
+	b.Schedule = config.ScheduleBootstrap{MaxConcurrentTasks: 8}
 	b.Security.RateLimit.CleanupInterval = "2m"
 
 	r := newFakeRepo()
@@ -34,8 +34,8 @@ func TestAssembleConfig(t *testing.T) {
 	if cfg.Server.Port != 9090 {
 		t.Errorf("静态项未透传: %+v", cfg.Server)
 	}
-	if cfg.Schedule.MaxConcurrentTasks != 8 || cfg.Schedule.SyncInterval != "15s" {
-		t.Errorf("schedule 静态项未透传: %+v", cfg.Schedule)
+	if cfg.Schedule != (config.ScheduleConfig{MaxConcurrentTasks: 8}) {
+		t.Errorf("config.Schedule 只应从 bootstrap 取 MaxConcurrentTasks: %+v", cfg.Schedule)
 	}
 	if cfg.Security.RateLimit.CleanupInterval != "2m" {
 		t.Errorf("cleanup_interval = %q", cfg.Security.RateLimit.CleanupInterval)

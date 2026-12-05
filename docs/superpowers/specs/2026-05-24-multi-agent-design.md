@@ -109,7 +109,7 @@ Groot 集群所有实例共享同一份 `GROOT_HOME`/`subagents/`，因此不存
 |------|-----------|---------------------|----------------------|
 | 系统提示词 | `agent.md` + `defaultSessionRules` + Request.prompt | GROOT.md + `defaultSessionRules` + Request.prompt | 仅 `agent.md` |
 | MCP 工具 | 仅 `subagents/{name}/mcp/` | 全局 `mcp/` | 仅 `subagents/{name}/mcp/` |
-| 内置工具 | 无（Solo 不挂 `call_agent`，也不挂 schedule 8 件套） | `call_agent` + schedule 8 件套（注册到全局 `mcpManager`） | 无内置工具 |
+| 内置工具 | 无（Solo 不挂 `call_agent`，也不挂 schedule 8 件套） | `call_agent` + schedule 8 件套（注册到全局 `mcpManager`）（已于 2026-12-05 移除，旧数据原样保留） | 无内置工具 |
 | Skills | 仅 `subagents/{name}/skills/` | 全局 `skills/` | 仅 `subagents/{name}/skills/` |
 | 模型 | `agent.md.model` → `X-Model-Name` → `llm.default_model` | `X-Model-Name` → `llm.default_model` | `agent.md.model` → 父任务运行时 model → `llm.default_model` |
 | 会话规则 | `defaultSessionRules` 嵌入常量 | 同上 | 不注入 |
@@ -493,7 +493,7 @@ SSEWriter 收到非空 `agentName` 时在事件 JSON 中注入 `"agent_name": "d
 
 `Executor.Execute()` 按主 / Solo 模式分发（[`executor.go`](../../../internal/agent/executor.go)）：
 
-- **主 Agent（编排模式）**：`extraTools = [call_agent]`，`EmitInternalEvents=true`，使用全局 `mcpManager`（含 schedule 8 件套）+ 全局 skill middleware
+- **主 Agent（编排模式）**：`extraTools = [call_agent]`，`EmitInternalEvents=true`，使用全局 `mcpManager`（含 schedule 8 件套（已于 2026-12-05 移除，旧数据原样保留））+ 全局 skill middleware
 - **Solo 模式子 Agent**：`extraTools = []`，`EmitInternalEvents=false`，把全局 `mcpManager` 替换为 `entry.MCPManager`，并按 `entry.SkillBK` 现场创建一份新的 skill middleware 替换全局 middleware
 - **编排模式下被调用的子 Agent**（`call_agent` 路径触发）：`extraTools = []`（仅含 `entry.MCPManager` 工具），由 `BuildAgentTool` 现场构建 `ChatModelAgent`，`Handlers = [entry.SkillMW]`
 
@@ -538,7 +538,7 @@ data: {"agent_name":"db-agent","tool_calls":[{"index":0,"id":"call_001","functio
 每个子 Agent 拥有独立的 `mcp.Manager` 实例，启动时创建，运行时常驻：
 
 - 启动时从 `subagents/{name}/mcp/` 加载 MCP 配置，创建 client 连接
-- 子 Agent 的 `mcp.Manager` **不注册内置工具**（schedule 等），仅包含 `subagents/{name}/mcp/` 下的 MCP 工具
+- 子 Agent 的 `mcp.Manager` **不注册内置工具**（schedule 等；该机制已于 2026-12-05 移除），仅包含 `subagents/{name}/mcp/` 下的 MCP 工具
 
 > **资源考虑**：如 10 个子 Agent 都配置同一个 MySQL MCP，就会有 10 个连接。初期保持简单，后续可考虑连接池共享。
 

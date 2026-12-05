@@ -18,12 +18,11 @@
 - TC-CLI-101 groot init 生成 bootstrap.yaml（0600、全注释、不含密钥）/agents/groot/agent.md/子目录，
   不生成 config.yaml/env.yaml
 - TC-CLI-102 重复 init 跳过已有文件，bootstrap.yaml 内容不被覆盖
-- TC-CLI-103 groot --help 含 init/status/tail/user，不含已移除的 chat/schedule/push/pull/diff 子命令
+- TC-CLI-103 groot --help 含 init/status/tail/user，不含已移除的 chat/push/pull/diff 子命令
 - TC-CLI-104 groot status 未运行实例：提示未检测到，退出码 0
 - TC-CLI-105 groot status 运行中实例（共享服务）：输出健康信息
 - TC-CLI-107 user reset 空表：提示「用户表为空」，退出码 0
 - TC-CLI-108 独立实例全流程：空库 setup 弱密码 400 → setup 成功 →
-  schedule 未启用时 /schedule 返回 503 schedule_unavailable →
   user reset -y 后 /web/me needs_setup 回到 true（无需重启服务）
 """
 import os
@@ -160,14 +159,14 @@ class TestGrootHelp:
     """groot --help 子命令清单"""
 
     def test_help_lists_subcommands(self, temp_home):
-        """TC-CLI-103: 帮助含全部子命令，不含已移除的 chat/schedule/push/pull/diff"""
+        """TC-CLI-103: 帮助含全部子命令，不含已移除的 chat/push/pull/diff"""
         result = _run_groot(["--help"], temp_home)
         assert result.returncode == 0
         out = result.stdout
         for sub in ("init", "status", "tail", "user"):
             assert sub in out, f"帮助应包含子命令 {sub}"
-        # Chat TUI、调度 CLI 与配置同步 CLI（同步已移至 Web 工作空间）均已移除
-        for sub in ("chat", "schedule", "push", "pull", "diff"):
+        # Chat TUI 与配置同步 CLI（同步已移至 Web 工作空间）均已移除
+        for sub in ("chat", "push", "pull", "diff"):
             assert sub not in out, f"帮助不应包含已移除的 {sub} 子命令"
 
 
@@ -201,7 +200,7 @@ class TestGrootUserReset:
         assert "用户表为空" in result.stdout
 
     def test_user_reset_full_flow(self, temp_home):
-        """TC-CLI-108: 独立实例：弱密码 setup 400 → setup 成功 → schedule 未启用 503 →
+        """TC-CLI-108: 独立实例：弱密码 setup 400 → setup 成功 →
         user reset -y → needs_setup 回到 true（reset 直接写库，无需重启服务）"""
         assert _run_groot(["init"], temp_home).returncode == 0
 
@@ -230,16 +229,6 @@ class TestGrootUserReset:
                               timeout=5)
             assert r.status_code == 200, r.text
             assert requests.get(f"{base}/web/me", timeout=5).json()["needs_setup"] is False
-
-            # init 模板 schedule 默认关闭 → scheduleMgr 未注册 → 503 schedule_unavailable
-            # （共享测试服务 schedule.enabled=true 且单实例即 Leader，测不到此分支）
-            s = requests.Session()
-            r = s.post(f"{base}/web/login",
-                       json={"username": "admin", "password": "cli-test-pass-1"}, timeout=5)
-            assert r.status_code == 200, r.text
-            r = s.get(f"{base}/schedule", timeout=5)
-            assert r.status_code == 503, r.text
-            assert r.json()["error"]["code"] == "schedule_unavailable"
 
             # user reset -y：直接删库中用户表，无需停服
             result = _run_groot(["user", "reset", "-y"], temp_home)

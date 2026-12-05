@@ -22,7 +22,7 @@ type EventWriter interface {
 // 编译期确认 SSEWriter 实现了 EventWriter。
 var _ EventWriter = (*SSEWriter)(nil)
 
-// nopEventWriter 供不需要事件输出的执行路径（定时任务、Web 静默调用）使用。
+// nopEventWriter 供不需要事件输出的执行路径（Web 静默调用）使用。
 type nopEventWriter struct{}
 
 // NopEventWriter 返回一个丢弃全部事件的 EventWriter。

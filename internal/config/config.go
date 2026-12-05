@@ -36,11 +36,9 @@ type MemoryConfig struct {
 	HistoryWindow int `yaml:"history_window"` // LLM 上下文窗口（轮次），-1 不限制
 }
 
-// ScheduleConfig 定时任务调度配置
+// ScheduleConfig 调度器构造参数
 type ScheduleConfig struct {
-	Enabled            bool   `yaml:"enabled"`              // 是否允许在对话中创建定时任务（默认关闭）
-	MaxConcurrentTasks int    `yaml:"max_concurrent_tasks"` // 最大并发执行数
-	SyncInterval       string `yaml:"sync_interval"`        // 目录同步间隔
+	MaxConcurrentTasks int `yaml:"max_concurrent_tasks"` // 最大并发执行数
 }
 
 // SubAgentConfig 子 Agent 调度配置

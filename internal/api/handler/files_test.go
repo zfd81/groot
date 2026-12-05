@@ -60,7 +60,7 @@ func jsonCtx(method, body string) *app.RequestContext {
 }
 
 // assertEnvelopeError 断言响应为期望的 OpenAI 错误封套：状态码、type 与 code。
-// Task 16 涉及的 Web/定时任务 handler 测试共用。
+// Task 16 涉及的 Web handler 测试共用。
 func assertEnvelopeError(t *testing.T, rc *app.RequestContext, status int, typ, code string) {
 	t.Helper()
 	if got := rc.Response.StatusCode(); got != status {

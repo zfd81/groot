@@ -70,7 +70,7 @@ Web 专用接口全部位于 `/web` 前缀下，仅供 WebUI 使用：
 
 会话保护由 `WebSession` 中间件实现：校验 Cookie 中的会话 token，通过后向请求上下文注入 `caller=web` 与 `web_user_id`。
 
-对外 API（`/chat`、`/sess`、`/schedule` 等）继续走 API Key 认证；携带有效 Web 会话 Cookie 的请求同样具备全部 API 权限。
+对外 API（`/chat`、`/sess`、`/schedule`（已于 2026-12-05 移除，旧数据原样保留）等）继续走 API Key 认证；携带有效 Web 会话 Cookie 的请求同样具备全部 API 权限。
 
 #### 1.3.4 会话存储
 

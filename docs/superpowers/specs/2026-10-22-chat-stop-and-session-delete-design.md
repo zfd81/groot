@@ -106,6 +106,8 @@ type ChatCanceller interface {
 
 删除是终态：删除后对该 sid 的所有读取接口按"不存在"响应。
 
+> 注：Agent 对话定时任务（`/schedule` 接口、`schedule` 权限点、内置调度工具、`schedule_tasks` / `schedule_executions`）已于 2026-12-05 移除；旧数据原样保留，不再产生新数据。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。定时任务执行与 `/schedule` 已移除，旧调度会话的删除行为仍适用。
+
 Web 管理员可删除任意会话，包括定时任务产生的归属为空的会话。
 
 **已知边角，不在本功能处理范围内：**

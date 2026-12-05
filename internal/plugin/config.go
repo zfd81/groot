@@ -83,14 +83,13 @@ func LoadGlobalConfig(path string) (GlobalConfig, error) {
 }
 
 var validPermissions = map[string]struct{}{
-	"chat":     {},
-	"status":   {},
-	"detail":   {},
-	"history":  {},
-	"delete":   {},
-	"session":  {},
-	"schedule": {},
-	"all":      {},
+	"chat":    {},
+	"status":  {},
+	"detail":  {},
+	"history": {},
+	"delete":  {},
+	"session": {},
+	"all":     {},
 }
 
 // ValidPermission 报告 p 是否为已知的 permission 值。

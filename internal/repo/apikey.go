@@ -18,7 +18,7 @@ type APIKey struct {
 
 // ValidPermissions API Key 可用的权限点全集，
 // 与 middleware.getRequiredPermission 的路径映射保持一致。
-var ValidPermissions = []string{"chat", "status", "detail", "history", "session", "delete", "schedule", "all"}
+var ValidPermissions = []string{"chat", "status", "detail", "history", "session", "delete", "all"}
 
 // APIKeyRepo API Key 元数据存储接口
 type APIKeyRepo interface {

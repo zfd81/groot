@@ -102,8 +102,8 @@ database:
 	if data, _ := os.ReadFile(filepath.Join(dir, BootstrapFileName)); strings.Contains(string(data), "message:") {
 		t.Errorf("bootstrap.yaml 不应包含 message 节:\n%s", data)
 	}
-	if b.Schedule.MaxConcurrentTasks != 8 || b.Schedule.SyncInterval != "15s" {
-		t.Errorf("schedule = %+v", b.Schedule)
+	if b.Schedule.MaxConcurrentTasks != 8 {
+		t.Errorf("schedule = %+v, want max_concurrent_tasks=8", b.Schedule)
 	}
 	if b.Security.RateLimit.CleanupInterval != "2m" {
 		t.Errorf("cleanup_interval = %q", b.Security.RateLimit.CleanupInterval)
@@ -133,8 +133,6 @@ react:
 attachment:
   max_size: 200
   allowed_types: [".pdf", ".txt"]
-schedule:
-  enabled: true
 security:
   auth:
     secret: "deadbeef"
@@ -160,9 +158,6 @@ message:
 	}
 	if lb.Attachment.MaxSize != 200 || len(lb.Attachment.AllowedTypes) != 2 {
 		t.Errorf("attachment 未交出: %+v", lb.Attachment)
-	}
-	if !lb.ScheduleEnabled {
-		t.Error("schedule.enabled=true 未交出")
 	}
 	if lb.Auth.Secret != "deadbeef" {
 		t.Errorf("auth 未交出: %+v", lb.Auth)

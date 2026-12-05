@@ -44,7 +44,7 @@ groot init [选项]
 | `subagents/` | 共享配置：子 Agent 定义 |
 | `logs/` | 运行日志 |
 
-会话/对话、定时任务、集群成员等运行时数据存储在数据库（SQLite/MySQL/PostgreSQL）中，不再以本地目录形式存在。SQLite 模式下数据库文件为 `~/.groot/groot.db`，由首次启动时自动创建。
+会话/对话、定时任务（已于 2026-12-05 移除，旧数据原样保留）、集群成员等运行时数据存储在数据库（SQLite/MySQL/PostgreSQL）中，不再以本地目录形式存在。SQLite 模式下数据库文件为 `~/.groot/groot.db`，由首次启动时自动创建。
 
 **目录与文件检查逻辑**：每个目录和文件单独处理，已存在则提示"已存在，跳过创建"，不存在则创建并提示"创建成功"，永远不会覆盖用户已有内容。`bootstrap.yaml` 文件以 `0600` 权限创建（可能承载数据库凭据），`GROOT.md` 以 `0644`、目录以 `0755` 创建。
 
@@ -79,7 +79,7 @@ GROOT.md 创建成功
 
 #### 1.4.1 `bootstrap.yaml`
 
-由 [`config.GenerateBootstrapTemplate`](../../../internal/config/bootstrap_template.go) 生成，文件名常量 `config.BootstrapFileName`。文件只承载**启动时读取**的配置：Agent 元信息、HTTP 服务监听、日志、调度器与限流后台协程的构造参数、数据库连接。模型、限流阈值、通知渠道、附件限制、定时任务开关等业务配置存放在数据库配置表中，由 Web 设置面板维护，不出现在模板里。
+由 [`config.GenerateBootstrapTemplate`](../../../internal/config/bootstrap_template.go) 生成，文件名常量 `config.BootstrapFileName`。文件只承载**启动时读取**的配置：Agent 元信息、HTTP 服务监听、日志、调度器与限流后台协程的构造参数、数据库连接。模型、限流阈值、通知渠道、附件限制、定时任务开关（该开关已于 2026-12-05 移除）等业务配置存放在数据库配置表中，由 Web 设置面板维护，不出现在模板里。
 
 模板内容**全注释**：每一项都标明键名、默认值与含义，全部缺省值由代码（`applyBootstrapDefaults`）提供，文件保持全注释状态即可正常启动。部署者只需取消注释并修改需要偏离默认值的那几行。改动本文件需重启服务才生效。
 

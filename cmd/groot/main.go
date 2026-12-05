@@ -26,11 +26,9 @@ import (
 	"github.com/zfd81/groot/internal/lifecycle"
 	"github.com/zfd81/groot/internal/llm"
 	"github.com/zfd81/groot/internal/logger"
-	"github.com/zfd81/groot/internal/mcp"
 	"github.com/zfd81/groot/internal/memory"
 	"github.com/zfd81/groot/internal/plugin"
 	"github.com/zfd81/groot/internal/repo/repofactory"
-	"github.com/zfd81/groot/internal/schedule"
 	"github.com/zfd81/groot/internal/scheduler"
 	"github.com/zfd81/groot/internal/setting"
 )
@@ -316,21 +314,13 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 	reg := agent.BuildAgentRegistry(context.Background(), agentsDir, cfg.SubAgent, modelService, log)
 	log.Info("Agents 加载完成", zap.Strings("agents", reg.Names()), zap.String("dir", agentsDir))
 
-	// Create executor (used by both API server and schedule runner)
+	// Create executor (used by API server)
 	exec := agent.NewExecutor(memMgr, reg, runtimeState, settings, log)
 
-	// Declare schedule module variables (used by leader callbacks and API server)
+	// 统一调度器：仅由 Leader 启动
 	var sched *scheduler.Scheduler
-	var scheduleMgr *schedule.Manager
-	var scheduleEngine *schedule.Engine
-	var scheduleStorage *schedule.Storage
-	var scheduleRunner *schedule.Runner
 	// 集群消息服务：在 clusterInst 创建后赋值，startLeaderTasks 闭包中引用
 	var clusterMsg *cluster.MessageService
-
-	// Initialize schedule module (storage and runner needed regardless of leader status)
-	scheduleStorage = schedule.NewStorage(repos.Schedule, log)
-	scheduleRunner = schedule.NewRunner(exec, memMgr, scheduleStorage, log)
 
 	// Define leader task callbacks
 	startLeaderTasks := func() {
@@ -345,19 +335,6 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 			return
 		}
 
-		scheduleEngine = schedule.NewEngine(sched, scheduleRunner, scheduleStorage, log)
-		if err := scheduleEngine.Start(); err != nil {
-			log.Error("无法启动调度引擎", zap.Error(err))
-			return
-		}
-
-		// Register sync task
-		syncInterval, _ := time.ParseDuration(cfg.Schedule.SyncInterval)
-		if syncInterval <= 0 {
-			syncInterval = 30 * time.Second
-		}
-		sched.AddDuration(syncInterval, gocron.NewTask(schedule.NewSyncTask(scheduleEngine, scheduleStorage, log)), "system-sync", "sync")
-
 		// Register cluster message cleanup (daily 03:00, leader only; retention 见 cluster.messageRetention)
 		if clusterMsg != nil {
 			sched.AddDaily(3, 0, gocron.NewTask(cluster.NewMessageCleanupTask(clusterMsg, log)),
@@ -366,26 +343,6 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 			// 正常接线下不可达：clusterMsg 必须在 clusterInst.Join 之前赋值
 			log.Error("集群消息服务未挂接,跳过清理任务注册")
 		}
-
-		// 调度工具一律注册，可见性交给门控每次求值：
-		// 开关是「是否允许在对话中创建定时任务」的策略判断，改完下一次对话即生效，
-		// 不必重启。注册与否若跟着开关走，就又变成了启动期决定。
-		scheduleMgr = schedule.NewManager(scheduleStorage, scheduleEngine, scheduleRunner, log)
-		reg.Main().MCPManager.SetBuiltinGate(mcp.BuiltinGroupSchedule, func() bool {
-			// 读表加超时：DB 挂起时不能让取工具无限等待，超时同样走默认值回退
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			sc, err := settings.Schedule(ctx)
-			if err != nil {
-				// 配置表读取失败时按代码默认值（关闭）判定，一次查询失败不应打开本应关闭的功能
-				log.Warn("读取调度开关失败,按代码默认值处理", zap.Error(err))
-				return false
-			}
-			return sc.Enabled
-		})
-		scheduleTools := schedule.NewScheduleTools(scheduleMgr)
-		reg.Main().MCPManager.RegisterBuiltinTools(scheduleTools)
-		log.Info("调度工具已注册", zap.Int("count", len(scheduleTools)))
 
 		sched.Start()
 		log.Info("统一调度器已启动 (Leader)",
@@ -399,10 +356,6 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 				log.Error("无法停止调度器", zap.Error(err))
 			}
 			sched = nil
-		}
-		if scheduleMgr != nil {
-			reg.Main().MCPManager.UnregisterBuiltinTools()
-			scheduleMgr = nil
 		}
 	}
 
@@ -447,7 +400,7 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 	pluginMgr := plugin.NewManager(plugin.Options{HomeDir: homeDir, Log: log, LogLevel: cfg.Logging.Level})
 
 	// Create API server
-	srv := api.NewServer(*cfg, homeDir, log, memMgr, runtimeState, exec, reg, &scheduleMgr, repos.User, modelService, repos.APIKey, repos.Member, repos.SyncResource, settings, clusterInst, role, pluginMgr)
+	srv := api.NewServer(*cfg, homeDir, log, memMgr, runtimeState, exec, reg, repos.User, modelService, repos.APIKey, repos.Member, repos.SyncResource, settings, clusterInst, role, pluginMgr)
 
 	// 停止来源 1：操作系统信号
 	sigCh := make(chan os.Signal, 1)

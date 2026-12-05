@@ -16,7 +16,7 @@
 
 - 会话执行链路（Agent 执行、LLM 调用、工具/MCP 调用、子 Agent 调用、对话记录保存等）产生的日志均携带 `session_id` 字段
 - 系统级日志（系统启动、配置加载、MCP 热加载、API Key 管理等）不携带 `session_id`，以字段缺失作为系统级日志的天然标识
-- 定时任务触发的执行同样携带其生成的 `session_id`
+- 定时任务触发的执行同样携带其生成的 `session_id`（已于 2026-12-05 移除，旧数据原样保留）
 - 后端按会话 ID 查询日志：扫描最近 7 天的日志文件，返回该会话最新的至多 1000 条结构化日志
 - 前端在对话窗口顶栏右侧提供日志按钮，会话尚未产生（未发送过消息）时按钮禁用
 - 日志弹窗以格式化列表展示：时间、级别（带颜色徽标，error 红色高亮）、消息文本
@@ -45,7 +45,7 @@ func (l *Logger) With(fields ...zap.Field) *Logger
 
 - `Executor.Execute`（`internal/agent/executor.go`）是会话执行入口。入口处派生 `sessionLog := e.logger.With(zap.String("session_id", sessionID))`，通过 `logger.NewContext` 放入 ctx 向下传递；`Execute` 内部的日志调用均使用 `sessionLog`。
 - 下游组件（`Engine.Run`、`call_agent` 及执行链路上的其他日志调用）通过 `logger.FromContext(ctx)` 获取 logger，自动携带 `session_id`；ctx 中没有时回退到全局 logger。
-- 定时任务（`internal/schedule/runner.go`）调用同一个 `Executor.Execute`，注入逻辑自动生效；runner 自身在调用前后的日志显式携带 `session_id` 字段。
+- 定时任务（`internal/schedule/runner.go`，已于 2026-12-05 移除）调用同一个 `Executor.Execute`，注入逻辑自动生效；runner 自身在调用前后的日志显式携带 `session_id` 字段。
 
 会话标识的作用范围仅限执行链路：全局 logger 的创建方式、日志文件格式（JSON）、按日期轮转策略以及系统级日志的调用方式均与会话标识机制无关。
 

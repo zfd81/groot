@@ -363,7 +363,7 @@ class TestWebEndpointAccess:
     """/web/* 端点访问控制测试
 
     语义：/web/skills /web/tools /web/agents 需要 Web 登录 Cookie；
-    Bearer API Key（JWT）只对 API 端点（/chat/completions /sess /schedule）有效，
+    Bearer API Key（JWT）只对 API 端点（/chat/completions /sess）有效，
     拿它打 /web/* 应得到 401。
     """
 

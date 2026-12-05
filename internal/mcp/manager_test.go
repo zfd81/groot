@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/cloudwego/eino/components/tool"
-
 	"github.com/zfd81/groot/internal/logger"
 )
 
@@ -64,21 +62,6 @@ func TestManager_RegisterWithError(t *testing.T) {
 	}
 	if infos[0].ToolCount != 0 {
 		t.Errorf("expected 0 tools for broken MCP, got %d", infos[0].ToolCount)
-	}
-}
-
-func TestManager_RegisterBuiltinTools(t *testing.T) {
-	mgr := newTestManager()
-
-	// Create a simple tool that implements tool.BaseTool via a mock approach is complex,
-	// so we test with nil and verify it doesn't panic.
-	// RegisterBuiltinTools with empty map should be safe.
-	mgr.RegisterBuiltinTools(map[string]tool.BaseTool{})
-
-	// GetTools should return empty list (no MCP tools, no builtin tools)
-	tools := mgr.GetTools()
-	if len(tools) != 0 {
-		t.Errorf("expected 0 tools, got %d", len(tools))
 	}
 }
 
@@ -662,7 +645,7 @@ func TestConfigToolsFieldRoundTrip(t *testing.T) {
 	}
 }
 
-// Ensure that RegisterBuiltinTools doesn't crash with nil logger
+// Ensure that NewManager doesn't crash with nil logger
 func TestNewManager_NilLogger(t *testing.T) {
 	mgr := newTestManager()
 	if mgr == nil {

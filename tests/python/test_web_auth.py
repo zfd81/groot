@@ -16,7 +16,7 @@
 - TC-WEB-009 用户已存在时 /web/me 的 needs_setup 为 false
 - TC-WEB-010 /web/password 旧密码错误返回 401 wrong_password
 - TC-WEB-011 修改密码全流程：改后旧密码登录失败、新密码登录成功（测后改回原密码）
-- TC-WEB-012 Web Cookie 通行 API 组端点（/sess/history、/schedule，等同 all 权限）
+- TC-WEB-012 Web Cookie 通行 API 组端点（/sess/history，等同 all 权限）
 - TC-WEB-013 修改密码新密码不足 8 位返回 400
 
 说明：/web/setup 的弱密码（<8 位）校验在已有用户时不可达（先返回 409），
@@ -248,9 +248,3 @@ class TestWebCookieAPIAccess:
         s = _web_login(BASE_URL)
         r = s.get(f"{BASE_URL}/sess/history", timeout=5)
         assert r.status_code == 200, r.text
-
-    def test_cookie_access_schedule(self, server):
-        s = _web_login(BASE_URL)
-        r = s.get(f"{BASE_URL}/schedule", timeout=5)
-        assert r.status_code == 200, r.text
-        assert isinstance(r.json(), list)

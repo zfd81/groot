@@ -1,8 +1,9 @@
 // Package main runs system tests against MySQL/PostgreSQL/SQLite.
 // Run with:
-//   go run tests/sysdb/dbtest.go sqlite
-//   go run tests/sysdb/dbtest.go mysql
-//   go run tests/sysdb/dbtest.go postgres
+//
+//	go run tests/sysdb/dbtest.go sqlite
+//	go run tests/sysdb/dbtest.go mysql
+//	go run tests/sysdb/dbtest.go postgres
 package main
 
 import (
@@ -16,7 +17,6 @@ import (
 	"github.com/zfd81/groot/internal/memory"
 	"github.com/zfd81/groot/internal/repo"
 	"github.com/zfd81/groot/internal/repo/repofactory"
-	"github.com/zfd81/groot/internal/schedule"
 )
 
 func main() {
@@ -61,7 +61,7 @@ func main() {
 	if driver == "mysql" || driver == "postgres" {
 		tables := []string{
 			"shared_resources", "memory_chats", "memory_sessions",
-			"schedule_executions", "schedule_tasks", "cluster_members",
+			"cluster_members",
 		}
 		for _, t := range tables {
 			sqlxDB.Exec("DELETE FROM " + t)
@@ -72,7 +72,6 @@ func main() {
 	repos := repofactory.NewRepos(sqlxDB, dialect, homeDir)
 
 	testMember(repos.Member)
-	testSchedule(repos.Schedule)
 	testMemory(repos.Memory)
 	testResource(repos.Resource, driver)
 
@@ -124,69 +123,6 @@ func testMember(r repo.MemberRepo) {
 		fail("Member.Remove", err)
 	}
 	pass("Member.Remove")
-}
-
-func testSchedule(r schedule.ScheduleRepo) {
-	ctx := context.Background()
-
-	taskID := fmt.Sprintf("sysdb-task-%d", os.Getpid())
-	task := &schedule.Task{
-		ID: taskID, Name: "system test", Schedule: "0 0 * * *",
-		Status: "active",
-	}
-	if err := r.SaveTask(ctx, task); err != nil {
-		fail("Schedule.SaveTask", err)
-	}
-	pass("Schedule.SaveTask")
-
-	loaded, err := r.LoadTask(ctx, taskID)
-	if err != nil || loaded.Name != "system test" {
-		fail("Schedule.LoadTask", fmt.Errorf("got=%v err=%v", loaded, err))
-	}
-	pass("Schedule.LoadTask")
-
-	tasks, err := r.ListByStatus(ctx, "active")
-	if err != nil || len(tasks) < 1 {
-		fail("Schedule.ListByStatus", err)
-	}
-	pass("Schedule.ListByStatus (%d)", len(tasks))
-
-	if err := r.MoveStatus(ctx, taskID, "disabled", loaded.Version); err != nil {
-		fail("Schedule.MoveStatus", err)
-	}
-	pass("Schedule.MoveStatus")
-
-	now := time.Now()
-	fin := now.Add(time.Second)
-	rec := &schedule.ExecutionRecord{
-		ExecutionID: fmt.Sprintf("exec-%d", os.Getpid()),
-		TaskID:      taskID,
-		StartedAt:   now,
-		FinishedAt:  &fin,
-		Status:      "running",
-	}
-	if err := r.SaveExecution(ctx, rec); err != nil {
-		fail("Schedule.SaveExecution", err)
-	}
-	pass("Schedule.SaveExecution")
-
-	loaded2, _ := r.LoadTask(ctx, taskID)
-	rec.Status = "success"
-	if err := r.CompleteExecution(ctx, rec, now.Add(time.Hour), now, loaded2.Version); err != nil {
-		fail("Schedule.CompleteExecution", err)
-	}
-	pass("Schedule.CompleteExecution")
-
-	execs, err := r.ListExecutions(ctx, taskID, 10)
-	if err != nil || len(execs) != 1 {
-		fail("Schedule.ListExecutions", fmt.Errorf("got %d err=%v", len(execs), err))
-	}
-	pass("Schedule.ListExecutions")
-
-	if err := r.DeleteTask(ctx, taskID); err != nil {
-		fail("Schedule.DeleteTask", err)
-	}
-	pass("Schedule.DeleteTask")
 }
 
 func testMemory(r repo.MemoryRepo) {

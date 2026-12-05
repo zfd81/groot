@@ -22,132 +22,39 @@ import (
 	"github.com/zfd81/groot/internal/logger"
 )
 
-// BuiltinGroupSchedule 是内置调度工具的组名：RegisterBuiltinTools 写入
-// ToolInfo.MCP 的值与 SetBuiltinGate 的键都用它。
-const BuiltinGroupSchedule = "schedule"
-
 // Manager manages all MCP configurations and tool registry
 type Manager struct {
-	mcps         map[string]*MCPConfig
-	clients      map[string]client.MCPClient // mcp-go clients per MCP
-	einoTools    map[string]tool.BaseTool    // eino tools from MCP servers
-	builtinTools map[string]tool.BaseTool    // built-in tools (e.g., schedule)
-	toolInfos    map[string]*ToolInfo        // tool metadata (for API)
-	builtinGates map[string]func() bool      // 内置工具组的可见性门控，每次取用时求值
-	errors       map[string]string           // MCP discovery errors
-	logger       *logger.Logger
-	mu           sync.RWMutex
+	mcps      map[string]*MCPConfig
+	clients   map[string]client.MCPClient // mcp-go clients per MCP
+	einoTools map[string]tool.BaseTool    // eino tools from MCP servers
+	toolInfos map[string]*ToolInfo        // tool metadata (for API)
+	errors    map[string]string           // MCP discovery errors
+	logger    *logger.Logger
+	mu        sync.RWMutex
 }
 
 // NewManager creates a new MCP manager
 func NewManager(log *logger.Logger) *Manager {
 	return &Manager{
-		mcps:         make(map[string]*MCPConfig),
-		clients:      make(map[string]client.MCPClient),
-		einoTools:    make(map[string]tool.BaseTool),
-		builtinTools: make(map[string]tool.BaseTool),
-		toolInfos:    make(map[string]*ToolInfo),
-		builtinGates: make(map[string]func() bool),
-		errors:       make(map[string]string),
-		logger:       log,
+		mcps:      make(map[string]*MCPConfig),
+		clients:   make(map[string]client.MCPClient),
+		einoTools: make(map[string]tool.BaseTool),
+		toolInfos: make(map[string]*ToolInfo),
+		errors:    make(map[string]string),
+		logger:    log,
 	}
 }
 
-// SetBuiltinGate 给一组内置工具挂上可见性门控。group 与 RegisterBuiltinTools
-// 写入 ToolInfo.MCP 的值一致（调度工具为 BuiltinGroupSchedule）。
-//
-// 传函数而非布尔值，是为了把「是否可用」的求值推迟到每次取工具时：
-// 布尔值在挂载那一刻就被定死，改配置要重启才生效；函数则每次读到当前值，
-// 于是配置表一改，下一次对话就按新值走。
-//
-// 未挂门控的组一律可见，因此既有内置工具不受影响。
-func (m *Manager) SetBuiltinGate(group string, allow func() bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.builtinGates[group] = allow
-}
-
-// hiddenGroups 把各门控各求值一次，返回当前被挡住的组名集合。
-// 求值放在锁外：门控可能读配置表，不能让 I/O 占着 Manager 的锁；
-// 求值与过滤之间门控翻转属良性竞争，下一次调用即按新值走。
-//
-// 没有内置工具时不求值门控：Leader 降级后 UnregisterBuiltinTools 清空了
-// builtinTools 但门控仍挂着，此时求值只是白读一次配置表。
-func (m *Manager) hiddenGroups() map[string]struct{} {
-	m.mu.RLock()
-	if len(m.builtinTools) == 0 {
-		m.mu.RUnlock()
-		return nil
-	}
-	gates := make(map[string]func() bool, len(m.builtinGates))
-	for g, f := range m.builtinGates {
-		gates[g] = f
-	}
-	m.mu.RUnlock()
-
-	hidden := make(map[string]struct{}, len(gates))
-	for g, f := range gates {
-		if !f() {
-			hidden[g] = struct{}{}
-		}
-	}
-	return hidden
-}
-
-// builtinHidden 判断名为 name 的内置工具是否被挡住。调用方需持有读锁。
-// 只对 builtinTools 里的工具生效：MCP 工具不受门控影响，即便 MCP 名恰好与组名相同。
-func (m *Manager) builtinHidden(name string, hidden map[string]struct{}) bool {
-	if _, isBuiltin := m.builtinTools[name]; !isBuiltin {
-		return false
-	}
-	info, ok := m.toolInfos[name]
-	if !ok {
-		return false
-	}
-	_, h := hidden[info.MCP]
-	return h
-}
-
-// GetTools returns all eino tools (MCP + builtin) for engine usage.
-// 被门控挡住的内置工具不返回给模型。
+// GetTools returns all eino tools from external MCP servers for engine usage.
 func (m *Manager) GetTools() []tool.BaseTool {
-	hidden := m.hiddenGroups()
-
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	result := make([]tool.BaseTool, 0, len(m.einoTools)+len(m.builtinTools))
+	result := make([]tool.BaseTool, 0, len(m.einoTools))
 	for _, t := range m.einoTools {
 		result = append(result, t)
 	}
-	for name, t := range m.builtinTools {
-		if m.builtinHidden(name, hidden) {
-			continue
-		}
-		result = append(result, t)
-	}
 	return result
-}
-
-// RegisterBuiltinTools registers built-in tools (e.g., schedule tools)
-func (m *Manager) RegisterBuiltinTools(tools map[string]tool.BaseTool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for name, t := range tools {
-		m.builtinTools[name] = t
-		info, err := t.Info(context.Background())
-		if err != nil || info == nil {
-			continue
-		}
-		m.toolInfos[name] = &ToolInfo{
-			Name:        info.Name,
-			Description: info.Desc,
-			MCP:         BuiltinGroupSchedule,
-		}
-	}
-
-	m.logger.Info("注册内置工具", zap.Int("count", len(tools)))
 }
 
 // registerLocked stores MCP config and tool metadata (caller must hold m.mu.Lock)
@@ -177,18 +84,6 @@ func (m *Manager) Register(config *MCPConfig, tools []ToolDefinition, discoveryE
 
 	m.registerLocked(config, tools, discoveryError)
 	m.logger.Info("Registered MCP tools", zap.String("name", config.Name), zap.Int("tools", len(tools)))
-}
-
-// UnregisterBuiltinTools removes all built-in tools (e.g., schedule tools)
-func (m *Manager) UnregisterBuiltinTools() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for name := range m.builtinTools {
-		delete(m.toolInfos, name)
-	}
-	m.builtinTools = make(map[string]tool.BaseTool)
-	m.logger.Info("已注销内置工具")
 }
 
 // Unregister removes an MCP configuration
@@ -223,17 +118,11 @@ func (m *Manager) Get(name string) (*MCPConfig, bool) {
 }
 
 // GetTool retrieves a tool by name.
-// 被门控挡住的内置工具按「不存在」返回，与 ListTools 口径一致。
 func (m *Manager) GetTool(name string) (*ToolInfo, bool) {
-	hidden := m.hiddenGroups()
-
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	tool, ok := m.toolInfos[name]
-	if !ok || m.builtinHidden(name, hidden) {
-		return nil, false
-	}
-	return tool, true
+	return tool, ok
 }
 
 // List returns all registered MCPs
@@ -249,19 +138,12 @@ func (m *Manager) List() []*MCPConfig {
 }
 
 // ListTools returns all registered tools metadata.
-// 被门控挡住的内置工具不出现在结果里：清单是给使用者看的，
-// 列出一个模型拿不到的工具只会造成误解。
 func (m *Manager) ListTools() []*ToolInfo {
-	hidden := m.hiddenGroups()
-
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	result := make([]*ToolInfo, 0, len(m.toolInfos))
-	for name, tool := range m.toolInfos {
-		if m.builtinHidden(name, hidden) {
-			continue
-		}
+	for _, tool := range m.toolInfos {
 		result = append(result, tool)
 	}
 	return result
@@ -316,20 +198,11 @@ func (m *Manager) Count() int {
 	return len(m.mcps)
 }
 
-// ToolCount 返回当前可见的工具数量，与 ListTools 同口径：
-// 被门控挡住的内置工具不计入。
+// ToolCount returns the number of registered tools.
 func (m *Manager) ToolCount() int {
-	hidden := m.hiddenGroups()
-
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	n := 0
-	for name := range m.toolInfos {
-		if !m.builtinHidden(name, hidden) {
-			n++
-		}
-	}
-	return n
+	return len(m.toolInfos)
 }
 
 // LoadAll loads all MCP configs from directory

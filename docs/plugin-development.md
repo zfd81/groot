@@ -422,7 +422,7 @@ permission:
   word-count: chat
 ```
 
-`asr-router` 官方映射为 `chat`。可用权限点为：`chat`、`status`、`detail`、`history`、`delete`、`session`、`schedule`、`all`。
+`asr-router` 官方映射为 `chat`。可用权限点为：`chat`、`status`、`detail`、`history`、`delete`、`session`、`all`。
 
 插件不应自行验签或查询 API Key。需要区分调用来源时使用 `identity.caller`。配置改动重启后生效。
 

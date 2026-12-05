@@ -40,10 +40,6 @@ func TestDefaults(t *testing.T) {
 	if rl.GlobalQPS != 0 || rl.GlobalConcurrency != 0 {
 		t.Errorf("全局限流默认应为 0（不限制）, got %v/%d", rl.GlobalQPS, rl.GlobalConcurrency)
 	}
-
-	if defaultScheduleEnabled() {
-		t.Error("定时任务默认应关闭")
-	}
 }
 
 // 委派层数默认允许 3 层。

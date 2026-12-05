@@ -31,7 +31,6 @@ var ErrNoSettingStore = errors.New("setting: 配置存储不可用")
 // （打开聊天页、点击话筒、转录接口被调用）均为单次按作用域的范围查询，不在热路径。
 // 限流参数由中间件在启动时取一次实例，在线改动经 Reconfigure 推送，
 // Security() 不在请求路径上。
-// Schedule() 位于每轮对话的取工具路径上，每轮一次范围查询；门控每组只求值一次。
 type Settings struct {
 	static config.Bootstrap
 	repo   repo.SettingRepo
@@ -147,26 +146,6 @@ func (s *Settings) Security(ctx context.Context) (config.SecurityConfig, error) 
 	return out, nil
 }
 
-// Schedule 返回定时任务配置。Enabled 来自配置表，
-// MaxConcurrentTasks 与 SyncInterval 来自 bootstrap.yaml（调度器构造参数）。
-// 内置工具门控每次取工具时调用它一次（每组一次，不是每工具一次），
-// 这是一次按作用域的范围查询，与 Executor 每次执行开始时读 Runtime 的代价相同。
-func (s *Settings) Schedule(ctx context.Context) (config.ScheduleConfig, error) {
-	base := config.ScheduleConfig{
-		Enabled:            defaultScheduleEnabled(),
-		MaxConcurrentTasks: s.static.Schedule.MaxConcurrentTasks,
-		SyncInterval:       s.static.Schedule.SyncInterval,
-	}
-	if s.repo == nil {
-		return base, nil
-	}
-	vals, err := s.globalValues(ctx)
-	if err != nil {
-		return config.ScheduleConfig{}, err
-	}
-	return scheduleFrom(base, vals), nil
-}
-
 // Runtime 一次取出全部运行时配置，供设置面板加载。
 // 设置面板需要多个分类，逐个调用会多次打数据库，这里合并为一次范围查询。
 func (s *Settings) Runtime(ctx context.Context) (RuntimeSettings, error) {
@@ -184,7 +163,6 @@ func (s *Settings) Runtime(ctx context.Context) (RuntimeSettings, error) {
 		SubAgent:   subAgentFrom(base.SubAgent, vals),
 		Attachment: attachmentFrom(base.Attachment, vals),
 		RateLimit:  rateLimitFrom(base.RateLimit, vals),
-		Schedule:   scheduleFrom(base.Schedule, vals),
 	}, nil
 }
 

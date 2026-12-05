@@ -629,4 +629,4 @@ TUI 退出后，如需排查历史日志，使用 `groot tail` 查看。
 - 同时通过 `Client.CancelChat` 发送 `DELETE /chat/:sessionID` 通知服务端停止生成
 - channel 关闭后 `waitForEvents` 读到关闭信号，返回 `StreamDoneMsg`
 
-与其他子命令关系：`groot chat` 是独立子命令，不影响现有 `init` / `status` / `skills` / `mcp` / `schedule` / `tail` / `pull` / `push` / `diff` 子命令。
+与其他子命令关系：`groot chat` 是独立子命令，不影响现有 `init` / `status` / `skills` / `mcp` / `tail` / `pull` / `push` / `diff` 子命令。

@@ -86,8 +86,6 @@ func (s *Settings) ImportLegacy(ctx context.Context, lb *config.LegacyBusiness) 
 	addFloat(KeyRateLimitDefaultQPS, lb.RateLimit.DefaultQPS)
 	addInt(KeyRateLimitDefaultConcurrency, lb.RateLimit.DefaultConcurrency)
 
-	addTrue(KeyScheduleEnabled, lb.ScheduleEnabled)
-
 	addStr(KeyAuthSecret, lb.Auth.Secret)
 
 	if len(rows) == 0 {

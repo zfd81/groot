@@ -24,7 +24,6 @@ func TestImportLegacy_WritesNonZero(t *testing.T) {
 			Enabled:    true,
 			DefaultQPS: 25,
 		},
-		ScheduleEnabled: true,
 	}
 	if err := s.ImportLegacy(ctx, lb); err != nil {
 		t.Fatalf("ImportLegacy: %v", err)
@@ -49,10 +48,6 @@ func TestImportLegacy_WritesNonZero(t *testing.T) {
 	sec, _ := s.Security(ctx)
 	if !sec.RateLimit.Enabled || sec.RateLimit.DefaultQPS != 25 {
 		t.Errorf("rate_limit = %+v", sec.RateLimit)
-	}
-	sch, _ := s.Schedule(ctx)
-	if !sch.Enabled {
-		t.Error("schedule.enabled 未迁入")
 	}
 }
 
@@ -132,8 +127,6 @@ attachment:
   max_total_size: 500
   max_count: 9
   allowed_types: [".pdf", ".txt"]
-schedule:
-  enabled: true
 security:
   auth:
     secret: "deadbeef"
@@ -226,11 +219,4 @@ message:
 		t.Errorf("auth = %+v", sec.Auth)
 	}
 
-	sch, err := s.Schedule(ctx)
-	if err != nil {
-		t.Fatalf("Schedule: %v", err)
-	}
-	if !sch.Enabled {
-		t.Error("schedule.enabled 未迁入")
-	}
 }

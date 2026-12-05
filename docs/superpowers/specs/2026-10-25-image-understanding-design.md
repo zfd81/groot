@@ -34,7 +34,7 @@ Groot 提供图片解析能力：调用方提交一张图片和一段可选的�
 
 与 `/audio/transcriptions`、`/audio/speech` 同在一个路由组，权限判定在 `internal/api/middleware/auth.go` 的 `getRequiredPermission` 中与之并列：图片解析是聊天输入的一种形式，权限点取 `chat`。`ValidPermissions` 与 Web 端 `permissionOptions` 的取值集合保持不变。
 
-本接口与会话无关，不要求 `X-User-ID`，与 `/audio/*`、`/schedule/*` 一致。
+本接口与会话无关，不要求 `X-User-ID`，与 `/audio/*`、`/schedule/*`（已于 2026-12-05 移除，旧数据原样保留）一致。
 
 只注册对外路由，不注册 `/web/image/understanding`：当前没有界面会调用它。以后需要时按音频接口的既有模式增加一行注册、共用同一个 `Serve` 方法即可。
 

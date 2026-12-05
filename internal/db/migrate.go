@@ -39,34 +39,6 @@ func sqliteDDL() []string {
 			heartbeat_at INTEGER NOT NULL,
 			created_at   INTEGER NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS schedule_tasks (
-			id            INTEGER PRIMARY KEY AUTOINCREMENT,
-			task_id       TEXT NOT NULL,
-			name          TEXT NOT NULL,
-			schedule_expr TEXT NOT NULL,
-			status        TEXT NOT NULL,
-			payload       TEXT NOT NULL,
-			next_run_at   INTEGER,
-			last_run_at   INTEGER,
-			version       INTEGER NOT NULL DEFAULT 0,
-			created_at    INTEGER NOT NULL,
-			updated_at    INTEGER NOT NULL
-		)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_task_id ON schedule_tasks(task_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_status_next_run ON schedule_tasks(status, next_run_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_st_updated_at ON schedule_tasks(updated_at)`,
-		`CREATE TABLE IF NOT EXISTS schedule_executions (
-			id           INTEGER PRIMARY KEY AUTOINCREMENT,
-			execution_id TEXT NOT NULL,
-			task_id      TEXT NOT NULL,
-			started_at   INTEGER NOT NULL,
-			finished_at  INTEGER,
-			status       TEXT NOT NULL,
-			detail       TEXT NOT NULL
-		)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_execution_id ON schedule_executions(execution_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_task_started ON schedule_executions(task_id, started_at DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_se_started_at ON schedule_executions(started_at)`,
 		`CREATE TABLE IF NOT EXISTS memory_sessions (
 			session_id TEXT NOT NULL PRIMARY KEY,
 			tenant_id  TEXT NOT NULL DEFAULT '',
@@ -200,34 +172,6 @@ func mysqlDDL() []string {
 			pid          INT          NOT NULL,
 			heartbeat_at BIGINT       NOT NULL,
 			created_at   BIGINT       NOT NULL
-		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-		`CREATE TABLE IF NOT EXISTS schedule_tasks (
-			id            BIGINT       PRIMARY KEY AUTO_INCREMENT,
-			task_id       VARCHAR(64)  NOT NULL,
-			name          VARCHAR(255) NOT NULL,
-			schedule_expr VARCHAR(64)  NOT NULL,
-			status        VARCHAR(16)  NOT NULL,
-			payload       LONGTEXT     NOT NULL,
-			next_run_at   BIGINT,
-			last_run_at   BIGINT,
-			version       BIGINT       NOT NULL DEFAULT 0,
-			created_at    BIGINT       NOT NULL,
-			updated_at    BIGINT       NOT NULL,
-			UNIQUE KEY uk_task_id (task_id),
-			KEY idx_status_next_run (status, next_run_at),
-			KEY idx_updated_at (updated_at)
-		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-		`CREATE TABLE IF NOT EXISTS schedule_executions (
-			id           BIGINT      PRIMARY KEY AUTO_INCREMENT,
-			execution_id VARCHAR(64) NOT NULL,
-			task_id      VARCHAR(64) NOT NULL,
-			started_at   BIGINT      NOT NULL,
-			finished_at  BIGINT,
-			status       VARCHAR(16) NOT NULL,
-			detail       LONGTEXT    NOT NULL,
-			UNIQUE KEY uk_execution_id (execution_id),
-			KEY idx_task_started (task_id, started_at DESC),
-			KEY idx_started_at (started_at)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE IF NOT EXISTS memory_sessions (
 			session_id VARCHAR(64)  NOT NULL PRIMARY KEY,
@@ -363,34 +307,6 @@ func postgresDDL() []string {
 			heartbeat_at BIGINT       NOT NULL,
 			created_at   BIGINT       NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS schedule_tasks (
-			id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-			task_id       VARCHAR(64)  NOT NULL,
-			name          VARCHAR(255) NOT NULL,
-			schedule_expr VARCHAR(64)  NOT NULL,
-			status        VARCHAR(16)  NOT NULL,
-			payload       TEXT         NOT NULL,
-			next_run_at   BIGINT,
-			last_run_at   BIGINT,
-			version       BIGINT       NOT NULL DEFAULT 0,
-			created_at    BIGINT       NOT NULL,
-			updated_at    BIGINT       NOT NULL
-		)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_task_id ON schedule_tasks(task_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_status_next_run ON schedule_tasks(status, next_run_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_st_updated_at ON schedule_tasks(updated_at)`,
-		`CREATE TABLE IF NOT EXISTS schedule_executions (
-			id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-			execution_id VARCHAR(64) NOT NULL,
-			task_id      VARCHAR(64) NOT NULL,
-			started_at   BIGINT      NOT NULL,
-			finished_at  BIGINT,
-			status       VARCHAR(16) NOT NULL,
-			detail       TEXT        NOT NULL
-		)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uk_execution_id ON schedule_executions(execution_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_task_started ON schedule_executions(task_id, started_at DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_se_started_at ON schedule_executions(started_at)`,
 		`CREATE TABLE IF NOT EXISTS memory_sessions (
 			session_id VARCHAR(64)  NOT NULL PRIMARY KEY,
 			tenant_id  VARCHAR(64)  NOT NULL DEFAULT '',

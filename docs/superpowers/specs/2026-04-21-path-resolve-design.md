@@ -10,7 +10,7 @@
 
 1. **节点本地配置**（`env.yaml`）— 含数据库连接凭据，按节点本地维护
 2. **集群共享配置**（`config.yaml` / `skills/` / `subagents/` / `mcp/` / `GROOT.md`）— 本地 HOME 是运行时读取入口；多主机模式下通过 `groot push/pull/diff` 与 `shared_resources` 表同步
-3. **运行时数据**（cluster 成员 / schedule 任务 / memory 会话/对话）— SQLite 模式落 `~/.groot/groot.db`，MySQL/PG 模式落远端数据库
+3. **运行时数据**（cluster 成员 / schedule 任务（已于 2026-12-05 移除，旧数据原样保留） / memory 会话/对话）— SQLite 模式落 `~/.groot/groot.db`，MySQL/PG 模式落远端数据库
 4. **运行日志**（`logs/`）— 永远本地磁盘，不参与同步
 
 运行时数据已下沉到数据库后端，不再需要在文件系统上拼基目录；本文档只关心**本地文件系统路径**的解析规则。
@@ -161,6 +161,6 @@ func NewHandler(cfg config.AttachmentConfig) *Handler {
 
 1. **简化配置**：skills、mcp、subagents 目录通常不需要自定义位置，固定路径减少配置复杂度
 2. **避免错误**：固定路径避免用户配置错误导致工具加载失败
-3. **运行时数据下沉到 DB**：cluster / schedule / memory 三个模块走 `Repository` 接口，无需在文件系统上拼基目录；统一由 `env.yaml` 的 `database` 节决定 SQLite / MySQL / PostgreSQL
+3. **运行时数据下沉到 DB**：cluster / schedule（已于 2026-12-05 移除，旧数据原样保留） / memory 三个模块走 `Repository` 接口，无需在文件系统上拼基目录；统一由 `env.yaml` 的 `database` 节决定 SQLite / MySQL / PostgreSQL
 4. **保持灵活性**：日志目录可能需要放在不同存储位置（如 SSD），保留可配置性
 5. **env.yaml 节点本地化**：含数据库凭据等基础设施信息，每个节点独立维护，不参与 sync 分发

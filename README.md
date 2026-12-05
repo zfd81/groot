@@ -35,7 +35,6 @@ Groot 是面向业务系统的 AI Agent 服务。通过 REST API 接入，让你
 | **多模型切换** | 支持创建多个 LLM 模型（Web UI 管理），按请求通过 `model` 字段指定，Web 界面可视化切换 |
 | **OpenAI 兼容接口** | 对话、模型列表、语音、图片接口遵循 OpenAI 的路径、请求与响应形状，可直接使用 OpenAI 官方 SDK 接入（`base_url` 指向 Groot 即可） |
 | **流式进度反馈** | 实时返回执行过程和结果，调用方全程可见 |
-| **定时任务调度** | 通过对话创建定时任务，系统在指定时间自动执行，结果由 LLM 调用 MCP 工具（邮件、Webhook、IM 等）通知 |
 | **热插拔扩展** | Skills 支持动态添加，无需重启服务 |
 | **数据库后端** | 运行数据统一存储在数据库中，默认 SQLite 零配置，可切换 MySQL/PostgreSQL 支持多实例集群部署 |
 | **集群管理** | 多实例共享数据库自动组成集群并选举 Leader；Web 界面查看成员状态、远程重启任意实例，MySQL/PostgreSQL 模式下可在实例间同步配置资源 |
@@ -88,10 +87,10 @@ Session（会话）
 │  │ (SSE流式)   │→ │ (ReAct模式) │→ │ (文件/HTTP) │          │
 │  └─────────────┘  └─────────────┘  └─────────────┘          │
 │                              ↓                               │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐          │
-│  │ Memory 存储 │  │ Skills 注册 │  │ 定时调度    │          │
-│  │ (数据库)    │  │             │  │ (gocron)    │          │
-│  └─────────────┘  └─────────────┘  └─────────────┘          │
+│  ┌─────────────┐  ┌─────────────┐                           │
+│  │ Memory 存储 │  │ Skills 注册 │                           │
+│  │ (数据库)    │  │             │                           │
+│  └─────────────┘  └─────────────┘                           │
 └─────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────┐
@@ -222,7 +221,7 @@ Groot 启动时会创建一个工作目录（Home 目录），默认位置为 `~
 │   └── groot-{date}.log           # 日志文件
 ```
 
-> **运行时数据存储在数据库中：** 会话与对话历史、附件内容、定时任务及其执行记录、集群成员注册信息统一存储在数据库中（默认 SQLite，文件为 `{GROOT_HOME}/groot.db`；可通过 `bootstrap.yaml` 切换为 MySQL/PostgreSQL），没有对应的文件目录。
+> **运行时数据存储在数据库中：** 会话与对话历史、附件内容、集群成员注册信息统一存储在数据库中（默认 SQLite，文件为 `{GROOT_HOME}/groot.db`；可通过 `bootstrap.yaml` 切换为 MySQL/PostgreSQL），没有对应的文件目录。
 
 ### 2.4 目录说明
 
@@ -283,7 +282,7 @@ export DEEPSEEK_API_KEY="sk-xxxx"
 
 `bootstrap.yaml` 中所有配置项均已注释并标注默认值，按需取消注释即可；改动本文件需重启服务生效。
 
-> **业务配置不在配置文件中**：模型、限流、附件限制、记忆、推理循环、委派、定时任务开关等业务配置存放在数据库配置表中，登录 Web 界面后在设置面板中维护，保存即生效。模型配置在 设置 → 模型，其余业务配置在 设置 → 配置。
+> **业务配置不在配置文件中**：模型、限流、附件限制、记忆、推理循环、委派等业务配置存放在数据库配置表中，登录 Web 界面后在设置面板中维护，保存即生效。模型配置在 设置 → 模型，其余业务配置在 设置 → 配置。
 
 > 完整配置项说明见 [四、配置详解](#四配置详解)，数据库配置见 [4.7 数据库配置（bootstrap.yaml）](#47-数据库配置bootstrapyaml)。
 
@@ -421,11 +420,11 @@ curl -X POST http://localhost:8080/chat/completions \
 老版本使用 `config.yaml` + `env.yaml` 两个配置文件。升级到当前版本无需手工迁移，新版本服务在原工作目录上**首次启动时自动完成迁移**：
 
 - `config.yaml` 中的启动项（server、logging 等）与 `env.yaml` 中的 `database` 节合并生成 `bootstrap.yaml`
-- 业务配置项（记忆、推理循环、委派、附件、限流、定时任务开关等）与 JWT 签名密钥迁入数据库配置表，此后经 Web 设置面板维护
+- 业务配置项（记忆、推理循环、委派、附件、限流等）与 JWT 签名密钥迁入数据库配置表，此后经 Web 设置面板维护
 - 老文件 `config.yaml`、`env.yaml` 原地保留但不再生效（文件面板中以只读展示），确认迁移无误后可自行删除
 - JWT 签名密钥原样迁入配置表，**已签发的 API Key 不受影响**，无需重新创建
 - 单进程运行参数 `--single-process` 已移除，Groot 仅以「监督进程 + 工作进程」双进程方式运行；启动脚本中仍带该参数会在参数解析阶段报错（退出码 2），删除该参数即可
-- 老配置中的 `message` 节（队列参数与 webhook / email 渠道）不再使用，迁移时忽略；定时任务改由 LLM 调用 MCP 发送通知，通知配置为 `["webhook"]` 这类渠道列表的老任务升级后视为不通知，需重新描述通知要求（见 [Q11](#q11-如何让定时任务发通知)）
+- 老配置中的 `message` 节（队列参数与 webhook / email 渠道）不再使用，迁移时忽略
 
 如迁移结果不符合预期，删除生成的 `bootstrap.yaml` 后重启服务即可重新触发文件侧迁移（配置表中已有的键不会被覆盖）。
 
@@ -443,7 +442,7 @@ curl -X POST http://localhost:8080/chat/completions \
 
 未初始化直接启动会报错并提示先运行 `groot init`。
 
-业务配置（模型、记忆、推理循环、委派、附件、限流、定时任务开关等）不在配置文件中，存放于数据库配置表，登录 Web 界面后在设置面板中维护，保存即生效（见 [4.3 配置字段详解](#43-配置字段详解)）。
+业务配置（模型、记忆、推理循环、委派、附件、限流等）不在配置文件中，存放于数据库配置表，登录 Web 界面后在设置面板中维护，保存即生效（见 [4.3 配置字段详解](#43-配置字段详解)）。
 
 ### 4.2 完整配置文件示例
 
@@ -472,10 +471,9 @@ logging:
     filename_pattern: groot-{date}.log  # 文件名模式，{date} 替换为 YYYY-MM-DD
     max_age: 7                     # 日志保留天数
 
-# 调度器构造参数（是否允许模型创建定时任务，在 Web 设置面板中开关）
+# 调度器构造参数
 schedule:
   max_concurrent_tasks: 3          # 最大并发执行任务数
-  sync_interval: 30s               # 定期同步间隔（对比数据库任务与调度器状态，修复不一致）
 
 # 限流后台协程（限流开关与各项阈值在 Web 设置面板中配置）
 security:
@@ -547,9 +545,8 @@ security:
 | 字段 | 必需 | 说明 |
 |------|------|------|
 | `max_concurrent_tasks` | 否 | 最大并发执行任务数，超出的任务跳过当次执行，默认 `3` |
-| `sync_interval` | 否 | 定期同步间隔（Go duration 格式，如 `30s`/`1m`），对比数据库中的任务与调度器状态，自动修复不一致，默认 `30s` |
 
-> 「是否允许在对话中创建定时任务」的开关在 Web 设置面板中维护，见下文 [业务配置（Web 设置面板）](#业务配置web-设置面板)。
+> 调度器用于运行系统内置作业（集群消息清理），不面向对话创建任务。
 
 #### Security 配置
 
@@ -573,7 +570,7 @@ security:
 > **API 认证说明：**
 > - **API 认证始终开启**：对外 API 请求需在 `Authorization: Bearer <API Key>` 请求头中携带 API Key
 > - **API Key 管理**：登录 Web 界面，进入 **设置 → API Keys** 创建；每个 Key 设置名称、租户、过期时间（1天/7天/1个月/半年/1年/10年）与权限范围，创建后可随时查看、复制，删除后立即失效
-> - **权限点**：`chat`、`status`、`detail`、`history`、`session`、`schedule`、`all`（各权限对应的 API 见 [4.5 权限说明](#45-权限说明)）
+> - **权限点**：`chat`、`status`、`detail`、`history`、`session`、`delete`、`all`（各权限对应的 API 见 [4.5 权限说明](#45-权限说明)）
 > - **租户与用户**：每个 Key 绑定一个租户，会话按（租户，用户）记录归属；调用会话类接口时须声明用户（`POST /chat/completions` 用请求体 `user`，其余会话类接口用请求头 `user`），详见 [4.5 权限说明](#45-权限说明)
 
 > **Web 登录说明：**
@@ -597,7 +594,7 @@ security:
 
 #### 业务配置（Web 设置面板）
 
-记忆、推理循环、委派、附件、限流、认证与定时任务开关等业务配置存放在数据库配置表中，登录 Web 界面后在 **设置 → 配置** 中按分组维护，**保存即生效**，无需重启（「认证」分组例外：启动时读取一次，改动需重启生效）。集群部署时各节点共享同一数据库，业务配置天然共享同一份值。
+记忆、推理循环、委派、附件、限流、认证等业务配置存放在数据库配置表中，登录 Web 界面后在 **设置 → 配置** 中按分组维护，**保存即生效**，无需重启（「认证」分组例外：启动时读取一次，改动需重启生效）。集群部署时各节点共享同一数据库，业务配置天然共享同一份值。
 
 | 面板分组 | 面板项 | 默认值 | 说明 |
 |------|------|------|------|
@@ -620,10 +617,8 @@ security:
 | 限流 | 全局 QPS | `0` | 所有调用方合计的每秒请求数上限，`0` 表示不限制 |
 | 限流 | 全局并发 | `0` | 所有调用方合计的同时对话数上限，`0` 表示不限制 |
 | 认证 | 签名密钥 | 首次启动自动生成 | 只展示脱敏值；「重新生成」更换密钥（带二次确认），所有已签发的 API Key 立即失效；**改动需重启生效** |
-| 定时任务 | 允许创建定时任务 | 关 | 开启后模型可在对话中创建与管理定时任务（系统级清理和同步不受影响），保存后下一次对话生效 |
 
 > **说明：**
-> - 定时任务的通知不在设置面板中配置：创建任务时用自然语言描述通知要求，由 LLM 调用已配置的 MCP 工具发送，见 [Q11](#q11-如何让定时任务发通知)
 > - 「委派」分组是 Agent 之间委派的参数；每个 Agent 的 `agent.md`、MCP 与 Skills 配置放在 `{GROOT_HOME}/agents/<name>/` 下，详见 [五、扩展能力](#五扩展能力) 中的「5.3 多 Agent」
 > - 语音输入在 **设置 → 通用** 的「语音输入」分组中维护，同样存放于配置表。在设置中选定识别模型后，聊天输入框即显示话筒按钮；取消选择后按钮隐藏。该模型只作用于 Web 界面的语音输入。浏览器只允许在安全上下文中使用麦克风：通过 `http://` 访问非 `localhost` 地址时无法录音，请改用 HTTPS 或 `localhost` 访问
 > - 语音朗读（文本转语音）在 **设置 → 通用** 的「语音朗读」分组中维护，两个字段存放于配置表：`speech.voice` 音色（音色名，不同模型可选值不同，如 OpenAI 系的 `alloy`、Qwen3-TTS 的 `vivian`，合成时作为规范字段 `voice` 下发）、`speech.instructions` 风格指令（朗读风格描述，仅支持指令的模型有效）。留空的字段不下发给 TTS 上游，由模型取默认行为。这些值只作用于 Web 界面的朗读，对外接口 `/audio/speech` 由调用方自行传参。旧版本保存的风格指令（配置键 `speech.instruct`）不会自动迁移，升级后请在设置页重新填写
@@ -673,7 +668,6 @@ logging:
 | `session` | GET /sess/{sid}、PATCH /sess/{sid}、GET /sess/search | 查询会话详情、重命名会话、搜索历史对话 |
 | `history` | GET /sess/history | 查询会话列表 |
 | `delete` | DELETE /sess/{sid} | 删除会话及其全部对话记录 |
-| `schedule` | GET/POST/DELETE /schedule | 管理定时任务 |
 | `all` | 以上全部 | 全部权限 |
 
 > `GET /web/health` 不需要认证和权限，可直接访问（`groot status` 也使用该端点）。
@@ -687,19 +681,19 @@ groot 面向多个业务系统后端提供服务，会话按（租户，用户�
 - **用户由调用方声明**：业务系统完成自身用户鉴权后，在每个请求中声明当前用户（格式要求同租户标识）：`POST /chat/completions` 用请求体字段 `user`，其余会话类接口用请求头 `user`。groot 信任持有有效 Key 的调用方对用户的声明。
 - **会话类接口**（`POST /chat/completions`、`POST /chat/{sid}/{cid}/stop`、`GET /chat/status/{sid}`、`GET /chat/{sid}`、`GET /chat/{sid}/{cid}`、`GET /chat/{sid}/{cid}/executions`、`GET /sess/{sid}`、`PATCH /sess/{sid}`、`DELETE /sess/{sid}`、`GET /sess/history`、`GET /sess/search`）要求完整归属：Key 未绑定租户返回 `403`，错误码 `tenant_not_bound`（消息"API Key 未绑定租户"）；`user` 缺失或非法返回 `400 invalid_request`（消息"缺少或非法的 user"）。
 - **归属不符等同于不存在**：读取或续写他人会话时，接口的可观测行为与会话不存在完全一致（`/chat/completions` 续聊生成新 session_id，`/chat/status` 返回 `idle`，详情、中止、重命名、删除接口返回 404），不泄漏会话 ID 是否真实存在。列表与搜索只返回当前归属的会话。
-- `/audio/transcriptions`、`/audio/speech`、`/image/understanding`、`/models`、`/schedule/*` 与会话无关，不要求 `user`。
-- 通过 Web 界面登录的管理员不受租户与用户隔离限制，可查看、重命名、中止、删除全部会话；定时任务产生的会话归属为空，只能由 Web 管理员查看、重命名与删除。
+- `/audio/transcriptions`、`/audio/speech`、`/image/understanding`、`/models` 与会话无关，不要求 `user`。
+- 通过 Web 界面登录的管理员不受租户与用户隔离限制，可查看、重命名、中止、删除全部会话；归属为空的旧会话同样只能由 Web 管理员查看、重命名与删除。
 
 ### 4.6 配置热更新
 
 **支持热更新的配置：**
 - 模型配置：存储在数据库中，Web 界面（设置 → 模型）增删改立即生效
-- 业务配置（记忆、推理循环、委派、附件、限流、定时任务开关）：在 Web 设置面板「配置」分区调整，保存即生效
+- 业务配置（记忆、推理循环、委派、附件、限流）：在 Web 设置面板「配置」分区调整，保存即生效
 - Skills 配置：修改 SKILL.md 文件自动生效
 - API Key：创建后立即可用，删除后立即失效
 
 **不支持热更新的配置：**
-- `bootstrap.yaml` 的全部配置项（Agent 元信息、Server、Logging、数据库连接、Schedule 的 `max_concurrent_tasks` / `sync_interval`、Rate Limit 的 `cleanup_interval`）需重启服务
+- `bootstrap.yaml` 的全部配置项（Agent 元信息、Server、Logging、数据库连接、Schedule 的 `max_concurrent_tasks`、Rate Limit 的 `cleanup_interval`）需重启服务
 - JWT 签名密钥（设置面板 **设置 → 配置 → 认证** 分组维护，存于数据库配置表，启动时读取一次）需重启服务
 - MCP 配置：修改 `{GROOT_HOME}/agents/<name>/mcp/*.json` 文件需重启服务
 - Agent 的集合：在 `agents/` 下新增、删除、改名 Agent 目录需重启服务
@@ -711,7 +705,7 @@ groot 面向多个业务系统后端提供服务，会话按（租户，用户�
 
 ### 4.7 数据库配置（bootstrap.yaml）
 
-Groot 的运行时数据（会话与对话历史、附件、定时任务及执行记录、集群成员信息）统一存储在数据库中。数据库连接凭据写在 `{GROOT_HOME}/bootstrap.yaml` 的 `database` 节。
+Groot 的运行时数据（会话与对话历史、附件、集群成员信息）统一存储在数据库中。数据库连接凭据写在 `{GROOT_HOME}/bootstrap.yaml` 的 `database` 节。
 
 **三种模式：**
 
@@ -757,13 +751,13 @@ database:
 
 - `bootstrap.yaml` 中同一时间只能存在一个 `database` 节（MySQL/PostgreSQL 二选一）
 - 数据库连接只认 `bootstrap.yaml` 的 `database` 节；老部署迁移遗留的 `env.yaml` 不再生效（见 [3.6 从老版本升级](#36-从老版本升级)）
-- 多实例共享同一数据库即组成集群（SQLite 模式下为同一台机器上的多个实例，MySQL/PostgreSQL 模式下可跨主机），自动进行 Leader 选举（Leader 负责定时任务调度）；成员状态可在 Web 界面 **设置 → 集群管理** 中查看，并可在该面板重启指定实例
+- 多实例共享同一数据库即组成集群（SQLite 模式下为同一台机器上的多个实例，MySQL/PostgreSQL 模式下可跨主机），自动进行 Leader 选举（Leader 负责运行系统内置调度作业）；成员状态可在 Web 界面 **设置 → 集群管理** 中查看，并可在该面板重启指定实例
 - MySQL/PostgreSQL 模式下可在 Web 工作空间面板中将 `agents/` 下的配置资源（各 Agent 的 `agent.md`、MCP 配置与 Skills）在本地目录与数据库之间同步，详见 [4.7.1 配置同步](#471-配置同步web-工作空间)
 - 启动时创建尚不存在的表和索引；库中已存在的表与记录保持原样，不补列、不改索引、不回填数据。表结构有变更时，手工删除历史库后重启，服务按当前建表语句重新建库：
   - SQLite：删除 `{GROOT_HOME}/groot.db`、`groot.db-shm`、`groot.db-wal`
   - MySQL / PostgreSQL：`DROP DATABASE <库名>` 后重新 `CREATE DATABASE <库名>`
 
-  删除会丢失库中的会话历史、附件、定时任务、集群成员与配置表数据，请确认无需保留后再执行。
+  删除会丢失库中的会话历史、附件、集群成员与配置表数据，请确认无需保留后再执行。
 
 #### 4.7.1 配置同步（Web 工作空间）
 
@@ -995,7 +989,7 @@ Groot 中的每个 Agent 是磁盘上的一份定义，位于 `{GROOT_HOME}/agen
 2. 它只发起委派，不接受委派；
 3. 它的 `description` 可以省略；
 4. 它的定义不可删除、不可改名，缺失时启动自动补建；
-5. 内置定时任务工具只注册给它，健康检查接口报告的是它的 Skills 与 MCP 状态。
+5. 健康检查接口报告的是它的 Skills 与 MCP 状态。
 
 #### 5.3.1 目录与定义文件
 
@@ -1134,7 +1128,7 @@ curl -X POST http://localhost:8080/chat/completions \
 | 顶层执行 | 请求显式指定的模型 > `agent.md` 的 `model` > 系统默认对话模型 |
 | 被委派执行 | `agent.md` 的 `model` > 发起方本次执行实际使用的模型 |
 
-"请求显式指定"指调用方给出了模型名：`/chat/completions` 的 `model` 字段，或定时任务定义中的模型。"发起方实际使用的模型"是发起方按本表解析出的结果，因此逐层向下传递。
+"请求显式指定"指调用方给出了模型名：`/chat/completions` 的 `model` 字段。"发起方实际使用的模型"是发起方按本表解析出的结果，因此逐层向下传递。
 
 实际效果：
 
@@ -1382,7 +1376,7 @@ groot init
 
 > Python 插件环境由 `groot plugins init` 单独初始化。
 >
-> 会话、定时任务、集群等运行时数据存储在数据库中，init 不创建对应目录。init 不生成 JWT 签名密钥——密钥由服务首次启动时自动生成并存入数据库配置表。
+> 会话、集群等运行时数据存储在数据库中，init 不创建对应目录。init 不生成 JWT 签名密钥——密钥由服务首次启动时自动生成并存入数据库配置表。
 
 ### 6.4 初始化 Python 插件环境（groot plugins init）
 
@@ -1545,13 +1539,6 @@ groot user reset -y   # 跳过确认直接执行
 | `/sess/{sid}` | DELETE | `delete` | 删除会话及其全部对话记录 |
 | `/sess/history` | GET | `history` | 查询会话列表 |
 | `/sess/search` | GET | `session` | 搜索历史对话（关键词匹配指令与结果） |
-| `/schedule` | GET | `schedule` | 列出所有定时任务 |
-| `/schedule/:id` | GET | `schedule` | 查询任务详情 |
-| `/schedule/:id` | DELETE | `schedule` | 删除定时任务 |
-| `/schedule/:id/disable` | POST | `schedule` | 禁用定时任务 |
-| `/schedule/:id/enable` | POST | `schedule` | 启用定时任务 |
-| `/schedule/:id/archive` | POST | `schedule` | 归档定时任务 |
-| `/schedule/:id/history` | GET | `schedule` | 查询任务执行历史 |
 | `/web/health` | GET | 无（免认证） | 健康检查 |
 
 ### 7.2 认证方式
@@ -2796,11 +2783,11 @@ curl -X POST http://localhost:8080/chat/20260419103000523_a1b2/20260419103000523
 
 ### 7.13 PATCH /sess/{sid} - 重命名会话
 
-修改会话标题。权限点 `session`。只能重命名当前（租户，用户）自己的会话：会话不存在或归属不符返回 `404 session_not_found`，响应体与 `GET /sess/{sid}` 的 404 完全相同。要求请求头 `user`，缺失或非法返回 `400 invalid_request`，API Key 未绑定租户返回 `403 tenant_not_bound`。Web 登录的管理员可重命名任意会话，包括定时任务产生的归属为空的会话。
+修改会话标题。权限点 `session`。只能重命名当前（租户，用户）自己的会话：会话不存在或归属不符返回 `404 session_not_found`，响应体与 `GET /sess/{sid}` 的 404 完全相同。要求请求头 `user`，缺失或非法返回 `400 invalid_request`，API Key 未绑定租户返回 `403 tenant_not_bound`。Web 登录的管理员可重命名任意会话，包括归属为空的旧会话。
 
 **标题规则：**
 
-- 每个会话都有标题。会话创建时，标题取首轮对话的用户指令去首尾空白后的前 100 个字符（按 Unicode 字符计数，不加省略号）；定时任务产生的会话以任务指令按同样规则生成标题。
+- 每个会话都有标题。会话创建时，标题取首轮对话的用户指令去首尾空白后的前 100 个字符（按 Unicode 字符计数，不加省略号）。
 - 重命名时，`title` 去首尾空白后长度须在 1 到 100 个字符之间，不限制字符集。
 - 标题是会话的元数据：重命名只修改标题，不改变会话排序与最后活跃时间。
 - `GET /sess/{sid}` 的 `session.title`、`GET /sess/history` 的 `sessions[].title`、`GET /sess/search` 的 `results[].title` 返回的都是会话当前标题，重命名后立即生效。
@@ -3002,7 +2989,7 @@ user: alice
 
 ### 7.16 DELETE /sess/{sid} - 删除会话
 
-删除会话及其全部对话记录。权限点 `delete`。只能删除当前（租户，用户）自己的会话：会话不存在或归属不符返回 `404 session_not_found`，响应体与 `GET /sess/{sid}` 的 404 完全相同。要求请求头 `user`，缺失或非法返回 `400 invalid_request`，API Key 未绑定租户返回 `403 tenant_not_bound`。Web 登录的管理员可删除任意会话，包括定时任务产生的归属为空的会话。
+删除会话及其全部对话记录。权限点 `delete`。只能删除当前（租户，用户）自己的会话：会话不存在或归属不符返回 `404 session_not_found`，响应体与 `GET /sess/{sid}` 的 404 完全相同。要求请求头 `user`，缺失或非法返回 `400 invalid_request`，API Key 未绑定租户返回 `403 tenant_not_bound`。Web 登录的管理员可删除任意会话，包括归属为空的旧会话。
 
 **请求参数：**
 
@@ -3053,7 +3040,6 @@ curl -X DELETE http://localhost:8080/sess/20260419103000523_a1b2 \
 
 **已知边角：**
 
-- 定时任务的执行不经过运行时状态注册，也不是对话，其会话记录只是任务执行留下的数据。Web 管理员在任务正在执行的瞬间删除其会话时，中止与等待不生效，已落库的记录被删除；任务执行完毕后尝试写回的那条对话记录，会被对话落库时的会话存在性检查拒绝（落库在事务内先查 `memory_sessions`，不存在则返回未找到），只在服务端日志留下"保存对话记录失败"，数据库中不产生任何残留。任务本身通过 `/schedule` 接口管理。
 - 多实例集群下，远端节点收尾晚于 5 秒固定等待时，同样是该轮记录被拒绝写入并记日志，不产生残留。
 - 删除接口在等待结束到占位之间若有新的 `POST /chat/completions` 续聊抢先注册并返回 `409 chat_still_running`，之后该节点会在下一轮消息轮询（3 秒内）消费到自己刚广播的 `chat.cancel`（chat_id 为空，匹配任意对话），把这条新对话取消。这是删除意图的自然延伸，不是数据丢失。
 
@@ -3112,181 +3098,6 @@ curl -X DELETE http://localhost:8080/sess/20260419103000523_a1b2 \
   }
 }
 ```
-
----
-
-### 7.18 GET /schedule - 列出定时任务
-
-需要携带具有 `schedule` 权限的 API Key。调度接口与会话无关，不要求 `user`；错误响应同样为 OpenAI 错误信封。
-
-查询所有定时任务，支持按状态过滤。
-
-> **可用性说明：** 7.18 ~ 7.24 的调度接口只在 **Leader 实例且 `schedule.enabled: true`** 时可用，否则返回 `503 schedule_unavailable`。集群部署时请把调度管理请求发往 Leader，当前 Leader 可在 Web 界面 **设置 → 集群管理** 中查看。
-
-**Query 参数：**
-
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `status` | string | 否 | 状态过滤：`active`/`disabled`/`archive`/`all`（默认 `all`） |
-
-**响应示例：**
-```json
-[
-  {
-    "id": "daily-report",
-    "name": "每日报表生成",
-    "schedule": "0 9 * * *",
-    "instruction": "使用数据分析 skill 生成昨日报表，发送到 #report 频道",
-    "missed_policy": "run_once",
-    "status": "active",
-    "created_at": "2026-05-11T09:00:00Z",
-    "updated_at": "2026-05-11T09:00:00Z"
-  }
-]
-```
-
-**任务状态说明：**
-
-| 状态 | 说明 |
-|------|------|
-| `active` | 活跃，调度器定时执行 |
-| `disabled` | 已禁用，从调度器移除 |
-| `archive` | 已归档，保留记录但不再执行 |
-
----
-
-### 7.19 GET /schedule/:id - 查询任务详情
-
-**请求参数：**
-
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `id` | string | 是 | 任务 ID（路径参数） |
-
-**响应：** 返回完整任务定义，格式同 7.18 中单条任务。
-
----
-
-### 7.20 DELETE /schedule/:id - 删除任务
-
-物理删除任务及关联文件。
-
-**请求参数：**
-
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `id` | string | 是 | 任务 ID（路径参数） |
-
-**响应示例：**
-```json
-{
-  "status": "deleted",
-  "id": "daily-report"
-}
-```
-
----
-
-### 7.21 POST /schedule/:id/disable - 禁用任务
-
-将任务从 `active` 移入 `disabled`，并从调度器移除。
-
-**响应示例：**
-```json
-{
-  "status": "disabled",
-  "id": "daily-report"
-}
-```
-
----
-
-### 7.22 POST /schedule/:id/enable - 启用任务
-
-将任务从 `disabled` 移入 `active`，重新注册到调度器。
-
-**响应示例：**
-```json
-{
-  "status": "enabled",
-  "id": "daily-report"
-}
-```
-
----
-
-### 7.23 POST /schedule/:id/archive - 归档任务
-
-将任务移入 `archive`（从任意状态）。
-
-**响应示例：**
-```json
-{
-  "status": "archived",
-  "id": "daily-report"
-}
-```
-
----
-
-### 7.24 GET /schedule/:id/history - 执行历史
-
-查询某任务的执行记录。
-
-**响应示例：**
-```json
-[
-  {
-    "execution_id": "daily-report-20261204T103000-9f3a1c7e",
-    "task_id": "daily-report",
-    "started_at": "2026-12-04T10:30:00.521734+08:00",
-    "finished_at": "2026-12-04T10:30:01.755734+08:00",
-    "trigger_type": "cron",
-    "session_id": "daily-report-20261204T103000-sched",
-    "chat_id": "20261204103000523_k3f9",
-    "status": "completed",
-    "duration_ms": 1234,
-    "step_count": 3,
-    "error": ""
-  }
-]
-```
-
-响应体是执行记录数组，没有外层包装；任务没有执行记录时返回空数组 `[]`。
-
-| 字段 | 说明 |
-|------|------|
-| `execution_id` | 执行记录的唯一标识，格式为 `{task_id}-{YYYYMMDDTHHMMSS}-{8 位十六进制}` |
-| `task_id` | 所属定时任务的 ID |
-| `started_at` | 本次执行的开始时间（RFC 3339，带时区偏移） |
-| `finished_at` | 本次执行的结束时间（RFC 3339，带时区偏移） |
-| `trigger_type` | 触发类型：`cron`（定时）/ `once`（一次性）/ `interval`（间隔）/ `manual`（手动重跑） |
-| `session_id` | 调度执行使用的会话 ID，以 `-sched` 后缀区分 |
-| `chat_id` | 该次执行顶层对话记录的 `chat_id`。定时任务会话的归属为空：Web 管理员配合 `session_id` 可用 `GET /chat/{sid}/{cid}` 查询，API Key 调用方查询返回 `404 session_not_found`（见 4.5 权限说明） |
-| `status` | 执行状态：`completed` / `failed` |
-| `duration_ms` | 执行耗时（毫秒） |
-| `step_count` | 本次执行的步骤数 |
-| `error` | 执行失败时的错误消息；成功时为空字符串 |
-
----
-
-### 7.25 定时任务创建（通过对话）
-
-定时任务通过 Agent 对话创建，用户用自然语言描述需求，Agent 调用 `schedule_create` 工具：
-
-```
-用户：「每天早上 9 点帮我生成销售报表，生成后用邮件发给 sales@example.com」
-
-Agent 自动调用 schedule_create 工具创建任务：
-- name: "每日销售报表"
-- schedule: "0 9 * * *"
-- instruction: "生成销售报表"
-- notify_on_success: "用邮件把报表内容发给 sales@example.com"
-```
-
-`notify_on_success` / `notify_on_failure` 是自然语言描述的通知要求，留空表示不通知。任务结束后，系统在该任务的会话中再执行一轮"收尾通知"，由 LLM 按要求调用已配置的 MCP 工具发送，详见 [Q11](#q11-如何让定时任务发通知)。
-
-内置的 8 个调度工具（`schedule_create`、`schedule_list`、`schedule_inspect`、`schedule_history`、`schedule_delete`、`schedule_disable`、`schedule_enable`、`schedule_archive`）在 `schedule.enabled: true` 时自动注册到默认 Agent `groot`，由 `groot` 执行的对话可以使用这些工具。
 
 ---
 
@@ -3455,65 +3266,6 @@ for prompt in ["添加数据清洗功能", "写单元测试代码"]:
     )
 ```
 
-### 9.3 定时任务自动化
-
-通过对话创建定时任务，让 Agent 在指定时间自动执行并推送结果。
-
-**1. 配置发送通知用的 MCP：**
-
-在 `{GROOT_HOME}/agents/groot/mcp/` 下添加一个具备发送能力的 MCP（定时任务由默认 Agent `groot` 执行；邮件、Webhook、IM 等均可，从开源社区任选），然后重启服务。配置格式见 [5.2 MCP 工具配置](#52-mcp-工具配置)，例如：
-
-```json
-{
-  "name": "notifier",
-  "type": "stdio",
-  "description": "发送邮件 / Webhook 通知",
-  "isActive": true,
-  "command": "<你选用的通知类 MCP 命令>",
-  "args": [],
-  "env": {
-    "SMTP_PASSWORD": "${SMTP_PASSWORD}"
-  }
-}
-```
-
-**2. 通过对话创建任务：**
-
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://localhost:8080", api_key="在Web界面创建的APIKey")
-
-# 创建定时任务
-client.chat.completions.create(
-    model="qwen-max",
-    messages=[{"role": "user", "content": "每天早上 9 点帮我生成前一天的销售数据报表，"
-               "成功后把结果 POST 到 https://hooks.example.com/xxx，失败时发邮件给 ops@example.com"}],
-    extra_body={"user": "alice"},
-)
-
-# Agent 会自动调用 schedule_create 工具，创建 cron 任务
-# 任务定义保存到数据库并自动注册到调度器
-```
-
-**3. 管理任务（API）：**
-
-```bash
-# API 管理
-curl -X POST http://localhost:8080/schedule/daily-sales-report/disable \
-  -H "Authorization: Bearer 在Web界面创建的APIKey"
-```
-
-**4. 执行结果通知：**
-
-任务执行结束后，系统在同一会话中执行一轮收尾通知，由 LLM 调用 MCP 工具完成发送：
-- **成功**（`completed`）→ 按 `notify_on_success` 的要求通知
-- **失败或取消**（`failed` / `cancelled`）→ 按 `notify_on_failure` 的要求通知
-
-通知轮会作为该会话的一轮对话保存，可在会话历史中查看调用了哪些工具、是否发送成功。
-
----
-
 ## 十、常见问题
 
 ### Q1: 启动时报错 "配置文件不存在，请先运行 'groot init' 初始化"
@@ -3594,64 +3346,10 @@ export OPENAI_API_KEY="your-api-key"
 
 ---
 
-### Q8: 如何创建定时任务
-
-**说明：** 定时任务通过对话创建，不使用 API 直接创建（需先开启 `schedule.enabled: true`，可在 Web 设置面板「配置」分区打开定时任务开关，保存即生效）。
-
-- 在对话中用自然语言描述需求（如「每天早上 9 点帮我生成报表」）
-- Agent 自动调用 `schedule_create` 工具创建任务
-- 创建的任务保存到数据库，自动注册到调度器
-- 可使用 CLI 或 REST API 管理已创建的任务（查看/禁用/启用/归档/删除）
-
----
-
-### Q9: 定时任务支持哪些调度格式
-
-**三种调度格式：**
-
-| 格式 | 示例 | 说明 |
-|------|------|------|
-| Cron 表达式 | `0 9 * * *` | 每天 9 点执行 |
-| ISO8601 时间戳 | `2026-06-01T09:00:00Z` | 一次性任务，指定时间执行一次后自动归档 |
-| Go Duration | `30m` / `1h` / `2h30m` | 间隔重复执行，从启动时开始计时 |
-
----
-
-### Q10: 定时任务执行时如何与普通对话区分
-
-- 调度执行的会话 ID 以 `-sched` 为后缀：`{task_id}-{timestamp}-sched`
-- 执行记录中 `trigger_type` 字段标识触发方式：`cron`/`once`/`interval`/`manual`
-- 定时任务产生的会话归属为空，不属于任何业务系统用户，在 Web 界面的会话列表中查看
-
----
-
-### Q11: 如何让定时任务发通知
-
-Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
-
-1. 在 `{GROOT_HOME}/agents/groot/mcp/` 下配置一个具备发送能力的 MCP（邮件、Webhook、IM 等），重启服务
-2. 创建任务时在对话里说明通知要求，Agent 会把它写入 `notify_on_success` / `notify_on_failure`
-
-示例：
-
-```json
-{
-  "notify_on_success": "用邮件把执行结果发给 a@example.com",
-  "notify_on_failure": "把错误信息 POST 到 https://hooks.example.com/alert"
-}
-```
-
-说明：
-- 任务结束后，系统在同一会话中执行一轮收尾通知（2 分钟超时），指令包含任务名称、状态、耗时、结果或错误信息以及通知要求
-- 任务本身失败时同样会通知；仅当 LLM 服务不可用时通知发不出去，此时日志中记录「任务通知失败」
-- 升级前创建的任务如果通知配置为 `["webhook"]` 这类渠道列表，升级后视为不通知，需要重新创建任务并描述通知要求
-
----
-
 ### Q12: 配置修改后需要重启吗
 
 **需要重启的配置：**
-- `bootstrap.yaml` 的全部配置项：Agent 元信息、Server、Logging、数据库连接、Schedule 的 `max_concurrent_tasks` / `sync_interval`、Rate Limit 的 `cleanup_interval`
+- `bootstrap.yaml` 的全部配置项：Agent 元信息、Server、Logging、数据库连接、Schedule 的 `max_concurrent_tasks`、Rate Limit 的 `cleanup_interval`
 - JWT 签名密钥（数据库配置表，启动时读取一次）
 - MCP 配置文件（`agents/<name>/mcp/*.json`）
 - Agent 目录的新增、删除、改名（`agents/<name>/`）
@@ -3661,17 +3359,8 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 
 **不需要重启的配置：**
 - 模型配置：通过 Web UI（设置 → 模型）管理，存储在数据库中，增删改立即生效
-- 业务配置（记忆、推理循环、委派、附件、限流、定时任务开关）：在 Web 设置面板「配置」分区调整，保存即生效
+- 业务配置（记忆、推理循环、委派、附件、限流）：在 Web 设置面板「配置」分区调整，保存即生效
 - Skills（`SKILL.md`）：支持热加载
-- 定时任务：存储在数据库中，由 sync 机制自动同步到调度器，无需重启
-
----
-
-### Q13: 调度接口返回 503 schedule_unavailable
-
-**原因：** 调度接口只在 Leader 实例且 `schedule.enabled: true` 时可用；当前实例是 Follower，或配置中未开启调度。
-
-**解决：** 在 Web 设置面板「配置」分区打开定时任务开关，保存即生效（开关存放在数据库配置表中）；集群部署时在 Web 界面 **设置 → 集群管理** 中确认 Leader 地址，把调度管理请求发往 Leader。
 
 ---
 
@@ -3716,7 +3405,7 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 |------|------|
 | `{logsDir}/groot-{date}.log` | 日志文件（logsDir 可通过 `logging.file.directory` 配置，默认 `{GROOT_HOME}/logs`） |
 
-> **说明：** 会话历史、附件、定时任务、集群成员等运行时数据存储在数据库中，没有对应的文件路径。
+> **说明：** 会话历史、附件、集群成员等运行时数据存储在数据库中，没有对应的文件路径。
 
 ### C. ID 格式说明
 
@@ -3724,20 +3413,16 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 |---------|------|------|
 | `session_id` | `{YYYYMMDDHHMMSSmmm}_{random4}` | `20260419103000523_a1b2` |
 | `chat_id` | `{YYYYMMDDHHMMSSmmm}_{后缀}` | `20261204103000523_k3f9` |
-| `task_id` | 名称转 kebab-case | `daily-report` |
 
 **说明：**
 - `session_id`：会话唯一标识，毫秒级时间戳 + 4位随机字符
-- `chat_id`：一次执行的标识，毫秒级时间戳 + `_` + 4 位后缀（字符集 `0-9a-z`），固定 22 个字符。所有来源使用同一种格式：接口发起的顶层对话、被委派的执行、定时任务执行、定时任务通知
+- `chat_id`：一次执行的标识，毫秒级时间戳 + `_` + 4 位后缀（字符集 `0-9a-z`），固定 22 个字符。所有来源使用同一种格式：接口发起的顶层对话、被委派的执行
 - `chat_id` 在所属会话内唯一，定位一条记录需要同时给出 `session_id` 与 `chat_id`（即接口路径中的 `{sid}` 与 `{cid}`）；不同会话可以出现相同的 `chat_id`
 - `chat_id` 只标识「哪一次执行」，不包含发起方、Agent 名或任务名。记录之间的父子关系以 `parent_chat_id` 与 `root_chat_id` 字段为准，执行者以 `agent_name` 字段为准
-- 定时任务的每次执行各有一个 `chat_id`；配置了通知时，通知是同一会话中的另一次执行，另有一个 `chat_id`
-- `task_id`：定时任务唯一标识，由任务名转 kebab-case 生成（仅保留小写字母、数字和连字符）；名称无法转换（如纯中文）时回退为 `task-{纳秒时间戳}`
-- 调度执行的会话 ID 格式：`{task_id}-{YYYYMMDDTHHMMSS}-sched`（`-sched` 后缀区分标识）
 
 ### D. 错误码速查表
 
-所有由应用处理的请求（含 `/sess/*`、`/schedule/*`、`/web/*` 与限流、鉴权中间件，以及未匹配的路径与方法）的错误响应统一为 OpenAI 信封：
+所有由应用处理的请求（含 `/sess/*`、`/web/*` 与限流、鉴权中间件，以及未匹配的路径与方法）的错误响应统一为 OpenAI 信封：
 
 ```json
 {
@@ -3772,8 +3457,7 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 | 403 | `permission_error` | `insufficient_permissions` | API Key 缺少所需权限点 |
 | 403 | `permission_error` | `tenant_not_bound` | API Key 未绑定租户，无法确定会话归属 |
 | 404 | `invalid_request_error` | `session_not_found` | 会话不存在或不属于当前（租户，用户） |
-| 404 | `invalid_request_error` | `task_not_found` | 对话记录不存在或不属于该会话；定时任务不存在 |
-| 404 | `invalid_request_error` | `schedule_not_found` | 定时任务不存在（保留码） |
+| 404 | `invalid_request_error` | `task_not_found` | 对话记录不存在或不属于该会话 |
 | 409 | `invalid_request_error` | `chat_limit_exceeded` | 同一会话已有对话正在执行 |
 | 409 | `invalid_request_error` | `chat_still_running` | 会话仍在执行，暂不能删除或改名；`POST /chat/{sid}/{cid}/stop` 的对话未在本节点执行且无法广播时也返回此码 |
 | 413 | `invalid_request_error` | `file_too_large` | 上传内容超过单文件或单次合计上限（转录音频、图片附件、对话附件、`/image/understanding`、`/plugins/{name}` 的 50MB 上限），或请求体超过 200MB 硬上限 |
@@ -3781,7 +3465,6 @@ Groot 不内置发送渠道，通知由 LLM 调用 MCP 工具完成：
 | 499 | `invalid_request_error` | `client_closed_request` | 调用方在拿到响应前放弃请求（连接中断、超时取消） |
 | 500 | `api_error` | `internal_error` | 服务端内部错误 |
 | 502 | `api_error` | `upstream_error` | 上游模型服务或 Python 插件返回错误（连接失败、鉴权失败、模型拒绝、上游读写失败），`message` 透传上游原文 |
-| 503 | `api_error` | `schedule_unavailable` | 调度服务不可用（非 Leader 实例或未开启定时任务） |
 | 503 | `api_error` | `plugin_unavailable` | Python 插件未就绪 / 重启中 / 已放弃重启，或该插件加载失败（`/plugins/{name}`） |
 | 504 | `api_error` | `upstream_error` | 等待上游响应头超时（`request_timeout`，默认 120 秒；`/plugins/{name}` 及其他调用上游模型的接口） |
 
@@ -3883,19 +3566,12 @@ MySQL/PostgreSQL 模式下，数据库镜像中旧路径（`skills/`、`mcp/`、
 
 - 调整：顶层对话的 `chat_id` 由 17 位纯数字时间戳调整为 `{YYYYMMDDHHMMSSmmm}_{后缀}`，固定 22 个字符。响应体的 `id`、流式 chunk 的 `id` 与接口路径中的 `{cid}` 随之变化。
 - 调整：被委派执行的 `chat_id` 由 `{发起方 chat_id}_{HHMMSSmmm}_{random4}_{agent_name}` 调整为统一格式，不再包含发起方 ID 与 Agent 名，也不再有超长时的紧凑前缀（`p` + 16 位十六进制摘要）。依赖 `chat_id` 前缀或后缀判断父子关系、执行者的客户端，改为读取 `parent_chat_id`、`root_chat_id` 与 `agent_name` 字段。
-- 调整：定时任务执行的 `chat_id` 由任务 ID 调整为统一格式；定时任务通知的 `chat_id` 由 `{session_id}-notify` 调整为统一格式。
 - 调整：Agent 名最多 31 个字符的上限此前由 `chat_id` 的长度推导而来，现在是独立的命名规则，数值不变。
 
 **表结构**
 
 - 调整：`memory_chats` 的主键由 `chat_id` 单列调整为 `(session_id, chat_id)`，`chat_id` 的唯一范围由全表调整为所属会话；索引 `idx_mc_root` 由 `(root_chat_id)` 调整为 `(session_id, root_chat_id)`。
 - 主键变化不提供升级路径。已有数据库需删除后重启重建，做法见 [4.7 数据库配置](#47-数据库配置bootstrapyaml)的注意事项。
-
-**定时任务**
-
-- 修复：同一定时任务从第二次执行起，`chat_id` 与第一次相同，对话记录无法落库。现在每次执行有独立的 `chat_id`，每次执行的对话记录都能落库。
-- 修复：调度执行记录中的 `chat_id` 此前与对话记录中的实际值不一致，手动触发的立即执行不填写该字段。现在两条路径都填写，且等于该次执行顶层对话记录的 `chat_id`。
-- 修复：定时任务执行的顶层对话记录此前开始时间为零值、耗时失真。现在开始时间为本次触发的时刻，耗时按开始到结束计算。
 
 ### G. 联系与支持
 

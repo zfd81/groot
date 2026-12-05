@@ -65,6 +65,8 @@ API Key 鉴权中间件（`internal/api/middleware/auth.go`）在现有流程（
 1. 从反查到的 api_keys 行读取 `tenant_id`，写入请求上下文键 `tenant_id`。
 2. 读取并校验 `X-User-ID` 请求头，合法时写入请求上下文键 `user_id`；不合法或缺失时写入空串。
 
+> 注：Agent 对话定时任务（`/schedule` 接口、`schedule` 权限点、内置调度工具、`schedule_tasks` / `schedule_executions`）已于 2026-12-05 移除；旧数据原样保留，不再产生新数据。详见 [移除 Agent 定时任务层设计文档](2026-12-05-remove-agent-schedule-design.md)。文中 `/schedule` 与新建调度会话的能力已移除，旧调度会话按普通会话保留。
+
 中间件本身不因用户标识缺失而拒绝请求，由各处理器根据自身是否涉及会话决定。这样 `/audio/transcriptions`、`/schedule` 等与会话无关的接口不受影响。
 
 Web Cookie 凭证路径（管理员登录）不注入 `tenant_id` 与 `user_id`，保持管理员视角。Web 管理界面与业务系统共用同一组 `/chat`、`/chat/*`、`/sess/*` 路由，处理器以现有上下文键 `caller == "web"` 识别管理员请求：命中时跳过用户标识校验与归属校验，列表与搜索不过滤，行为与现状完全一致。
