@@ -62,6 +62,7 @@ func PrintPluginsHelp() {
 	fmt.Println()
 	fmt.Println("子命令:")
 	fmt.Println("  init            初始化插件环境（目录布局、共享虚拟环境、基础依赖）")
+	fmt.Println("  create          在 {GROOT_HOME}/plugins 下创建插件骨架")
 	fmt.Println()
 	fmt.Println("选项:")
 	fmt.Println("  -h, --help      显示帮助")
@@ -70,6 +71,7 @@ func PrintPluginsHelp() {
 	fmt.Println("  groot plugins                     # 进入插件环境（exit 或 Ctrl+C 退出）")
 	fmt.Println("  groot plugins init                # 初始化环境")
 	fmt.Println("  groot plugins init --py /usr/local/bin/python3.12")
+	fmt.Println("  groot plugins create word-count   # 创建插件骨架")
 }
 
 // PrintPluginsInitHelp prints the help message for the "plugins init" command.

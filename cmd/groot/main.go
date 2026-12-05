@@ -197,6 +197,16 @@ func handlePluginsCommand(args []string) {
 			fmt.Fprintf(os.Stderr, "错误: %s\n", err)
 			os.Exit(1)
 		}
+	case "create":
+		flags, err := cmd.ParsePluginsCreateFlags(args[1:])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "错误: %s\n", err)
+			os.Exit(1)
+		}
+		if err := cmd.RunPluginsCreate(cmd.GetDefaultHome(), flags, cmd.PluginsCreateOptions{In: os.Stdin, Out: os.Stdout}); err != nil {
+			fmt.Fprintf(os.Stderr, "错误: %s\n", err)
+			os.Exit(1)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "未知子命令: %s\n\n", args[0])
 		cmd.PrintPluginsHelp()
@@ -515,6 +525,7 @@ func printHelp() {
 	fmt.Println("plugins 子命令:")
 	fmt.Println("  无子命令          进入 Python 插件环境（工作目录 {GROOT_HOME}/plugins，共享虚拟环境已激活）")
 	fmt.Println("  init              初始化 Python 插件环境（目录布局、共享虚拟环境、基础依赖）")
+	fmt.Println("  create            在 {GROOT_HOME}/plugins 下创建插件骨架")
 	fmt.Println("  --py <路径>       指定 Python 解释器（plugins init 使用）")
 	fmt.Println()
 	fmt.Println("tail 子命令选项:")
@@ -536,4 +547,5 @@ func printHelp() {
 	fmt.Println("  groot tail -n 50 -l error     # 显示最近 50 行错误日志")
 	fmt.Println("  groot plugins                 # 进入 Python 插件环境")
 	fmt.Println("  groot plugins init            # 初始化 Python 插件环境")
+	fmt.Println("  groot plugins create word-count  # 创建插件骨架")
 }

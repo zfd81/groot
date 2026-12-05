@@ -120,7 +120,7 @@ $GROOT_HOME/plugins/
 ├── requirements.txt           # 共享的基础依赖
 ├── .venv/                     # 所有插件共用的 Python 环境
 ├── .sdk/                      # Groot 启动时解压的 SDK 版本目录
-├── _template/                 # 新插件模板
+├── _template/                 # 手工复制用的模板副本；groot plugins create 使用内嵌模板
 │   ├── requirements.txt
 │   └── app/
 │       ├── __init__.py
@@ -136,11 +136,17 @@ $GROOT_HOME/plugins/
 
 ## 三、创建第一个插件
 
-复制模板（模板中已有最小可运行的 `handle`）：
+创建插件（生成的骨架中已有最小可运行的 `handle`）：
+
+```bash
+groot plugins create word-count
+find "$PLUGINS_DIR/word-count" -maxdepth 3 -type f -print
+```
+
+`groot plugins create` 从二进制内嵌模板生成三个文件，创建前会校验名称，同名插件已存在时拒绝。手工复制 `_template/` 是备选方式，不要与 `groot plugins create` 同时执行（避免 `cp -R` 产生嵌套目录）。`_template/` 在首次由 `groot plugins init` 写入时与内嵌模板一致，升级后以 `create` 生成结果为准：
 
 ```bash
 cp -R "$PLUGINS_DIR/_template" "$PLUGINS_DIR/word-count"
-find "$PLUGINS_DIR/word-count" -maxdepth 3 -type f -print
 ```
 
 插件目录名必须匹配 `[a-z0-9][a-z0-9_-]*`。目录必须是 `plugins` 的直接子目录，并同时包含以下三个文件：
@@ -151,7 +157,7 @@ app/main.py
 requirements.txt
 ```
 
-`__init__.py` 可以为空。显式创建一个空文件：
+`create` 与模板都会生成 `__init__.py`，内容可以为空。自行手工搭建目录时，创建一个空文件即可：
 
 ```bash
 : > "$PLUGINS_DIR/word-count/app/__init__.py"
@@ -239,34 +245,128 @@ async def shutdown() -> None:
 
 ## 五、请求参数与响应
 
-### 5.1 查询参数和请求头
+插件只有 `/plugins/<插件名>` 一个固定路径，没有 `{id}` 这类路径占位符，因此 `handle` 不会收到 path 参数。其余参数由 FastAPI 按函数签名从请求的不同**作用域**读取；响应也可以分别写进响应体、状态码、响应头和 Cookie。
 
-基本类型（`str`、`int`、`float`、`bool`）默认作为查询参数：
+### 5.1 参数从哪里来
+
+HTTP 请求的参数分布在几个互不重叠的位置，这些位置就是参数的「作用域」。同一个名字出现在不同作用域时互不影响：查询串里可以有 `text`，JSON body 里也可以有 `text`，`handle` 按参数声明决定读哪一个。
+
+| 作用域 | `handle` 中的声明 | 客户端传法 | 典型用途 |
+|---|---|---|---|
+| 查询串 query | `keyword: str`、`limit: int = 10` | `?keyword=...&limit=...` | 过滤条件、分页、开关 |
+| 请求头 header | `tag: str = Header("")` | `-H "tag: ..."` | 链路标识、业务自定义头 |
+| Cookie | `session_id: str = Cookie("")` | `-b "session_id=..."` | 浏览器会话、粘性标记 |
+| JSON 请求体 body | `request: MyRequest`（Pydantic 模型） | `--data '{"...": ...}'` | 结构化业务数据 |
+| 表单字段 form | `text: str = Form(...)` | `-F "text=..."` | urlencoded 或 multipart 表单 |
+| 上传文件 file | `file: UploadFile = File(...)` | `-F "file=@a.wav"` | 音频、图片、文档 |
+| 路径 path | 无 | — | 插件路径固定，没有路径参数 |
+| 依赖注入 | `identity = Depends(groot_identity)` | 宿主自动注入 | 调用方身份等上下文 |
+| 注入对象 | `response: Response`、`request: Request` | — | 设置响应、读取原始请求 |
+
+判断规则：
+
+- **Pydantic 模型 → JSON body**；模型之外的 `str`、`int`、`float`、`bool` → 查询参数。
+- 没有默认值，或显式写 `Query(...)`、`Form(...)`、`File(...)`，就是必填；有默认值就是可选。
+- 校验失败时请求不会进入 `handle`，SDK 直接返回 400 信封，`error.param` 指出出错的字段。
+
+各作用域可以自由组合在同一个 `handle` 中，见 5.9。
+
+### 5.2 查询参数（query）
+
+基本类型直接声明；没有默认值的必填：
+
+```python
+from typing import List
+
+from fastapi import Query
+
+
+async def handle(
+    keyword: str,                         # 必填，?keyword=...
+    limit: int = 10,                      # 可选，默认 10
+    threshold: float = 0.5,               # 浮点参数
+    verbose: bool = False,                # ?verbose=true / 1 / on
+    tags: List[str] = Query(default=[]),  # ?tags=a&tags=b
+) -> dict:
+    return {
+        "keyword": keyword,
+        "limit": limit,
+        "threshold": threshold,
+        "verbose": verbose,
+        "tags": tags,
+    }
+```
+
+调用（假设插件目录名为 `demo-query`）：
+
+```bash
+curl -sS -X POST "$GROOT_BASE_URL/plugins/demo-query?keyword=groot&limit=2&threshold=0.3&verbose=true&tags=a&tags=b" \
+  -H "Authorization: Bearer $GROOT_API_KEY"
+```
+
+返回：
+
+```json
+{"keyword":"groot","limit":2,"threshold":0.3,"verbose":true,"tags":["a","b"]}
+```
+
+需要长度、范围等约束时用 `Query`；`...` 表示必填：
 
 ```python
 from fastapi import Query
 
 
 async def handle(
-    keyword: str = Query(..., min_length=1),
+    keyword: str = Query(..., min_length=1, max_length=100),
     limit: int = Query(10, ge=1, le=100),
 ) -> dict:
     return {"keyword": keyword, "limit": limit}
 ```
 
-需要自定义请求头，例如读取客户端业务头：
+`?limit=0`、`?keyword=` 或缺少 `keyword` 都会在进入函数前返回 400。参数名与线上字段不一致时用 `alias`：
 
 ```python
+from fastapi import Query
+
+
+async def handle(q: str = Query(..., alias="keyword")) -> dict:
+    return {"keyword": q}
+```
+
+客户端传 `?keyword=hi`，函数里拿到的是 `q`。
+
+### 5.3 请求头（header）
+
+```python
+from typing import Optional
+
 from fastapi import Header
 
 
-async def handle(request_tag: str = Header(default="")) -> dict:
-    return {"request_tag": request_tag}
+async def handle(
+    request_tag: str = Header(default=""),                              # 读取 request-tag 头
+    trace_id: Optional[str] = Header(default=None, alias="X-Trace-Id"),
+) -> dict:
+    return {"request_tag": request_tag, "trace_id": trace_id}
 ```
 
-不要依赖客户端传入 `X-Groot-*`；宿主会剔除客户端提供的同名头，再注入自己的真实值。
+参数名中的 `_` 会映射为 `-`，所以 `request_tag` 读的是 `request-tag`；名字完全不同时用 `alias`。请求头值都是字符串，声明为 `int`、`bool` 时 FastAPI 会做转换。
 
-### 5.2 JSON 请求体
+**不要**把 `X-Groot-*` 声明成业务参数：客户端提供的同名头会被宿主剔除，再由宿主写入真实值。需要身份时用 `Depends(groot_identity)`，见 6.1。
+
+### 5.4 Cookie（cookie）
+
+```python
+from fastapi import Cookie
+
+
+async def handle(session_id: str = Cookie(default="")) -> dict:
+    return {"session_id": session_id}
+```
+
+客户端通过 `Cookie` 头传入，例如 `curl -b "session_id=s-1"`。Groot 不会替插件注入业务 Cookie，也不会把 API Key 或 Web 会话转成 Cookie；鉴权仍以 API Key 或 Web 会话为准，不要把敏感凭据放在自定义 Cookie 里。
+
+### 5.5 JSON 请求体（body）
 
 使用 Pydantic 模型，而不是手工 `json.loads`：
 
@@ -289,15 +389,90 @@ async def handle(request: ProcessRequest) -> dict:
     }
 ```
 
-请求体是 `application/json`；字段名沿用同一个 Go/JSON/Python 命名体系，不随意更换同义字段名称。
+请求体是 `application/json`；字段名沿用同一个 Go/JSON/Python 命名体系，不随意更换同义字段名称。格式错误或字段校验失败都会在进入 `handle` 前返回 400。
 
-### 5.3 文件上传
+单个模型参数时，请求体就是模型本身。需要多一层字段名时用 `Body(embed=True)`：
 
-创建一个只用于学习上传的插件：
+```python
+from fastapi import Body
+
+
+async def handle(text: str = Body(..., embed=True)) -> dict:
+    return {"characters": len(text)}
+```
+
+请求体为 `{"text": "abcd"}`。
+
+多个模型参数时，FastAPI 按参数名拆分请求体：
+
+```python
+from pydantic import BaseModel, Field
+
+
+class ProcessRequest(BaseModel):
+    text: str = Field(min_length=1)
+
+
+class ProcessOptions(BaseModel):
+    uppercase: bool = False
+
+
+async def handle(request: ProcessRequest, options: ProcessOptions) -> dict:
+    result = request.text.upper() if options.uppercase else request.text
+    return {"result": result}
+```
+
+请求体为 `{"request": {"text": "abc"}, "options": {"uppercase": true}}`。
+
+body 也可以是列表，元素为模型：
+
+```python
+from typing import List
+
+from pydantic import BaseModel
+
+
+class Item(BaseModel):
+    name: str
+    count: int = 1
+
+
+async def handle(items: List[Item]) -> dict:
+    return {"total": sum(item.count for item in items)}
+```
+
+请求体为 `[{"name": "a"}, {"name": "b", "count": 3}]`。Pydantic 模型内部还可以嵌套模型、`dict` 和列表，不需要额外解析。
+
+### 5.6 表单与文件（form / file）
+
+表单字段用 `Form`，适用于 `application/x-www-form-urlencoded` 和 `multipart/form-data`：
+
+```python
+from fastapi import Form
+
+
+async def handle(
+    text: str = Form(...),
+    uppercase: bool = Form(default=False),
+) -> dict:
+    return {"result": text.upper() if uppercase else text}
+```
+
+调用：
 
 ```bash
-test ! -e "$PLUGINS_DIR/debug-upload"
-cp -R "$PLUGINS_DIR/_template" "$PLUGINS_DIR/debug-upload"
+curl -sS -X POST "$GROOT_BASE_URL/plugins/demo-form" \
+  -H "Authorization: Bearer $GROOT_API_KEY" \
+  -F "text=hello" \
+  -F "uppercase=true"
+```
+
+返回 `{"result":"HELLO"}`。
+
+文件上传创建一个只用于学习上传的插件：
+
+```bash
+groot plugins create debug-upload
 ```
 
 将 `$PLUGINS_DIR/debug-upload/app/main.py` 完整替换为：
@@ -343,9 +518,35 @@ curl -sS -X POST "http://127.0.0.1:54321/debug-upload" \
 
 `54321` 是示例端口，不要照抄成固定配置；dev 服务会自行选择端口并打印。文件路径必须是存在的本地文件。通过 Groot 调用时改为 `/plugins/debug-upload` 并携带 API Key。
 
+多个文件用 `List[UploadFile]`，同名字段重复传：
+
+```python
+from typing import List
+
+from fastapi import File, UploadFile
+
+
+async def handle(files: List[UploadFile] = File(...)) -> dict:
+    total = 0
+    for file in files:
+        total += len(await file.read())
+    return {"count": len(files), "total_bytes": total}
+```
+
+```bash
+curl -sS -X POST "$GROOT_BASE_URL/plugins/debug-upload" \
+  -H "Authorization: Bearer $GROOT_API_KEY" \
+  -F "files=@a.txt" \
+  -F "files=@b.txt"
+```
+
+表单、文件和查询参数可以同时使用：文件走 `-F`，查询条件仍放在 URL 上。
+
 通过 Groot 调用时，受统一 200 MiB 请求体上限约束。大文件不要无边界地 `await file.read()`；应校验 `file.size`（如果客户端声明）并限制实际读取大小。模型解码需要完整内容时，仍需要控制业务上的最大长度。
 
-### 5.4 响应
+### 5.7 返回响应体
+
+响应由状态码、响应头和响应体三部分组成；本节只讲响应体，另外两部分见 5.8。
 
 | 返回形式 | 结果 |
 |---|---|
@@ -354,7 +555,26 @@ curl -sS -X POST "http://127.0.0.1:54321/debug-upload" \
 | `str` / 标量 | 按 FastAPI 普通返回规则序列化；建议业务接口统一 dict |
 | `Response` | 直接控制状态码、内容类型和响应体 |
 | `StreamingResponse` | 以流方式发送迭代器或异步生成器的数据 |
-| 抛出 `APIError` | SDK 生成与 Groot 一致的错误信封 |
+| 抛出 `APIError` | SDK 生成与 Groot 一致的错误信封，见 6.3 |
+
+Pydantic 模型作为返回值：
+
+```python
+from pydantic import BaseModel, Field
+
+
+class ProcessRequest(BaseModel):
+    text: str = Field(min_length=1)
+
+
+class ProcessResult(BaseModel):
+    result: str
+    characters: int
+
+
+async def handle(request: ProcessRequest) -> ProcessResult:
+    return ProcessResult(result=request.text, characters=len(request.text))
+```
 
 纯文本示例：
 
@@ -378,6 +598,159 @@ def handle() -> Response:
         media_type="application/octet-stream",
         headers={"Content-Disposition": 'attachment; filename="hello.txt"'},
     )
+```
+
+流式响应（SSE 等）使用 `StreamingResponse` 或生成器，见第九节。
+
+### 5.8 状态码、响应头与 Cookie
+
+Groot 会把插件返回的状态码和响应头原样转发给客户端：只重新计算 `Content-Length`，并去掉 `Connection`、`Transfer-Encoding` 等逐跳头。因此响应可以写在以下位置：
+
+| 响应位置 | 设置方式 | 典型用途 |
+|---|---|---|
+| 状态码 | `response.status_code = 201` 或返回 `Response(status_code=...)` | 创建成功、无内容 |
+| 响应头 | `response.headers["X-..."] = "..."` 或 `Response(headers={...})` | 计数、版本、分页、缓存标记 |
+| 响应体 | `return` dict / 模型 / `Response(content=...)` | 业务数据 |
+| Cookie | `response.set_cookie(...)` | 浏览器会话、粘性标记 |
+
+方式一：注入 `Response`，body 照常 `return`：
+
+```python
+from fastapi import Response
+from pydantic import BaseModel, Field
+
+
+class ProcessRequest(BaseModel):
+    text: str = Field(min_length=1)
+
+
+async def handle(request: ProcessRequest, response: Response) -> dict:
+    characters = len(request.text)
+    response.status_code = 201
+    response.headers["X-Characters"] = str(characters)
+    response.set_cookie(
+        "last_text_length", str(characters), httponly=True, samesite="lax"
+    )
+    return {"characters": characters}
+```
+
+客户端会收到 `201`、`X-Characters: 3`、`Set-Cookie: last_text_length=3; ...` 和 JSON body。
+
+方式二：直接返回 `JSONResponse`：
+
+```python
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+
+class ProcessRequest(BaseModel):
+    text: str = Field(min_length=1)
+
+
+async def handle(request: ProcessRequest) -> JSONResponse:
+    characters = len(request.text)
+    return JSONResponse(
+        content={"characters": characters},
+        status_code=201,
+        headers={"X-Characters": str(characters)},
+    )
+```
+
+方式三：只返回状态码和响应头，不带 body：
+
+```python
+from fastapi import Response
+
+
+async def handle() -> Response:
+    return Response(status_code=204, headers={"X-Plugin-Ready": "1"})
+```
+
+注意：
+
+- `204`、`304` 不能带响应体，用 `Response(status_code=204)`，不要同时 `return` dict。
+- 响应头的值必须是 ASCII 字符串；结构化数据、多语言文本放 body。
+- 自定义响应头不要使用 `X-Groot-*` 前缀，避免与宿主注入的内部头混淆。
+- 不要手动设置 `Content-Length`；Groot 按实际转发的 body 重新计算。
+
+### 5.9 组合示例：一次请求用到所有作用域
+
+下面这个插件同时接收 JSON body、查询参数、请求头、Cookie 和宿主注入的身份，并把结果分别写回响应体、状态码、响应头和 Cookie。
+
+```python
+"""demo-params：演示参数来源与响应作用域。"""
+
+from typing import List, Optional
+
+from fastapi import Cookie, Depends, Header, Query, Response
+from pydantic import BaseModel, Field
+
+from groot_plugin_sdk import GrootIdentity, groot_identity
+
+METHODS = ["POST"]
+
+
+class Payload(BaseModel):
+    text: str = Field(min_length=1)
+    limit: int = Field(default=10, ge=1, le=100)
+
+
+async def handle(
+    payload: Payload,                                   # JSON body
+    response: Response,                                 # 注入的响应对象
+    keyword: str = Query(..., min_length=1),            # ?keyword=...
+    tags: List[str] = Query(default=[]),                # ?tags=a&tags=b
+    trace_id: Optional[str] = Header(default=None, alias="X-Trace-Id"),
+    session_id: str = Cookie(default=""),               # Cookie: session_id=...
+    identity: GrootIdentity = Depends(groot_identity),  # 宿主注入的身份
+) -> dict:
+    words = payload.text.split()[: payload.limit]
+    response.status_code = 201
+    response.headers["X-Word-Count"] = str(len(words))
+    if trace_id:
+        response.headers["X-Echo-Trace-Id"] = trace_id
+    response.set_cookie("plugin_seen", "1", httponly=True, samesite="lax")
+    return {
+        "keyword": keyword,
+        "tags": tags,
+        "words": words,
+        "session_id": session_id,
+        "user_id": identity.user_id,
+    }
+```
+
+通过 Groot 调用（`user` 头会写入 `identity.user_id`）：
+
+```bash
+curl -i -X POST "$GROOT_BASE_URL/plugins/demo-params?keyword=hi&tags=a&tags=b" \
+  -H "Authorization: Bearer $GROOT_API_KEY" \
+  -H "user: demo-user" \
+  -H "X-Trace-Id: trace-123" \
+  -b "session_id=s-1" \
+  -H "Content-Type: application/json" \
+  --data '{"text": "hello groot plugin", "limit": 2}'
+```
+
+响应头中的关键行：
+
+```text
+HTTP/1.1 201 Created
+X-Word-Count: 2
+X-Echo-Trace-Id: trace-123
+Set-Cookie: plugin_seen=1; HttpOnly; Path=/; SameSite=lax
+Content-Type: application/json
+```
+
+响应体：
+
+```json
+{
+  "keyword": "hi",
+  "tags": ["a", "b"],
+  "words": ["hello", "groot"],
+  "session_id": "s-1",
+  "user_id": "demo-user"
+}
 ```
 
 ## 六、身份、权限与错误
@@ -473,10 +846,10 @@ async def handle(text: str) -> dict:
 
 ### 7.1 创建文件
 
-如果前面还没有复制模板：
+如果前面还没有创建 word-count：
 
 ```bash
-cp -R "$PLUGINS_DIR/_template" "$PLUGINS_DIR/word-count"
+groot plugins create word-count
 ```
 
 将以下内容保存为 `$PLUGINS_DIR/word-count/app/main.py`。这段代码保持正式插件应有的写法，不在业务模块中修改 `sys.path` 或查找 SDK。第十节启动 dev 服务时会由命令行提供 SDK 路径，Groot 托管时宿主也会自动提供：
@@ -669,8 +1042,7 @@ results = await asyncio.to_thread(backend.detect, pcm)
 下面单独创建 `word-stream`，避免覆盖 word-count。0.1 秒间隔是为了便于观察逐条到达，实际业务不需要人为 sleep。
 
 ```bash
-test ! -e "$PLUGINS_DIR/word-stream"
-cp -R "$PLUGINS_DIR/_template" "$PLUGINS_DIR/word-stream"
+groot plugins create word-stream
 ```
 
 将 `$PLUGINS_DIR/word-stream/app/main.py` 保存为：
@@ -811,7 +1183,7 @@ curl -sS -X POST 'http://127.0.0.1:54321/word-count' \
 curl -sS 'http://127.0.0.1:54321/healthz'
 ```
 
-若尚未启动过 Groot、`.sdk` 下没有版本目录，可在 Groot 源码仓库中使用源码 SDK，模板必须已经复制到指定插件根目录：
+若尚未启动过 Groot、`.sdk` 下没有版本目录，可在 Groot 源码仓库中使用源码 SDK，指定插件必须已经创建在插件根目录（`groot plugins create word-count`，或手工复制模板）：
 
 ```bash
 cd "$PLUGINS_DIR"

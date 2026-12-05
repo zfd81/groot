@@ -485,7 +485,7 @@
 
 ### 1.16 Python 插件宿主测试
 
-位于 `internal/plugin/*_test.go`：`config_test.go`、`discover_test.go`、`assets_test.go`、`venv_test.go`、`supervisor_test.go`、`proxy_test.go`、`manager_test.go`。
+位于 `internal/plugin/*_test.go`：`config_test.go`、`discover_test.go`、`assets_test.go`、`venv_test.go`、`supervisor_test.go`、`proxy_test.go`、`manager_test.go`、`create_test.go`。
 
 覆盖点：
 
@@ -496,6 +496,7 @@
 - 子进程监督（`supervisor_test.go`）：就绪进入 `running`；握手令牌与插件清单；SDK 版本不一致；就绪超时；退避重启；健康运行后退避档位重置；连续快速失败后放弃；`stop` 关闭 stdin 并通过进程对象发送终止信号；不响应时升级 Kill；崩溃进程的 stderr 完整进入日志；超长日志行（含 >1MB）截断后管道继续读取；`readLines` 截断语义
 - 反向代理（`proxy_test.go`）：方法/路径/查询/请求体转发；剥离伪造 `X-Groot-*`；逐跳头双向剔除（含 `Connection` 列出的额外头）；Web 用户回退；未就绪 503；上游错误 502；响应头超时 504；20MB 流式转发；multipart 流式；未知长度响应逐块透传；`Content-Length: 0` 流式体转为 `NoBody`；请求体上限 413；客户端取消（无正文与带正文）；302 不跟随重定向且原样透传
 - Manager 编排（`manager_test.go`）：启动前发现与权限解析；启动前状态；无效插件聚合；健康状态；无插件不拉起进程；`Stop`；SDK 安装失败（root 下 skip）；`permission` 中未识别插件名记录警告；状态 JSON 空数组；plugins 目录缺失或路径不是目录时的停用原因
+- 插件创建（`create_test.go`）：`ValidateNewPluginName` 覆盖合法名、空名、大写、前导 `-`/`_`、点、空格、斜杠、中文、保留名、精确重名、归一化（`-`/`_`）重名、无效目录占名；`CreatePlugin` 生成内容与内嵌模板逐字节一致（磁盘 `_template` 被篡改也不影响）、返回绝对路径、复核可被发现、普通文件占名报已存在、失败后无临时目录残留
 - 请求体上限中间件（`internal/api/middleware/bodylimit_test.go`）：已知长度超限 413；未超限通过；恰好等于上限通过；分块超限 `ErrBodyTooLarge`；非流式超限 413；handler 未读完流式请求体时不污染 keep-alive 连接（真实 TCP 连接）
 ---
 
@@ -515,6 +516,26 @@
 - `TestRunPluginsInit_SuccessOutputHasNoSubPluginHint`：成功路径输出不含插件业务依赖提示（无 `<插件名>`、无 `install -r`），仍含解释器与收尾状态
 
 `internal/cmd/init_test.go` 的 `TestRunInit_NoPluginsLayout` 断言 `groot init` 不再创建 `plugins/`。
+
+---
+
+### 1.17.1 Python 插件创建命令测试
+
+位于 `internal/cmd/plugins_create_test.go`，对应实现 `internal/cmd/plugins_create.go`。
+
+覆盖点：
+
+- `TestRunPluginsCreate_InteractiveReprompts`：交互模式校验失败重新提示，输入合法名后创建骨架并提示 `.venv` 缺失
+- `TestRunPluginsCreate_CancelsOnEmptyInput` / `TestRunPluginsCreate_CancelsOnEOF` / `TestRunPluginsCreate_CancelsOnWhitespaceInput`：空行、EOF、纯空白输入均视为取消且不创建目录
+- `TestRunPluginsCreate_ArgsModeSkipsPrompt`：参数模式不读取 stdin、不输出交互提示
+- `TestRunPluginsCreate_InvalidArgReturnsError`：参数模式非法插件名返回命名规则错误
+- `TestRunPluginsCreate_MissingPluginsDir`：`plugins` 目录缺失时报错并提示 `groot plugins init`，且不自动创建目录
+- `TestRunPluginsCreate_PluginsPathIsFile`：`plugins` 路径是普通文件时报「不是目录」
+- `TestRunPluginsCreate_LongLineReturnsReadError`：超长输入行返回读取错误而非当作取消
+- `TestRunPluginsCreate_VenvPresentNoWarning`：`.venv` 存在时不输出缺失告警
+- `TestParsePluginsCreateFlags_Name`：解析位置参数插件名
+- `TestParsePluginsCreateFlags_EmptyName`：空字符串位置参数报「插件名不能为空」
+- `TestParsePluginsCreateFlags_UnknownFlag` / `TestParsePluginsCreateFlags_TooManyArgs`：未知 flag、多余参数报错
 
 ---
 
@@ -1503,7 +1524,7 @@ cd tests/python && pytest test_api_endpoints.py -v
 
 | 测试类型 | 测试类/函数数 | 测试文件数 |
 |---------|-------------|-----------|
-| Go 单元测试 | 1359 个函数 | 137 |
+| Go 单元测试 | 1379 个函数 | 139 |
 | Python 系统测试 | 405 个测试函数 | 33 |
 | Python 插件与 SDK 单元测试 | 51 个测试（pytest --collect-only，其中 1 个需 MLX 模型会 skip） | 7 |
 

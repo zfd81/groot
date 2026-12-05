@@ -215,7 +215,7 @@ Groot 启动时会创建一个工作目录（Home 目录），默认位置为 `~
 │   ├── requirements.txt           # 基础依赖（fastapi、uvicorn、python-multipart）
 │   ├── .venv/                     # 共享虚拟环境，由 groot plugins init 创建
 │   ├── .sdk/                      # 运行时解压的 Python SDK
-│   ├── _template/                 # 新建插件模板
+│   ├── _template/                 # 手工复制用模板副本；groot plugins create 使用内嵌模板
 │   └── {plugin-name}/             # 插件（如 asr-router）
 ├── logs/                          # 日志目录
 │   └── groot-{date}.log           # 日志文件
@@ -1322,6 +1322,7 @@ Groot 提供一套命令行工具用于初始化工作目录、初始化与进�
 | `groot init` | 初始化工作目录 |
 | `groot plugins` | 进入 Python 插件环境（工作目录为 `plugins`，共享虚拟环境已激活，`exit` 或 Ctrl+C 退出） |
 | `groot plugins init` | 初始化 Python 插件环境（布局、共享虚拟环境、基础依赖） |
+| `groot plugins create [插件名]` | 创建插件骨架（交互提示或直接指定插件名） |
 | `groot status` | 查看运行中实例的状态 |
 | `groot tail` | 实时日志查看 |
 | `groot user reset` | 重置 Web 登录用户（删除用户表全部数据） |
@@ -1399,13 +1400,15 @@ groot plugins init --py /usr/bin/python3.12    # 指定解释器
 | `plugins/` | 插件根目录 |
 | `plugins/plugin.yaml` | 全局配置模板（全注释，等价于全部默认值） |
 | `plugins/requirements.txt` | 基础依赖清单（fastapi、uvicorn、python-multipart） |
-| `plugins/_template/` | 新建插件模板 |
+| `plugins/_template/` | 手工复制用模板副本；groot plugins create 使用内嵌模板 |
 | `plugins/.sdk/` | Python SDK 目录（Groot 启动时解压） |
 | `plugins/.venv/` | 共享虚拟环境，并安装基础依赖 |
 
-Python 要求 3.9+；本机没有可用解释器或版本过低时初始化失败，并打印各平台安装指引。`--py` 指定后只使用该解释器，失败直接报错、不回退。基础依赖安装失败不影响退出码：命令打印 pip 输出末尾与手动安装命令，仍以成功结束。插件的业务依赖不在命令范围内，由使用者在复制插件目录后安装。
+Python 要求 3.9+；本机没有可用解释器或版本过低时初始化失败，并打印各平台安装指引。`--py` 指定后只使用该解释器，失败直接报错、不回退。基础依赖安装失败不影响退出码：命令打印 pip 输出末尾与手动安装命令，仍以成功结束。插件的业务依赖不在命令范围内，由使用者在创建插件后安装。
 
 **退出码**：初始化成功（含基础依赖安装失败）为 0；目录布局创建失败、解释器不可用或版本过低、虚拟环境创建或校验失败为 1。
+
+需要新建插件时执行 `groot plugins create <插件名>`：命令校验插件名后从二进制内嵌模板生成 `app/__init__.py`、`app/main.py`、`requirements.txt`。模板内容不受磁盘上 `_template/` 改动影响。命令不安装依赖、不改 `plugin.yaml`、不重启服务；重启 Groot 后即可发现新插件。不带插件名时进入交互模式，校验失败会重新提示，输入空行或 EOF 视为取消。**退出码**：成功或交互取消为 0；插件环境未初始化、插件名非法、创建或复核失败为 1。
 
 ### 6.5 进入 Python 插件环境（groot plugins）
 
@@ -2372,7 +2375,7 @@ plugins/
 ├── plugin.yaml                # 全局配置：启动/请求超时、插件权限点（全注释模板）
 ├── requirements.txt           # 基础依赖：fastapi、uvicorn、python-multipart（所有插件共用）
 ├── .sdk/                      # 运行时解压的 Python SDK（由 Groot 维护）
-├── _template/                 # 新建插件的模板
+├── _template/                 # 手工复制用模板副本；groot plugins create 使用内嵌模板
 └── .venv/                     # 共享虚拟环境，由 groot plugins init 创建
 ```
 
@@ -2383,7 +2386,7 @@ plugins/
 cp -r plugins/asr-router "$GROOT_HOME/plugins/"
 ```
 
-自定义插件同样放进 `{GROOT_HOME}/plugins/<插件名>/`，目录结构与 `_template/` 一致。
+新建自定义插件执行 `groot plugins create <插件名>`，它校验插件名后从内嵌模板生成骨架；生成的目录结构与 `_template/` 一致，之后编辑 `app/main.py` 并按需安装业务依赖。手工复制 `_template/` 仍然可用。
 
 插件通过 `/plugins/<插件名>` 访问（路由接受任意方法，实际允许的方法由插件的 `METHODS` 决定），
 复用与其它接口一致的 API Key 验签、吊销检查、权限点与限流；请求去掉 `/plugins` 前缀后转发给
