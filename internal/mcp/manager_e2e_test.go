@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"testing"
 
@@ -44,17 +45,24 @@ func newFakeEchoServer(name string, tools ...string) *server.MCPServer {
 	return srv
 }
 
-// writeStdioConfig 写入一份指向当前测试二进制（以假 Server 模式启动）的配置。
-// extra 是追加到 JSON 对象末尾的字段片段，例如 `,"tools":[{"name":"read_file"}]`。
-func writeStdioConfig(t *testing.T, extra string) string {
+// testBinary 返回当前测试二进制的绝对路径。
+func testBinary(t *testing.T) string {
 	t.Helper()
 	self, err := filepath.Abs(os.Args[0])
 	if err != nil {
 		t.Fatalf("resolve test binary: %v", err)
 	}
+	return self
+}
+
+// writeStdioConfig 写入一份指向当前测试二进制（以假 Server 模式启动）的配置。
+// extra 是追加到 JSON 对象末尾的字段片段，例如 `,"tools":[{"name":"read_file"}]`。
+// active=false 时仍保留 args/env，使守卫回归时子进程只运行假 Server、不会递归执行测试。
+func writeStdioConfig(t *testing.T, active bool, extra string) string {
+	t.Helper()
 	body := fmt.Sprintf(
-		`{"name":"fake","type":"stdio","description":"fake","isActive":true,"command":%q,"args":["-test.run=^$"],"env":{%q:"1"}%s}`,
-		self, fakeStdioEnv, extra,
+		`{"name":"fake","type":"stdio","description":"fake","isActive":%t,"command":%q,"args":["-test.run=^$"],"env":{%q:"1"}%s}`,
+		active, testBinary(t), fakeStdioEnv, extra,
 	)
 	path := filepath.Join(t.TempDir(), "fake.json")
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -100,7 +108,7 @@ func invokableTool(t *testing.T, m *Manager, name string) tool.InvokableTool {
 
 func assertNames(t *testing.T, what string, got, want []string) {
 	t.Helper()
-	if fmt.Sprint(got) != fmt.Sprint(want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("%s = %v, want %v", what, got, want)
 	}
 }
@@ -113,16 +121,17 @@ func TestManager_Load_StdioAllowlistAndMissing(t *testing.T) {
 		extra       string
 		wantTools   []string
 		wantMissing []string
+		forbidden   []string
 	}{
-		{"不配置放行全部", ``, []string{"delete_file", "list_dir", "read_file", "write_file"}, nil},
-		{"白名单子集", `,"tools":[{"name":"read_file"}]`, []string{"read_file"}, nil},
-		{"空数组放行全部", `,"tools":[]`, []string{"delete_file", "list_dir", "read_file", "write_file"}, nil},
-		{"拼错大小写与重复项", `,"tools":[{"name":"read_file"},{"name":"write_filee"},{"name":"READ_FILE"},{"name":"write_filee"}]`, []string{"read_file"}, []string{"write_filee", "READ_FILE"}},
-		{"全部缺失", `,"tools":[{"name":"nope1"},{"name":"nope2"}]`, nil, []string{"nope1", "nope2"}},
+		{"不配置放行全部", ``, []string{"delete_file", "list_dir", "read_file", "write_file"}, nil, nil},
+		{"白名单子集", `,"tools":[{"name":"read_file"}]`, []string{"read_file"}, nil, []string{"delete_file", "write_file", "list_dir"}},
+		{"空数组放行全部", `,"tools":[]`, []string{"delete_file", "list_dir", "read_file", "write_file"}, nil, nil},
+		{"拼错大小写与重复项", `,"tools":[{"name":"read_file"},{"name":"write_filee"},{"name":"READ_FILE"},{"name":"write_filee"}]`, []string{"read_file"}, []string{"write_filee", "READ_FILE"}, []string{"delete_file", "write_file", "list_dir"}},
+		{"全部缺失", `,"tools":[{"name":"nope1"},{"name":"nope2"}]`, nil, []string{"nope1", "nope2"}, []string{"read_file", "write_file", "delete_file", "list_dir"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			m := loadManager(t, writeStdioConfig(t, c.extra))
+			m := loadManager(t, writeStdioConfig(t, true, c.extra))
 
 			assertNames(t, "注册的工具", registeredToolNames(m), c.wantTools)
 			infos := m.ListWithToolCount()
@@ -147,8 +156,10 @@ func TestManager_Load_StdioAllowlistAndMissing(t *testing.T) {
 					t.Fatalf("调用 %s: out=%q err=%v", c.wantTools[0], out, err)
 				}
 			}
-			if c.name == "白名单子集" && invokableTool(t, m, "delete_file") != nil {
-				t.Fatal("未放行的 delete_file 不应被注册")
+			for _, name := range c.forbidden {
+				if invokableTool(t, m, name) != nil {
+					t.Fatalf("未放行的工具 %s 不应被注册", name)
+				}
 			}
 		})
 	}
@@ -158,12 +169,7 @@ func TestManager_Load_StdioAllowlistAndMissing(t *testing.T) {
 // 以及发现失败时只记录 error、不误报缺失工具。
 func TestManager_Load_InactiveAndDiscoveryFailure(t *testing.T) {
 	t.Run("未激活", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "off.json")
-		body := fmt.Sprintf(`{"name":"off","type":"stdio","isActive":false,"command":%q}`, os.Args[0])
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		m := loadManager(t, path)
+		m := loadManager(t, writeStdioConfig(t, false, ""))
 		if m.Count() != 0 || m.ToolCount() != 0 || len(m.ListWithToolCount()) != 0 || len(m.GetTools()) != 0 {
 			t.Fatalf("未激活的 MCP 不应注册：mcp=%d tools=%d", m.Count(), m.ToolCount())
 		}
@@ -199,8 +205,8 @@ func TestManager_LoadAll_DuplicateToolNamesLaterWins(t *testing.T) {
 	m := NewManager(logger.NewNop())
 	t.Cleanup(m.Close)
 	for file, body := range map[string]string{
-		"a.json": fmt.Sprintf(`{"name":"first","type":"stdio","isActive":true,"command":%q,"args":["-test.run=^$"],"env":{%q:"1"},"tools":[{"name":"read_file"},{"name":"delete_file"}]}`, os.Args[0], fakeStdioEnv),
-		"b.json": fmt.Sprintf(`{"name":"second","type":"stdio","isActive":true,"command":%q,"args":["-test.run=^$"],"env":{%q:"1"},"tools":[{"name":"read_file"}]}`, os.Args[0], fakeStdioEnv),
+		"a.json": fmt.Sprintf(`{"name":"first","type":"stdio","isActive":true,"command":%q,"args":["-test.run=^$"],"env":{%q:"1"},"tools":[{"name":"read_file"},{"name":"delete_file"}]}`, testBinary(t), fakeStdioEnv),
+		"b.json": fmt.Sprintf(`{"name":"second","type":"stdio","isActive":true,"command":%q,"args":["-test.run=^$"],"env":{%q:"1"},"tools":[{"name":"read_file"}]}`, testBinary(t), fakeStdioEnv),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
@@ -224,7 +230,7 @@ func TestManager_LoadAll_DuplicateToolNamesLaterWins(t *testing.T) {
 
 // TestManager_Unregister_ReleasesResources 验证注销后工具、客户端与缺失记录全部清除。
 func TestManager_Unregister_ReleasesResources(t *testing.T) {
-	m := loadManager(t, writeStdioConfig(t, `,"tools":[{"name":"read_file"},{"name":"typo"}]`))
+	m := loadManager(t, writeStdioConfig(t, true, `,"tools":[{"name":"read_file"},{"name":"typo"}]`))
 	if m.Count() != 1 || len(m.GetTools()) != 1 {
 		t.Fatalf("注销前：mcp=%d eino=%d", m.Count(), len(m.GetTools()))
 	}
@@ -281,7 +287,11 @@ func TestManager_Load_RemoteTransportsAllowlist(t *testing.T) {
 				t.Fatalf("发现失败：%s", msg)
 			}
 			assertNames(t, "注册的工具", registeredToolNames(m), []string{"read_file"})
-			assertNames(t, "missing_tools", m.ListWithToolCount()[0].MissingTools, []string{"delete_filee"})
+			infos := m.ListWithToolCount()
+			if len(infos) != 1 {
+				t.Fatalf("MCP 条目数 = %d, want 1", len(infos))
+			}
+			assertNames(t, "missing_tools", infos[0].MissingTools, []string{"delete_filee"})
 
 			invokable := invokableTool(t, m, "read_file")
 			if invokable == nil {
