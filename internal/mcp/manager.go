@@ -24,24 +24,26 @@ import (
 
 // Manager manages all MCP configurations and tool registry
 type Manager struct {
-	mcps      map[string]*MCPConfig
-	clients   map[string]client.MCPClient // mcp-go clients per MCP
-	einoTools map[string]tool.BaseTool    // eino tools from MCP servers
-	toolInfos map[string]*ToolInfo        // tool metadata (for API)
-	errors    map[string]string           // MCP discovery errors
-	logger    *logger.Logger
-	mu        sync.RWMutex
+	mcps         map[string]*MCPConfig
+	clients      map[string]client.MCPClient // mcp-go clients per MCP
+	einoTools    map[string]tool.BaseTool    // eino tools from MCP servers
+	toolInfos    map[string]*ToolInfo        // tool metadata (for API)
+	errors       map[string]string           // MCP discovery errors
+	missingTools map[string][]string         // 配置了但 Server 未报告的工具名 (MCP name → 名称)
+	logger       *logger.Logger
+	mu           sync.RWMutex
 }
 
 // NewManager creates a new MCP manager
 func NewManager(log *logger.Logger) *Manager {
 	return &Manager{
-		mcps:      make(map[string]*MCPConfig),
-		clients:   make(map[string]client.MCPClient),
-		einoTools: make(map[string]tool.BaseTool),
-		toolInfos: make(map[string]*ToolInfo),
-		errors:    make(map[string]string),
-		logger:    log,
+		mcps:         make(map[string]*MCPConfig),
+		clients:      make(map[string]client.MCPClient),
+		einoTools:    make(map[string]tool.BaseTool),
+		toolInfos:    make(map[string]*ToolInfo),
+		errors:       make(map[string]string),
+		missingTools: make(map[string][]string),
+		logger:       log,
 	}
 }
 
@@ -75,6 +77,43 @@ func (m *Manager) registerLocked(config *MCPConfig, tools []ToolDefinition, disc
 			MCP:         config.Name,
 		}
 	}
+
+	if discoveryError == "" {
+		if missing := missingConfiguredTools(config.Tools, tools); len(missing) > 0 {
+			m.missingTools[config.Name] = missing
+			m.logger.Warn("MCP 配置的工具在 Server 上不存在",
+				zap.String("name", config.Name), zap.Strings("missing", missing))
+		} else {
+			delete(m.missingTools, config.Name)
+		}
+	} else {
+		delete(m.missingTools, config.Name)
+	}
+}
+
+// missingConfiguredTools 返回配置的 tools 中未出现在 discovered 里的名称，
+// 按配置顺序去重；discovered 为空表示 Server 未报告任何工具。
+func missingConfiguredTools(configured, discovered []ToolDefinition) []string {
+	if len(configured) == 0 {
+		return nil
+	}
+	have := make(map[string]struct{}, len(discovered))
+	for _, t := range discovered {
+		have[t.Name] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(configured))
+	var missing []string
+	for _, t := range configured {
+		if _, ok := have[t.Name]; ok {
+			continue
+		}
+		if _, dup := seen[t.Name]; dup {
+			continue
+		}
+		seen[t.Name] = struct{}{}
+		missing = append(missing, t.Name)
+	}
+	return missing
 }
 
 // Register adds an MCP configuration with tools
@@ -105,6 +144,7 @@ func (m *Manager) Unregister(name string) {
 			delete(m.clients, name)
 		}
 		delete(m.mcps, name)
+		delete(m.missingTools, name)
 		m.logger.Info("Unregistered MCP", zap.String("name", name))
 	}
 }
@@ -151,12 +191,13 @@ func (m *Manager) ListTools() []*ToolInfo {
 
 // MCPInfo represents MCP status with tool count
 type MCPInfo struct {
-	Name        string
-	Type        MCPType
-	Description string
-	IsActive    bool
-	ToolCount   int
-	Error       string
+	Name         string
+	Type         MCPType
+	Description  string
+	IsActive     bool
+	ToolCount    int
+	Error        string
+	MissingTools []string
 }
 
 // ListWithToolCount returns all MCPs with their tool counts
@@ -173,12 +214,13 @@ func (m *Manager) ListWithToolCount() []MCPInfo {
 			}
 		}
 		result = append(result, MCPInfo{
-			Name:        config.Name,
-			Type:        config.Type,
-			Description: config.Description,
-			IsActive:    config.IsActive,
-			ToolCount:   toolCount,
-			Error:       m.errors[config.Name],
+			Name:         config.Name,
+			Type:         config.Type,
+			Description:  config.Description,
+			IsActive:     config.IsActive,
+			ToolCount:    toolCount,
+			Error:        m.errors[config.Name],
+			MissingTools: m.missingTools[config.Name],
 		})
 	}
 	return result

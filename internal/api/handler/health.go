@@ -145,23 +145,7 @@ func (h *HealthHandler) Serve(ctx context.Context, rc *app.RequestContext) {
 	}
 
 	// Build MCP info with tool count
-	mcpInfos := make([]map[string]interface{}, 0)
-	for _, info := range h.mcpManager.ListWithToolCount() {
-		mcpInfo := map[string]interface{}{
-			"name":        info.Name,
-			"type":        info.Type,
-			"description": info.Description,
-			"isActive":    info.IsActive,
-			"tools_count": info.ToolCount,
-		}
-		if info.Error != "" {
-			mcpInfo["error"] = info.Error
-			h.logger.Error("MCP has discovery error",
-				zap.String("name", info.Name),
-				zap.String("error", info.Error))
-		}
-		mcpInfos = append(mcpInfos, mcpInfo)
-	}
+	mcpInfos := mcpHealthInfos(h.mcpManager.ListWithToolCount(), h.logger)
 
 	// Check LLM connection（无默认模型时报告 unconfigured 而非失败）
 	llmStatus, llmError, llmModelName := "unconfigured", "尚未配置模型", ""
@@ -209,6 +193,31 @@ func (h *HealthHandler) Serve(ctx context.Context, rc *app.RequestContext) {
 	h.addPluginsCheck(resp.Checks)
 
 	rc.JSON(200, resp)
+}
+
+// mcpHealthInfos 把 MCP 状态转为健康检查响应中的 info 列表，error 与
+// missing_tools 仅在非空时出现。
+func mcpHealthInfos(infos []mcp.MCPInfo, log *logger.Logger) []map[string]interface{} {
+	result := make([]map[string]interface{}, 0, len(infos))
+	for _, info := range infos {
+		item := map[string]interface{}{
+			"name":        info.Name,
+			"type":        info.Type,
+			"description": info.Description,
+			"isActive":    info.IsActive,
+			"tools_count": info.ToolCount,
+		}
+		if info.Error != "" {
+			item["error"] = info.Error
+			log.Error("MCP has discovery error",
+				zap.String("name", info.Name), zap.String("error", info.Error))
+		}
+		if len(info.MissingTools) > 0 {
+			item["missing_tools"] = info.MissingTools
+		}
+		result = append(result, item)
+	}
+	return result
 }
 
 // formatUptime formats uptime duration

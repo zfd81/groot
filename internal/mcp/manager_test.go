@@ -688,3 +688,100 @@ func TestManager_RegisterOverwrite(t *testing.T) {
 		t.Errorf("expected type sse, got '%s'", c.Type)
 	}
 }
+
+func TestMissingConfiguredTools(t *testing.T) {
+	td := func(names ...string) []ToolDefinition {
+		out := make([]ToolDefinition, len(names))
+		for i, n := range names {
+			out[i] = ToolDefinition{Name: n}
+		}
+		return out
+	}
+	cases := []struct {
+		name       string
+		configured []ToolDefinition
+		discovered []ToolDefinition
+		want       []string
+	}{
+		{"未配置白名单", nil, td("a", "b"), nil},
+		{"全部存在", td("a", "b"), td("a", "b", "c"), nil},
+		{"一个缺失", td("a", "x"), td("a", "b"), []string{"x"}},
+		{"保持配置顺序", td("y", "a", "x"), td("a"), []string{"y", "x"}},
+		{"重复名称只记一次", td("x", "x"), td("a"), []string{"x"}},
+		{"精确匹配区分大小写", td("Read_File"), td("read_file"), []string{"Read_File"}},
+		{"前后空格视为不同名称", td(" read_file"), td("read_file"), []string{" read_file"}},
+		{"Server 无工具时全部缺失", td("a", "b"), nil, []string{"a", "b"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := missingConfiguredTools(c.configured, c.discovered)
+			if len(got) != len(c.want) {
+				t.Fatalf("missingConfiguredTools() = %v, want %v", got, c.want)
+			}
+			for i := range got {
+				if got[i] != c.want[i] {
+					t.Errorf("missingConfiguredTools()[%d] = %q, want %q", i, got[i], c.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestManager_RegisterRecordsMissingTools(t *testing.T) {
+	mgr := newTestManager()
+	cfg := &MCPConfig{
+		Name: "fs", Type: MCPTypeStdio, IsActive: true,
+		Tools: []ToolDefinition{{Name: "read_file"}, {Name: "write_filee"}, {Name: "read_file"}},
+	}
+	mgr.Register(cfg, []ToolDefinition{{Name: "read_file"}}, "")
+
+	infos := mgr.ListWithToolCount()
+	if len(infos) != 1 {
+		t.Fatalf("expected 1 MCP, got %d", len(infos))
+	}
+	got := infos[0].MissingTools
+	if len(got) != 1 || got[0] != "write_filee" {
+		t.Fatalf("MissingTools = %v, want [write_filee]", got)
+	}
+	if infos[0].ToolCount != 1 {
+		t.Errorf("ToolCount = %d, want 1", infos[0].ToolCount)
+	}
+}
+
+func TestManager_RegisterClearsMissingTools(t *testing.T) {
+	mgr := newTestManager()
+	cfg := &MCPConfig{Name: "fs", Type: MCPTypeStdio, IsActive: true,
+		Tools: []ToolDefinition{{Name: "read_file"}, {Name: "write_file"}}}
+	mgr.Register(cfg, []ToolDefinition{{Name: "read_file"}}, "")
+	if len(mgr.ListWithToolCount()[0].MissingTools) == 0 {
+		t.Fatal("expected missing tools after first register")
+	}
+
+	mgr.Register(cfg, []ToolDefinition{{Name: "read_file"}, {Name: "write_file"}}, "")
+	if got := mgr.ListWithToolCount()[0].MissingTools; len(got) != 0 {
+		t.Fatalf("MissingTools = %v, want empty after re-register", got)
+	}
+}
+
+func TestManager_RegisterDiscoveryErrorSkipsMissingTools(t *testing.T) {
+	mgr := newTestManager()
+	cfg := &MCPConfig{Name: "broken", Type: MCPTypeStdio, IsActive: true,
+		Tools: []ToolDefinition{{Name: "read_file"}}}
+	mgr.Register(cfg, nil, "connection refused")
+
+	if got := mgr.ListWithToolCount()[0].MissingTools; len(got) != 0 {
+		t.Fatalf("MissingTools = %v, want empty when discovery failed", got)
+	}
+}
+
+func TestManager_UnregisterClearsMissingTools(t *testing.T) {
+	mgr := newTestManager()
+	cfg := &MCPConfig{Name: "fs", Type: MCPTypeStdio, IsActive: true,
+		Tools: []ToolDefinition{{Name: "read_file"}, {Name: "write_file"}}}
+	mgr.Register(cfg, []ToolDefinition{{Name: "read_file"}}, "")
+	mgr.Unregister("fs")
+
+	if _, ok := mgr.missingTools["fs"]; ok {
+		t.Fatal("missingTools entry should be removed on unregister")
+	}
+}

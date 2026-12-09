@@ -583,6 +583,26 @@
 
 ---
 
+#### 1.19.1 MCP 工具白名单与缺失工具校验测试
+
+位于 `internal/mcp/manager_test.go`（单元）与 `internal/mcp/manager_e2e_test.go`（端到端），健康检查侧位于 `internal/api/handler/health_test.go`。端到端用例通过 `TestMain` 以子进程方式启动 `mcp-go` 服务端（`server.ServeStdio`），或使用进程内 `server.NewSSEServer` / `server.NewStreamableHTTPServer`，走完整生产路径：`Manager.Load` → 工具发现与白名单过滤 → `tool.InvokableTool.InvokableRun`。
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestMissingConfiguredTools | 缺失名计算：未配置 `tools`、全部存在、保持配置顺序、重复名称去重、大小写与前后空格精确匹配、Server 无工具时全部缺失 |
+| TestManager_RegisterRecordsMissingTools | 注册时记录配置了但未发现的工具名；`tools_count` 只含放行项 |
+| TestManager_RegisterClearsMissingTools | 同一 MCP 重新注册后清除上一轮缺失记录 |
+| TestManager_RegisterDiscoveryErrorSkipsMissingTools | 工具发现失败时不写入缺失记录，避免误报 |
+| TestManager_UnregisterClearsMissingTools | 注销时删除缺失记录 |
+| TestManager_Load_StdioAllowlistAndMissing | stdio 端到端：不配置 / 子集 / 空数组 / 拼错与大小写与重复项 / 全部缺失；放行工具可真实调用，未放行工具不在工具集 |
+| TestManager_Load_InactiveAndDiscoveryFailure | `isActive:false` 不连接、不注册、无健康条目；命令不存在时只记录 `error`，不误报缺失、不注册工具 |
+| TestManager_LoadAll_DuplicateToolNamesLaterWins | 不同 MCP 暴露同名工具时后加载者生效，未冲突的工具保留 |
+| TestManager_Unregister_ReleasesResources | 注销后工具、客户端与缺失记录全部清除 |
+| TestManager_Load_RemoteTransportsAllowlist | `sse` 与 `streamable_http` 同样受白名单约束、记录缺失名，放行工具可真实调用 |
+| TestMCPHealthInfos | `/web/health` 的 MCP 条目在缺失非空时输出 `missing_tools`，`error`、`tools_count` 与整体状态不变 |
+
+---
+
 ### 1.20 统一 Agent 机制测试
 
 设计文档 `docs/superpowers/specs/2026-12-03-unified-agent-design.md`。所有 Agent（含默认 Agent `groot`）位于 `agents/<name>/`，由同一个注册表加载、同一个装配函数构建、同一个 `call_agent` 工具互相委派，并以同一种记录落库。

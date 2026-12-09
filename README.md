@@ -894,18 +894,22 @@ Skills 热插拔由 eino Backend 无缓存设计天然支持，无需配置或�
 
 ### 5.2 MCP 工具配置
 
-#### 5.2.1 MCP 配置目录（固定位置）
+MCP（Model Context Protocol）Server 为 Agent 提供外部工具。每个 MCP 使用一份独立的 JSON 配置，Groot 在启动时连接、握手并发现工具，再把工具注册给对应的 Agent。
 
-每个 Agent 的 MCP 配置目录固定位于 `{GROOT_HOME}/agents/{name}/mcp`，无需在配置文件中指定；默认 Agent 的 MCP 配置位于 `agents/groot/mcp`。一个 Agent 只能使用自己目录下配置的 MCP 工具。
+#### 5.2.1 配置目录与生效方式
+
+每个 Agent 的 MCP 配置目录固定位于 `{GROOT_HOME}/agents/{agent}/mcp/`，无需在配置文件中指定，Groot 启动时自动读取其中所有 `.json` 文件。一个 Agent 只能使用自己目录下配置的 MCP 工具；默认 Agent 的配置目录同样是其 Agent 目录下的 `mcp` 子目录。
 
 ```
-{GROOT_HOME}/agents/groot/mcp/
+{GROOT_HOME}/agents/{agent}/mcp/
 ├── database_tool.json     # 数据库查询工具（stdio 类型）
 ├── web_parser.json        # 网页解析服务（sse 类型）
 └── web_search.json        # 网络搜索服务（streamable_http 类型）
 ```
 
-每个 MCP 工具使用独立的 JSON 配置文件。添加、修改或删除 MCP 配置后需要重启服务才能生效。
+一个 MCP 对应一个 JSON 文件。同一 Agent 内 `name` 应保持唯一：出现重名时，后加载的配置覆盖先加载的。
+
+新增、修改或删除配置文件后需要重启服务才能生效，运行期不热加载。
 
 #### 5.2.2 连接类型
 
@@ -915,7 +919,19 @@ Skills 热插拔由 eino Backend 无缓存设计天然支持，无需配置或�
 | `sse` | Server-Sent Events（单向推送） | 远程 HTTP 服务，服务端主动推送事件 |
 | `streamable_http` | Streamable HTTP（双向流式） | 远程 HTTP 服务，支持请求和响应双向流式 |
 
-#### 5.2.3 MCP 配置示例
+#### 5.2.3 配置字段
+
+所有连接类型共用的字段：
+
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `name` | 是 | MCP 名称。同时作为 `GET /web/tools` 的分组名与 `GET /web/health` 条目的 `name` |
+| `type` | 是 | 连接类型：`stdio`、`sse`、`streamable_http` |
+| `description` | 否 | 展示用描述，出现在 `GET /web/tools` 的分组标题和 `GET /web/health` 中；它不是工具描述，工具描述始终来自 MCP Server |
+| `isActive` | 否 | 是否启用。省略或为 `false` 时该 MCP 不连接、不发现工具，也不会出现在 `GET /web/health` 中；要启用必须显式写 `true` |
+| `tools` | 否 | 工具放行清单，每项至少含 `name`。省略或空数组表示放行 Server 报告的全部工具，详见 [5.2.4 工具发现与可用范围](#524-工具发现与可用范围) |
+
+JSON 解析失败或缺少 `name` 的配置文件会被跳过，启动日志记录一条 ERROR，其余配置不受影响。
 
 **stdio 类型（本地命令行工具）：**
 
@@ -926,22 +942,19 @@ Skills 热插拔由 eino Backend 无缓存设计天然支持，无需配置或�
   "description": "数据库查询工具",
   "isActive": true,
   "command": "mcp-server-postgres",
-  "args": ["--connection", "${DB_CONNECTION}"],
+  "args": ["--connection", "${DB_CONNECTION}", "--home", "~/mcp-data"],
   "env": {
     "DB_CONNECTION": "${DB_CONNECTION}"
-  }
+  },
+  "tools": [{"name": "query"}, {"name": "list_tables"}]
 }
 ```
 
 | 字段 | 说明 |
 |------|------|
-| `name` | MCP 名称，用于日志和调试 |
-| `type` | 连接类型，`stdio` 表示通过标准输入输出通信 |
-| `description` | MCP 功能描述，注册给 Agent 作为工具说明 |
-| `isActive` | 是否启用，`false` 时跳过加载 |
-| `command` | 要执行的可执行程序名称 |
-| `args` | 命令行参数数组，支持环境变量引用 `${VAR}` |
-| `env` | 环境变量映射，传递给子进程 |
+| `command` | **必填**。要执行的可执行程序名称 |
+| `args` | 命令行参数数组。每项支持 `${VAR}` 环境变量展开；以 `~` 开头的参数会展开为当前用户主目录 |
+| `env` | 传给子进程的环境变量映射，值支持 `${VAR}`；配置项与 Groot 进程的环境变量合并后传给子进程 |
 
 **sse 类型（远程 SSE 服务）：**
 
@@ -960,11 +973,7 @@ Skills 热插拔由 eino Backend 无缓存设计天然支持，无需配置或�
 
 | 字段 | 说明 |
 |------|------|
-| `name` | MCP 名称，用于日志和调试 |
-| `type` | 连接类型，`sse` 表示 Server-Sent Events（单向推送） |
-| `description` | MCP 功能描述，注册给 Agent 作为工具说明 |
-| `isActive` | 是否启用，`false` 时跳过加载 |
-| `baseUrl` | 远程服务的 SSE 接口地址 |
+| `baseUrl` | **必填**。远程服务的 SSE 接口地址 |
 | `headers` | HTTP 请求头，用于认证等，支持环境变量引用 `${VAR}`；连接、初始化、工具发现与工具调用均携带。配置的请求头不应覆盖传输层必需的头（如 `Content-Type`、`Mcp-Session-Id`、`Mcp-Protocol-Version`） |
 
 **streamable_http 类型（HTTP 流式服务）：**
@@ -978,18 +987,37 @@ Skills 热插拔由 eino Backend 无缓存设计天然支持，无需配置或�
   "baseUrl": "https://mcp-search.example.com/api",
   "headers": {
     "Authorization": "Bearer ${SEARCH_API_KEY}"
-  }
+  },
+  "tools": [{"name": "web_search"}]
 }
 ```
 
 | 字段 | 说明 |
 |------|------|
-| `name` | MCP 名称，用于日志和调试 |
-| `type` | 连接类型，`streamable_http` 表示双向流式 HTTP 通信 |
-| `description` | MCP 功能描述，注册给 Agent 作为工具说明 |
-| `isActive` | 是否启用，`false` 时跳过加载 |
-| `baseUrl` | 远程服务的 API 地址 |
+| `baseUrl` | **必填**。远程服务的 API 地址 |
 | `headers` | HTTP 请求头，用于认证等，支持环境变量引用 `${VAR}`；连接、初始化、工具发现与工具调用均携带。配置的请求头不应覆盖传输层必需的头（如 `Content-Type`、`Mcp-Session-Id`、`Mcp-Protocol-Version`） |
+
+#### 5.2.4 工具发现与可用范围
+
+Groot 启动时逐个连接 `isActive` 为 `true` 的 MCP：初始化握手与工具发现共用一个 30 秒超时，SSE 建连另有独立的 30 秒上限，随后向 Server 索取工具清单。单个 MCP 连接或发现失败不会影响其他 MCP 的加载。
+
+配置中的 `tools` 决定该 MCP 有哪些工具可以注册给 Agent：
+
+- 不写 `tools`：放行 Server 报告的全部工具。
+- 写 `tools`：只放行列出的工具；`"tools": []` 与不写等价，同样放行全部。
+- 工具名按字符串精确匹配、区分大小写，不支持通配符或正则。
+- 每项只需 `name`；条目中的 `description`、`inputSchema` 不会覆盖 Server 的定义，工具描述与参数 Schema 始终来自 Server。
+
+未放行的工具不会被注册：模型在工具列表中看不到、也无法调用，`GET /web/tools` 不会列出，`GET /web/health` 的 `tools_count` 也只统计放行后的数量。该字段按 Agent、按 MCP 分别生效。
+
+#### 5.2.5 配置核对
+
+启动加载完成后，可以通过 `GET /web/health` 的 `mcp_servers` 项与 `GET /web/tools` 核对配置是否按预期生效。需要注意 `GET /web/health` 只报告默认 Agent `groot`；核对其他 Agent 时，用 `X-Agent-Name` 请求 `GET /web/tools`。非默认 Agent 的 `missing_tools` 只能从启动日志查看（WARN），`/web/health` 只覆盖 `groot`。核对要点如下：
+
+- **工具名写错**：`tools` 中列出、但 Server 未报告的名称会在启动日志中记录 WARN，并在 `GET /web/health` 对应 MCP 条目中出现在 `missing_tools` 数组里；加载本身不受影响，Server 上实际存在的工具照常注册。
+- **工具发现失败**：该 MCP 在 `GET /web/health` 中出现 `error` 字段，`tools_count` 为 `0`，其他 MCP 不受影响。
+- **同名工具冲突**：不同 MCP 暴露同名工具时，Agent 内的工具名是唯一键，后加载的覆盖先加载的；`tools` 放行清单不能解决这一冲突。
+- **修改未生效**：配置变更在下次重启后生效，运行期不热加载。
 
 ---
 
@@ -3079,7 +3107,7 @@ curl -X DELETE http://localhost:8080/sess/20260419103000523_a1b2 \
 | 检查项 | 说明 | 检查内容 |
 |-------|------|---------|
 | `llm` | LLM 服务 | 实际调用 API 检查连接状态；尚未创建任何模型时状态为 `unconfigured` |
-| `mcp_servers` | MCP 工具 | 默认 Agent `groot` 的各 MCP 服务状态和工具数量 |
+| `mcp_servers` | MCP 工具 | 默认 Agent `groot` 的各 MCP 服务状态和工具数量。条目可含 `error`（工具发现失败时）与 `missing_tools`（配置了但 Server 未报告的工具名，仅在非空时出现） |
 | `skills` | Skills | 默认 Agent `groot` 的 Skills 数量 |
 | `memory` | 会话存储 | 当前会话数量 |
 | `environment` | 运行环境 | 工作目录、数据库类型（sqlite/mysql/postgres）、日志目录、进程 PID、进程模式（`supervised`：由监督进程看护，支持重启） |
@@ -3092,7 +3120,7 @@ curl -X DELETE http://localhost:8080/sess/20260419103000523_a1b2 \
   "uptime": "2h30m",
   "checks": {
     "llm": {"status": "healthy", "info": {"model": "gpt-4o"}},
-    "mcp_servers": {"status": "healthy", "info": [{"name": "file_operations", "type": "stdio", "description": "文件操作", "tools_count": 7, "isActive": true}]},
+    "mcp_servers": {"status": "healthy", "info": [{"name": "file_operations", "type": "stdio", "description": "文件操作", "tools_count": 7, "isActive": true}, {"name": "web_search", "type": "streamable_http", "description": "网络搜索服务", "tools_count": 0, "isActive": true, "error": "connection refused"}, {"name": "database_tool", "type": "stdio", "description": "数据库查询工具", "tools_count": 2, "isActive": true, "missing_tools": ["list_table"]}]},
     "skills": {"status": "healthy", "info": {"count": 4}},
     "memory": {"status": "healthy", "info": {"sessions": 10}},
     "environment": {"status": "healthy", "info": {"home_dir": "/home/user/.groot", "database": "sqlite", "log_dir": "/home/user/.groot/logs", "pid": "12345", "process_mode": "supervised"}}
