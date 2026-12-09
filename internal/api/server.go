@@ -49,6 +49,7 @@ func NewServer(
 	clusterInst *cluster.Cluster, // 集群实例：提供本机 reg_id 与消息发送能力
 	role lifecycle.Role, // 进程角色：决定健康检查的 process_mode
 	pluginMgr *plugin.Manager, // Python 插件管理器；为 nil 时不代理插件、健康检查不含 plugins 项
+	monitoringSvc handler.OverviewServicer, // 监控聚合服务；为 nil 时 /web/monitoring/overview 返回空快照
 ) *Server {
 	// 放宽框架自身的请求体上限，200MB 硬上限由下面的 BodyLimit 中间件统一执行并以
 	// file_too_large 错误信封拒绝（框架默认行为是纯文本 413）。取 200MB 以容纳
@@ -148,11 +149,12 @@ func NewServer(
 		Limiter:  rateLimiter,
 		Log:      log,
 	})
+	monitoringH := handler.NewMonitoringHandler(monitoringSvc, clusterInst.RegID, log)
 
 	// Register routes
 	RegisterRoutes(h, authMW, rateLimitMW, webStore,
 		chatH, statusH, detailH, stopH, sessionH,
-		healthH, skillsH, agentsH, toolsH, modelsH, modelsPublicH, webAuthH, apiKeysH, clusterH, logsH, filesH, syncH, transcriptionH, speechH, imageH, settingH, pluginMgr)
+		healthH, skillsH, agentsH, toolsH, modelsH, modelsPublicH, webAuthH, apiKeysH, clusterH, logsH, filesH, syncH, transcriptionH, speechH, imageH, settingH, monitoringH, pluginMgr)
 
 	return &Server{
 		hertz:  h,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -11,6 +12,12 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
 	"github.com/zfd81/groot/internal/api/errbody"
+	"github.com/zfd81/groot/internal/api/handler"
+	"github.com/zfd81/groot/internal/api/middleware"
+	"github.com/zfd81/groot/internal/api/websession"
+	"github.com/zfd81/groot/internal/config"
+	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/ratelimit"
 )
 
 // assertJSONEnvelope 校验响应是 OpenAI 错误信封：状态码、Content-Type 与四个字段齐全。
@@ -88,4 +95,39 @@ func TestMethodMismatch_Returns404(t *testing.T) {
 
 	w := ut.PerformRequest(h.Engine, consts.MethodPost, "/only-get", nil)
 	assertJSONEnvelope(t, w, consts.StatusNotFound, errbody.CodeInvalidRequest)
+}
+
+// TestMonitoringOverview_Unauthorized_Returns401 未登录请求 /web/monitoring/overview 返回 401。
+func TestMonitoringOverview_Unauthorized_Returns401(t *testing.T) {
+	h := server.New()
+	store := websession.NewStore(time.Hour)
+	limiter, err := ratelimit.New(config.RateLimitConfig{})
+	if err != nil {
+		t.Fatalf("ratelimit.New: %v", err)
+	}
+	t.Cleanup(limiter.Stop)
+	RegisterRoutes(h,
+		middleware.NewAuthMiddleware(config.SecurityConfig{}, store, nil, logger.NewNop()),
+		middleware.NewRateLimitMiddleware(limiter), store,
+		&handler.ChatHandler{}, &handler.StatusHandler{}, &handler.DetailHandler{},
+		&handler.StopHandler{}, &handler.SessionHandler{}, &handler.HealthHandler{},
+		&handler.SkillsHandler{}, &handler.AgentsHandler{}, &handler.ToolsHandler{},
+		&handler.ModelsHandler{}, &handler.ModelsPublicHandler{}, &handler.WebAuthHandler{},
+		&handler.APIKeysHandler{}, &handler.ClusterHandler{}, &handler.LogsHandler{}, nil,
+		&handler.SyncHandler{}, &handler.TranscriptionHandler{}, &handler.SpeechHandler{},
+		&handler.ImageHandler{}, &handler.SettingHandler{},
+		handler.NewMonitoringHandler(nil, func() string { return "" }, logger.NewNop()), nil,
+	)
+
+	w := ut.PerformRequest(h.Engine, consts.MethodGet, "/web/monitoring/overview", nil)
+	if w.Result().StatusCode() != consts.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", w.Result().StatusCode())
+	}
+	var envl errbody.Envelope
+	if err := json.Unmarshal(w.Result().Body(), &envl); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, w.Result().Body())
+	}
+	if envl.Error.Type != errbody.TypeAuthentication {
+		t.Errorf("error.type = %q, want %q", envl.Error.Type, errbody.TypeAuthentication)
+	}
 }

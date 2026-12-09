@@ -190,6 +190,7 @@ func (m *Manager) Start(ctx context.Context) {
 		Log:         m.log,
 		LogLevel:    m.opts.LogLevel,
 		Runner:      m.runner,
+		StopTimeout: m.cfg.StopTimeout,
 	})
 
 	m.mu.Lock()

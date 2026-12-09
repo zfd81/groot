@@ -93,6 +93,7 @@ func TestEnsureLayout_TemplateContent(t *testing.T) {
 	wantYAML := "# Python 插件全局配置；取消注释即生效，缺省值如下。\n" +
 		"# startup_timeout: 180s\n" +
 		"# request_timeout: 120s\n" +
+		"# stop_timeout: 30s\n" +
 		"# permission:\n" +
 		"#   asr-router: chat\n"
 	if got := read("plugin.yaml"); got != wantYAML {

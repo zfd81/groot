@@ -21,6 +21,7 @@ const (
 type GlobalConfig struct {
 	StartupTimeout time.Duration     `yaml:"startup_timeout"`
 	RequestTimeout time.Duration     `yaml:"request_timeout"`
+	StopTimeout    time.Duration     `yaml:"stop_timeout"`
 	Permission     map[string]string `yaml:"permission"`
 }
 
@@ -37,6 +38,7 @@ func DefaultGlobalConfig() GlobalConfig {
 	return GlobalConfig{
 		StartupTimeout: DefaultStartupTimeout,
 		RequestTimeout: DefaultRequestTimeout,
+		StopTimeout:    30 * time.Second,
 		Permission:     map[string]string{},
 	}
 }
@@ -77,6 +79,9 @@ func LoadGlobalConfig(path string) (GlobalConfig, error) {
 	}
 	if cfg.RequestTimeout <= 0 {
 		return DefaultGlobalConfig(), fmt.Errorf("全局配置 %s 无效: request_timeout 必须大于 0, got %v", path, cfg.RequestTimeout)
+	}
+	if cfg.StopTimeout <= 0 {
+		return DefaultGlobalConfig(), fmt.Errorf("全局配置 %s 无效: stop_timeout 必须大于 0, got %v", path, cfg.StopTimeout)
 	}
 
 	return cfg, nil

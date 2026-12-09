@@ -13,9 +13,10 @@ import StatsBar from '../components/chat/StatsBar.vue'
 import SettingsModal from '../components/settings/SettingsModal.vue'
 import SearchModal from '../components/chat/SearchModal.vue'
 import LogModal from '../components/chat/LogModal.vue'
+import MonitoringModal from '../components/monitoring/MonitoringModal.vue'
 import FilePanel from '../components/files/FilePanel.vue'
 import { useFilesStore } from '../stores/files'
-import { Monitor } from '@element-plus/icons-vue'
+import { DataLine, Monitor } from '@element-plus/icons-vue'
 import SpeakerIcon from '../components/chat/SpeakerIcon.vue'
 import PanelIcon from '../components/files/PanelIcon.vue'
 
@@ -39,6 +40,7 @@ watch(collapsed, (v) => localStorage.setItem(SIDER_COLLAPSED_KEY, v ? '1' : '0')
 const showSettings = ref(false)
 const showSearch = ref(false)
 const showLogs = ref(false)
+const showMonitoring = ref(false)
 const scrollArea = ref<HTMLElement | null>(null)
 
 const roundCount = computed(
@@ -170,16 +172,28 @@ onMounted(async () => {
           type="button"
           :disabled="!sessionId"
           :title="t('logs.viewLogs')"
+          :aria-label="t('logs.viewLogs')"
           @click="showLogs = true"
         >
           <el-icon :size="17"><Monitor /></el-icon>
         </button>
-        <!-- 文件面板开关：面板已展开时隐藏（面板头部自带收起按钮） -->
+        <button
+          class="topbar-logs"
+          :class="{ active: showMonitoring }"
+          type="button"
+          :title="t('monitoring.title')"
+          :aria-label="t('monitoring.title')"
+          @click="showMonitoring = true"
+        >
+          <el-icon :size="17"><DataLine /></el-icon>
+        </button>
+        <!-- 文件面板展开时由面板头部提供收起按钮，顶部不再重复显示工作空间图标。 -->
         <button
           v-if="!files.open"
           class="topbar-logs"
           type="button"
           :title="t('files.title')"
+          :aria-label="t('files.title')"
           @click="files.toggle()"
         >
           <el-icon :size="17"><PanelIcon /></el-icon>
@@ -219,6 +233,7 @@ onMounted(async () => {
   <SettingsModal v-model:show="showSettings" />
   <SearchModal v-model:show="showSearch" @select="handleSelect" />
   <LogModal v-model:show="showLogs" :session-id="sessionId" />
+  <MonitoringModal v-model:show="showMonitoring" />
 </template>
 
 <style scoped>
@@ -284,7 +299,8 @@ onMounted(async () => {
   cursor: pointer;
   transition: background 0.15s, opacity 0.15s;
 }
-.topbar-logs:hover:not(:disabled) {
+.topbar-logs:hover:not(:disabled),
+.topbar-logs.active {
   background: rgba(127, 127, 127, 0.12);
   opacity: 0.95;
 }

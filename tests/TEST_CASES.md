@@ -875,6 +875,44 @@
 | TestRename_ReadOnlyTargetViaHomeAliasRejected | 经别名把普通文件改名为只读文件名返回 `ErrReadOnly` |
 | TestDeleteRename_OrdinaryFileStillWorks | 普通文件的改名与删除照常成功（直接访问与经别名访问） |
 
+### 1.21 主机与实例资源监控自动化测试
+
+实现与测试位于 `internal/monitoring/`、`internal/repo/metricdb/`、`internal/repo/monitoringmemberdb/`、`internal/api/handler/monitoring_test.go`、`internal/api/router_test.go`、`internal/db/migrate_test.go` 与 `internal/repo/repofactory/factory_test.go`。以下为现有自动化测试的覆盖清单。最终验证实际执行了 `go test ./internal/... -v`、`go test ./cmd/... -v`、经现有 esbuild 打包后执行 `web/src/components/monitoring/monitoring.test.ts` 与 `npm --prefix web run build`；真实部署与浏览器系统验证范围见第 2.32 节。
+
+| 测试范围 | 覆盖点 |
+|---------|-------|
+| 主机身份与成员只读视图 | `TestHostIdentityNormalizesHostname`、`TestHostIdentityFallsBackOnHostnameError` 与空白主机名回退覆盖 trim/lowercase、未知主机回退和启动错误日志；`TestMemberListerListAll` / `TestMemberListerEmptyAndReadErrors` 验证原成员字段只读查询、PID/角色/心跳和读取错误。 |
+| CPU 与系统采样 | `TestCPUPercentBetween` 的表驱动用例覆盖首次无基线、计数差值、全部累计计数、计数回退、除零、NaN/Inf 和越界，未知值不写成 0；主机采样测试覆盖逻辑核心数、物理内存、独立字段失败与非法计数器；进程采样测试只读取指定工作进程 PID 的 RSS。`TestGopsutilSamplerRealSmoke` 在当前运行平台做非精确数值烟测，不代表 Linux/Windows 均已实测。 |
+| Darwin 进程读取 | `TestDarwinProcessReaderChecksResultAndPreservesZero` 等用例覆盖受检查的 `proc_pidinfo` 返回值/错误、合法零 RSS、libc 解析缓存和 context 取消；通过注入边界模拟失败读取，不把它描述为真实失败系统调用的跨平台验证。 |
+| 单表 UPSERT 与建表 | `TestUpsert_InsertsThenOverwritesEveryField` 验证同一 `reg_id` 只保留最新完整快照、无历史累积；NULL 双向转换和往返、旧样本不覆盖新样本、相同时间可覆盖、多实例行隔离、孤立指标清理均有 SQLite 测试。`TestBuildUpsertQuery_SQLiteAndPostgresTimestampGuard`、`TestBuildUpsertQuery_MySQLTimestampGuard` 等只核对三方言 SQL 形状。建表测试验证 `instance_metrics` 单表、字段、主键和 NULL 约束；工厂测试验证仓储装配。 |
+| 独立采集与故障隔离 | Collector 测试覆盖每轮只采自身工作进程并 UPSERT 一次完整主机+实例快照、无主机代表、自身未登记/心跳过期/空 selfID/非法 PID 跳过、成员读取失败跳过、部分字段 NULL、整轮读取失败不刷新旧样本、写入不重试、每分钟清理、panic 恢复、独立 ticker 不重叠及 Stop 幂等取消。Isolation 测试强制成员读取、Sampler、指标 UPSERT/清理失败后，原 `MemberRepo.Heartbeat` 仍推进且角色不变，并用可观察哨兵检测原成员写调用。 |
+| 聚合与状态 | Overview 测试覆盖当前主机/实例、当前待确认分组、非成员 self、稳定主机和 RSS 排序、无指标实例保留、孤立指标忽略、同机最新行选择和 regID 并列决胜、10 秒边界/fresh/stale/未来样本 unavailable、跨主机状态独立、同机最新行决定主机状态、unavailable 主机行保留原始总量供有效实例计算比例、NULL/零/非法总量和指标、空数组及成员/指标读取错误。每次 Snapshot 对成员和指标各调用一次 `ListAll`。 |
+| API 与鉴权 | Handler 测试覆盖成功响应、`self` 透传与空 self、空服务快照、数据库错误统一 500、nil selfID；`TestMonitoringOverview_Unauthorized_Returns401` 验证未登录访问 `/web/monitoring/overview` 返回 401。 |
+| Darwin 实机指标交叉验证 | `real_system_validation_test.go` 对照 `sysctl`、`top`、`ps`；`darwin_memory_reference_test.go` 用直接 Mach `host_statistics` 前后快照核对 free/active/inactive/wired 页字段、页大小和 Used/Available 公式；`real_rss_growth_validation_test.go` 让辅助进程真实触碰 64MiB 后再分配 128MiB，RSS 前后均与 `ps` 一致且增量在目标 ±8MiB；`real_pipeline_validation_test.go` 以公开 Collector Start/Stop、真实 SQLite 与 Overview 验证首轮 CPU NULL、第二轮实测值、单行 UPSERT、采样时间推进、无采样错误及指标/身份字段映射。CPU 是相邻时间窗口和负载响应验证，不声称与 top 同区间精确等值； Darwin 内存页是动态快照区间验证，不声称跨进程同刻字节相等。 |
+
+#### 1.21.1 可执行前端轮询、空值、工具栏与布局测试（16 项）
+
+`web/src/components/monitoring/monitoring.test.ts` 是保留在仓库中的 TypeScript 可执行测试源码，不引入新的测试框架。`web` 的 `npm run build` 会通过 `vue-tsc -b` 对其做类型检查；类型检查本身不等于以下 16 项已运行。
+
+| 序号 | 测试源码中的用例 | 验证点 |
+|----|------------------|-------|
+| 1 | start loads immediately, then polls once per interval | 打开立即加载，之后每 5 秒轮询 |
+| 2 | an in-flight load prevents overlapping polls and schedules from settlement | 在途请求不叠加，完成后才安排下一轮 |
+| 3 | refresh reuses the in-flight request and stopped refresh starts no load | 手动刷新复用在途请求，关闭后不发起请求 |
+| 4 | hidden documents pause and visibility restores immediate refresh and polling | 页面隐藏暂停，恢复可见立即刷新并恢复轮询 |
+| 5 | repeated start is idempotent and dispose prevents restart and late snapshots | 重复 start 幂等，dispose 阻止重启和迟到快照 |
+| 6 | a failed refresh leaves the last successful snapshot unchanged | 刷新失败保留上次成功快照 |
+| 7 | late response from a stopped controller cannot overwrite a reopened snapshot | 关闭前的迟到响应不覆盖重新打开后的快照 |
+| 8 | a rejected auto refresh does not escape and retries on schedule | 自动刷新拒绝不产生未处理异常，并按计划重试 |
+| 9 | a stale rejection after close cannot escape as an unhandled rejection | 关闭后的迟到拒绝不会泄漏为未处理异常 |
+| 10 | hide/show serializes requests, discards stale data, then refreshes immediately | 隐藏/显示串行化请求、丢弃旧结果并立即刷新 |
+| 11 | old settlement cannot clear a newer physical request lock or reapply stale data | 旧请求结束不能清除新请求锁或重放旧数据 |
+| 12 | stale rejection followed by visible refresh preserves existing snapshot | 旧拒绝后可见性刷新仍保留现有快照 |
+| 13 | nullable formatting preserves zero and returns null for missing metrics | NULL 显示未知且合法的 0 不丢失 |
+| 14 | NULL RSS instance availability depends only on status and preserves sample presentation | RSS 未知仍保留 fresh/stale、采样时间和过期提示，只有状态为 unavailable 才隐藏样本 |
+| 15 | workspace controls render exactly one real icon with the panel in its required position | 实际编译并 SSR 渲染 ChatView、真实 PanelIcon 与 FilePanel：关闭时顶部为日志 → 监控 → 工作空间且全页一个工作空间图标；展开时顶部仅日志 → 监控，全页仅 FilePanel 保留一个工作空间收起图标 |
+| 16 | monitoring dialog height follows only the viewport and scrolls overflowing content | 高度仅随视口变化，桌面上下 50px、窄屏上下 16px，与内容多少无关；主体可收缩并纵向滚动 |
+
 ---
 
 ## 二、系统测试（Python）
@@ -1439,6 +1477,25 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | TC-PY-104 | 已注册插件缺 API Key 返回 401 `invalid_api_key`（鉴权先于代理与就绪判断） |
 | TC-PY-105 | `groot init` 返回 0 且不创建 `plugins/` 目录 |
 
+### 2.32 主机与实例资源监控系统测试（用户执行，未执行）
+
+以下是供用户在真实部署上执行的系统测试清单，**本次没有新增或运行 Python 监控测试，也没有运行真实 MySQL/PostgreSQL、多主机部署或浏览器交互验证**，不得据自动化源码清单推断这些场景已通过。
+
+| 用例编号 | 环境 | 验证内容 | 预期 |
+|---------|------|---------|------|
+| TC-MON-001 | SQLite，单机单实例 | 登录 Web，从顶部监控图标打开资源监控 | 查询式模态弹窗显示当前主机/实例、CPU、逻辑核心数、物理内存、工作进程 RSS 和占物理总内存比例；不改变当前会话与文件面板 |
+| TC-MON-002 | SQLite，同机多实例 | 等待多轮 3 秒采集，观察同机实例及数据库 | 实例按同一主机归并；主机指标来自最新 `sampled_at` 行；`instance_metrics` 每个 regID 仅一行，无历史增长 |
+| TC-MON-003 | 任一运行实例 | 停止一个实例的上报，等待其超过 10 秒仍未被成员清理 | 该实例显示数据过期及采样时间，旧值不伪装为实时值；同机有更新实例时由更新行接替主机指标 |
+| TC-MON-004 | 故障或尚未首次采样 | 使指标缺失或不可用，观察有效与无效字段 | unavailable 显示 `—` 而非 0；有效实例与有效主机不被其他主机故障抹除；未知总量时比例未知 |
+| TC-MON-005 | 真实 MySQL，多主机 | 多机连接同一 MySQL，主机名唯一稳定且 NTP 同步 | 同屏展示各主机及实例，当前主机置顶；停止单台主机不影响其他主机查询；**未执行** |
+| TC-MON-006 | 真实 PostgreSQL，多主机 | 多机连接同一 PostgreSQL，验证 UPSERT、空值与查询 | 最新行覆盖和 NULL 语义正确，跨主机聚合一致；**未执行** |
+| TC-MON-007 | 任一实例 | 监控采集或指标写入故障期间观察原心跳与集群 | 心跳继续推进、角色和消息轮询不受影响，监控故障不阻塞服务或退出；**未执行真实故障演练** |
+| TC-MON-008 | Linux | 运行真实采样及上述单机场景 | CPU 差值、核心数、物理内存和工作进程 RSS 正常；**未执行** |
+| TC-MON-009 | Windows | 运行真实采样及上述单机场景 | CPU、物理内存和工作进程 RSS 正常；**未执行** |
+| TC-MON-010 | Web 弹窗 | 反复打开/关闭、手动刷新、制造慢请求与失败、切换标签页 | 每 5 秒刷新且不叠加请求；关闭停止轮询；隐藏暂停、可见立即刷新；迟到响应被丢弃；失败保留上次快照；Esc、关闭按钮和遮罩关闭后仍停留在原对话 |
+| TC-MON-011 | Web 响应式 | 工作空间展开/收起、长主机名、多实例、窄屏 | 工作空间关闭时顶部为日志 → 监控 → 工作空间；展开时顶部仅日志 → 监控，FilePanel 保留自己的收起按钮且不新增其他按钮；弹窗不横向溢出，实例表格可横向滚动 |
+| TC-MON-012 | Web 主题与无障碍 | 明暗主题、键盘导航、焦点管理、屏幕阅读器 | 文本与状态不只依赖颜色且可读；图标、关闭/刷新按钮、弹窗标题和 meter 有可访问名称，状态可读；**未执行浏览器/辅助技术验证** |
+
 ---
 
 ## 三、Python 插件与 SDK 单元测试（pytest）
@@ -1496,6 +1553,11 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | 「跟随 Agent」下各 Agent 使用自己定义的模型 | 对话面板模型下拉框首项为「跟随 Agent」且默认选中；分别选择两个在 `agent.md` 中写了不同 `model` 的 Agent（定义在服务启动前写好，或修改后重启服务）发起对话，各自的回答使用自己定义的模型（响应的 `model` 与记录详情一致）；未写 `model` 的 Agent 使用系统默认模型；选中具体模型后以该模型为准；已选模型被禁用后回到「跟随 Agent」 |
 | 多层委派时步骤显示不串 | 准备 `groot → a → b` 的委派（含同一个 Agent 被并行委派两次的情况），对话面板的步骤列表按 `chat_id` 归属到各自的执行：每个步骤带正确的 Agent 徽章，同名 Agent 两次执行的步骤不混在一起，被委派执行的正文不出现在最终回答中 |
 | 设置面板的委派层数上限 | 设置 → 配置 → 子 Agent 分组中「委派层数上限」默认 3；可保存 1～10 的值，超出范围被拦截；保存后对下一次请求生效（设为 1 时被委派的 Agent 不再持有 `call_agent`） |
+| 资源监控入口与弹窗 | 工作空间关闭时 ChatView 顶部为日志 → 资源监控 → 工作空间，展开时顶部仅日志 → 资源监控；FilePanel 保留自己的收起按钮，不同时出现两个工作空间图标；打开查询式弹窗不改变当前会话或文件面板；Esc、关闭按钮、点击遮罩均可关闭 |
+| 资源监控内容与状态 | 当前主机/实例标识、CPU/核心数、物理内存、工作进程 RSS 与占物理总内存比例正确；stale 保留最后数值并标采样时间，unavailable 显示 `—`；无历史曲线、GPU、监督进程或子进程独立行 |
+| 资源监控轮询与无障碍 | 5 秒刷新、手动刷新、关闭停止、隐藏暂停、恢复可见刷新、失败保留快照与迟到响应失效符合预期；明暗主题、窄屏横向滚动、键盘焦点、图标/按钮/弹窗/meter 可访问名称和屏幕阅读器状态可读 |
+
+上述资源监控行与 2.32 同为**用户浏览器系统验证范围，本次未执行**。
 
 ---
 

@@ -54,6 +54,7 @@ func RegisterRoutes(h *server.Hertz,
 	speechH *handler.SpeechHandler,
 	imageH *handler.ImageHandler,
 	settingH *handler.SettingHandler,
+	monitoringH *handler.MonitoringHandler,
 	pluginMgr *plugin.Manager,
 ) {
 	// 未匹配的路径与方法也返回统一的 OpenAI 错误信封，避免框架默认的纯文本响应。
@@ -86,6 +87,7 @@ func RegisterRoutes(h *server.Hertz,
 	webGroup.DELETE("/models/:name", modelsH.Delete)
 	webGroup.GET("/cluster", clusterH.Serve)
 	webGroup.POST("/cluster/:reg_id/restart", clusterH.Restart)
+	webGroup.GET("/monitoring/overview", monitoringH.Serve)
 	webGroup.GET("/apikeys", apiKeysH.List)
 	webGroup.POST("/apikeys", apiKeysH.Create)
 	webGroup.GET("/apikeys/:id/token", apiKeysH.Token)

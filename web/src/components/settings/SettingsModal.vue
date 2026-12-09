@@ -877,7 +877,7 @@ async function openAgentTools(a: AgentInfo) {
             <div class="agent-grid">
               <div v-for="a in agents" :key="a.name" class="agent-card">
                 <div class="agent-card-head">
-                  <span class="agent-card-title">{{ a.name }}</span>
+                  <span class="agent-card-title" :title="a.name">{{ a.name }}</span>
                   <el-tag v-if="a.name === MAIN_AGENT" size="small" effect="plain" round class="agent-card-tag">
                     {{ t('settings.default') }}
                   </el-tag>
@@ -1245,13 +1245,20 @@ async function openAgentTools(a: AgentInfo) {
 /* ---- Agents 卡片网格 ---- */
 .agent-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  /* 轨道最小尺寸必须显式归零：1fr 等价于 minmax(auto, 1fr)，最小轨道尺寸
+     取决于内容的最小宽度。卡片里的可委派名单是 nowrap 长行、Agent 名可能
+     是不可断行的长串，都会把所在列顶到远超一半宽度，另一列被挤没，
+     网格退化成单列并横向溢出。minmax(0, 1fr) 让两列严格等分容器宽度，
+     截断交给卡片内部的 ellipsis 处理。 */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
 .agent-card {
   display: flex;
   flex-direction: column;
+  /* grid item 的 min-width 默认 auto，会按内容撑开；归零后长内容才被截断 */
+  min-width: 0;
   border: 1px solid var(--el-border-color);
   border-radius: 12px;
   padding: 16px 16px 8px;
@@ -1266,11 +1273,18 @@ async function openAgentTools(a: AgentInfo) {
   display: flex;
   align-items: center;
   gap: 8px;
+  /* flex 子元素的 min-width 默认 auto，长标题会带着「默认」标签一起溢出 */
+  min-width: 0;
 }
 
 .agent-card-title {
   font-size: 1.05em;
   font-weight: 600;
+  /* 不可断行的长 Agent 名单行省略，把右侧的「默认」标签留在卡片内 */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-card-tag {
@@ -1293,6 +1307,8 @@ async function openAgentTools(a: AgentInfo) {
 .agent-card-id {
   margin-top: 10px;
   opacity: 0.45;
+  /* 与标题一致：长 Agent 名在卡片内换行，不撑破卡片 */
+  overflow-wrap: anywhere;
 }
 
 .agent-card-delegates {

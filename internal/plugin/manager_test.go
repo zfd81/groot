@@ -288,6 +288,39 @@ func TestManager_Stop(t *testing.T) {
 	}
 }
 
+func TestManager_StopTimeoutPropagation(t *testing.T) {
+	home, pluginsDir := newTestHome(t, map[string][]string{"asr-router": validPluginFiles})
+	writeFakeInterpreter(t, pluginsDir)
+
+	// 写入自定义 stop_timeout 配置
+	configPath := filepath.Join(pluginsDir, "plugin.yaml")
+	customConfig := "stop_timeout: 45s\n"
+	if err := os.WriteFile(configPath, []byte(customConfig), 0o644); err != nil {
+		t.Fatalf("写入配置失败: %v", err)
+	}
+
+	proc := readyHoldingProcess(200, managerReadySingle)
+	runner := &fakeRunner{spawn: func(int) (childProcess, error) { return proc, nil }}
+	m := newManagerWithRunner(managerOptions(home), runner)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx)
+	defer m.Stop(ctx)
+
+	waitFor(t, 2*time.Second, "进程进入 running", func() bool {
+		return m.Status().Process.Status == "running"
+	})
+
+	// 验证 supervisor 收到了正确的 StopTimeout
+	if m.sup == nil {
+		t.Fatal("supervisor 未创建")
+	}
+	if m.sup.stopTimeout != 45*time.Second {
+		t.Errorf("supervisor.stopTimeout = %v, want %v", m.sup.stopTimeout, 45*time.Second)
+	}
+}
+
 func TestManager_RunningMergesLoadResults(t *testing.T) {
 	home, pluginsDir := newTestHome(t, map[string][]string{
 		"asr-router": validPluginFiles,

@@ -99,3 +99,25 @@ func TestNewRepos_SettingRepoWired(t *testing.T) {
 		t.Fatal("Setting repo 不应为 nil")
 	}
 }
+
+// TestNewRepos_InstanceMetricWired 确认工厂构造出来的 Repos 持有非 nil 的
+// InstanceMetric 仓储（SQLite 与 MySQL 路径都要装配）。
+func TestNewRepos_InstanceMetricWired(t *testing.T) {
+	sqlxDB, dialect, err := db.Open(nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer sqlxDB.Close()
+
+	repos := NewRepos(sqlxDB, dialect, t.TempDir())
+	if repos.InstanceMetric == nil {
+		t.Fatal("InstanceMetric 不应为 nil（SQLite 路径）")
+	}
+
+	// MySQL 路径用未连接的 sqlx.DB，NewRepos 不应发起任何查询。
+	mysqlDB := sqlx.NewDb(nil, "mysql")
+	reposMy := NewRepos(mysqlDB, db.DialectMySQL, t.TempDir())
+	if reposMy.InstanceMetric == nil {
+		t.Fatal("InstanceMetric 不应为 nil（MySQL 路径）")
+	}
+}

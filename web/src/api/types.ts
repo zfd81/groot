@@ -281,6 +281,51 @@ export interface ClusterResp {
   self: string
 }
 
+export type MonitoringStatus = 'fresh' | 'stale' | 'unavailable'
+
+export interface MonitoringHostMetrics {
+  status: MonitoringStatus
+  sampled_at: number
+  cpu_usage_percent: number | null
+  cpu_cores: number | null
+  memory_total_bytes: number | null
+  memory_used_bytes: number | null
+  memory_usage_percent: number | null
+  reporter_reg_id: string
+}
+
+export interface MonitoringInstanceMetrics {
+  status: MonitoringStatus
+  sampled_at: number
+  process_rss_bytes: number | null
+  memory_percent: number | null
+}
+
+export interface MonitoringInstance {
+  reg_id: string
+  host_id: string
+  address: string
+  role: string
+  pid: number
+  current: boolean
+  metrics: MonitoringInstanceMetrics
+}
+
+export interface MonitoringHost {
+  host_id: string
+  hostname: string
+  current: boolean
+  instance_count: number
+  metrics: MonitoringHostMetrics
+  instances: MonitoringInstance[]
+}
+
+export interface MonitoringOverview {
+  self: string
+  server_time: number
+  hosts: MonitoringHost[]
+}
+
 // POST /web/cluster/:reg_id/restart 的 202 响应
 export interface RestartResp {
   status: 'accepted'

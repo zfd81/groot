@@ -180,3 +180,33 @@ func TestLoadGlobalConfig_PartialValues(t *testing.T) {
 		t.Errorf("RequestTimeout = %v, want %v", cfg.RequestTimeout, 60*time.Second)
 	}
 }
+
+func TestLoadGlobalConfig_StopTimeout(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "默认值", content: "", want: 30 * time.Second, wantErr: false},
+		{name: "显式设置", content: "stop_timeout: 60s\n", want: 60 * time.Second, wantErr: false},
+		{name: "零值", content: "stop_timeout: 0s\n", want: 30 * time.Second, wantErr: true},
+		{name: "负数", content: "stop_timeout: -10s\n", want: 30 * time.Second, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeConfig(t, tt.content)
+			cfg, err := LoadGlobalConfig(path)
+			if tt.wantErr && err == nil {
+				t.Fatal("应返回错误")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("不应返回错误: %v", err)
+			}
+			if cfg.StopTimeout != tt.want {
+				t.Errorf("StopTimeout = %v, want %v", cfg.StopTimeout, tt.want)
+			}
+		})
+	}
+}

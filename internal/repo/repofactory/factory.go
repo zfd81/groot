@@ -8,6 +8,7 @@ import (
 	"github.com/zfd81/groot/internal/repo/clustermsgdb"
 	"github.com/zfd81/groot/internal/repo/memberdb"
 	"github.com/zfd81/groot/internal/repo/memorydb"
+	"github.com/zfd81/groot/internal/repo/metricdb"
 	"github.com/zfd81/groot/internal/repo/modeldb"
 	"github.com/zfd81/groot/internal/repo/resourcedb"
 	"github.com/zfd81/groot/internal/repo/resourcelocal"
@@ -25,6 +26,7 @@ type Repos struct {
 	APIKey         repo.APIKeyRepo
 	ClusterMessage repo.ClusterMessageRepo
 	Setting        repo.SettingRepo
+	InstanceMetric repo.InstanceMetricRepo
 
 	// SyncResource 是配置同步(push/pull/diff)要比较的远端仓储。
 	// SQLite 单机模式下没有可比较的远端(Resource 指向本地文件系统,
@@ -54,6 +56,7 @@ func NewRepos(sqlxDB *sqlx.DB, dialect db.Dialect, homeDir string) *Repos {
 		APIKey:         apikeydb.New(sqlxDB, dialect),
 		ClusterMessage: clustermsgdb.New(sqlxDB, dialect),
 		Setting:        settingdb.New(sqlxDB, dialect),
+		InstanceMetric: metricdb.NewInstance(sqlxDB, dialect),
 
 		SyncResource: syncResourceRepo,
 	}
