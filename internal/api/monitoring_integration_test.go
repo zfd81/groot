@@ -37,15 +37,24 @@ type integrationLocalSnapshotter struct {
 	snapshot     monitoring.LocalSnapshot
 	calls        atomic.Int64
 	blockForHMAC bool
+	blockRelease <-chan struct{}
 }
 
 func (s *integrationLocalSnapshotter) Snapshot(ctx context.Context) (monitoring.LocalSnapshot, error) {
 	s.calls.Add(1)
 	if s.blockForHMAC {
-		select {
-		case <-ctx.Done():
-			return monitoring.LocalSnapshot{}, ctx.Err()
-		case <-time.After(5 * time.Second):
+		if s.blockRelease != nil {
+			select {
+			case <-ctx.Done():
+				return monitoring.LocalSnapshot{}, ctx.Err()
+			case <-s.blockRelease:
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return monitoring.LocalSnapshot{}, ctx.Err()
+			case <-time.After(5 * time.Second):
+			}
 		}
 	}
 	return s.snapshot, nil
@@ -110,7 +119,7 @@ func startIntegrationMonitoringServer(t *testing.T, local *handler.MonitoringLoc
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	h := server.New(server.WithListener(listener))
+	h := server.New(server.WithListener(listener), server.WithExitWaitTime(250*time.Millisecond))
 	store := websession.NewStore(time.Hour)
 	limiter, err := ratelimit.New(config.RateLimitConfig{})
 	if err != nil {
@@ -175,6 +184,8 @@ func startIntegrationMonitoringServer(t *testing.T, local *handler.MonitoringLoc
 	return running
 }
 
+var integrationHTTPClient = &http.Client{Timeout: 5 * time.Second}
+
 func integrationRequest(t *testing.T, method, url, cookie string, signAs string) *http.Response {
 	t.Helper()
 	req, err := http.NewRequest(method, url, nil)
@@ -190,7 +201,7 @@ func integrationRequest(t *testing.T, method, url, cookie string, signAs string)
 		req.Header.Set("X-Groot-Timestamp", strconv.FormatInt(now.Unix(), 10))
 		req.Header.Set("X-Groot-Signature", monitoring.SignLocalRequest(signAs, now, integrationMonitoringSecret))
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := integrationHTTPClient.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
 	}
@@ -212,7 +223,7 @@ func TestMonitoringRoutes_LocalAndOverviewEndToEnd(t *testing.T) {
 	req.Header.Set("X-Groot-Reg-ID", "peer-reg")
 	req.Header.Set("X-Groot-Timestamp", strconv.FormatInt(time.Now().Unix(), 10))
 	req.Header.Set("X-Groot-Signature", strings.Repeat("0", 64))
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := integrationHTTPClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,9 +324,13 @@ func TestMonitoringOverview_QueriesRemoteInstanceOverHTTP(t *testing.T) {
 // Removing the per-peer context timeout or cancelling healthy peer work with
 // the hanging request breaks this test.
 func TestMonitoringOverview_HangingPeerUnavailableWithinTwoSeconds(t *testing.T) {
+	releaseHung := make(chan struct{})
 	hung := startIntegrationMonitoringServer(t,
-		handler.NewMonitoringLocalHandler(&integrationLocalSnapshotter{blockForHMAC: true}, integrationSecrets(integrationMonitoringSecret), func() string { return "hung-reg" }, logger.NewNop()),
+		handler.NewMonitoringLocalHandler(&integrationLocalSnapshotter{blockForHMAC: true, blockRelease: releaseHung}, integrationSecrets(integrationMonitoringSecret), func() string { return "hung-reg" }, logger.NewNop()),
 		handler.NewMonitoringHandler(nil, func() string { return "hung-reg" }, logger.NewNop()))
+	// Registered after startIntegrationMonitoringServer so LIFO cleanup releases
+	// the handler before Hertz shutdown waits for in-flight requests.
+	t.Cleanup(func() { close(releaseHung) })
 	peer := startIntegrationMonitoringServer(t,
 		handler.NewMonitoringLocalHandler(&integrationLocalSnapshotter{snapshot: integrationSnapshot("peer-reg", "host-b", "beta", 2048)}, integrationSecrets(integrationMonitoringSecret), func() string { return "peer-reg" }, logger.NewNop()),
 		handler.NewMonitoringHandler(nil, func() string { return "peer-reg" }, logger.NewNop()))

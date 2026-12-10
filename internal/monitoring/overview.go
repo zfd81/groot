@@ -168,6 +168,29 @@ func (s *OverviewService) collect(ctx context.Context, members []*Member, selfID
 	if workers == 0 {
 		return results
 	}
+
+	// Schedule the current instance first. Local sampling is the only source
+	// that cannot fail for network reasons; it must not be starved behind a
+	// full worker pool of unreachable peers.
+	order := make([]int, 0, len(members))
+	selfIndex := -1
+	if selfID != "" {
+		for i, m := range members {
+			if m.RegID == selfID {
+				selfIndex = i
+				break
+			}
+		}
+	}
+	if selfIndex >= 0 {
+		order = append(order, selfIndex)
+	}
+	for i := range members {
+		if i != selfIndex {
+			order = append(order, i)
+		}
+	}
+
 	jobs := make(chan int)
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
@@ -196,13 +219,14 @@ func (s *OverviewService) collect(ctx context.Context, members []*Member, selfID
 			}
 		}()
 	}
-	for i := range members {
+	for pos, i := range order {
 		select {
 		case jobs <- i:
 		case <-ctx.Done():
 			// Fill remaining as failed without scheduling further work.
-			for j := i; j < len(members); j++ {
-				results[j] = memberResult{member: members[j], err: ctx.Err()}
+			for j := pos; j < len(order); j++ {
+				idx := order[j]
+				results[idx] = memberResult{member: members[idx], err: ctx.Err()}
 			}
 			close(jobs)
 			wg.Wait()

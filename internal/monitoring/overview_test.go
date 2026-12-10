@@ -46,6 +46,20 @@ func (f *fakeLocalSnapshotter) Snapshot(ctx context.Context) (LocalSnapshot, err
 	return f.snapshot, f.err
 }
 
+type blockingOverviewRemote struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	calls   int32
+}
+
+func (r *blockingOverviewRemote) Snapshot(ctx context.Context, m Member) (LocalSnapshot, error) {
+	atomic.AddInt32(&r.calls, 1)
+	r.once.Do(func() { close(r.entered) })
+	<-r.release
+	return snapFor(m.RegID, "host-"+m.RegID, "h-"+m.RegID, 1000, 100), nil
+}
+
 type fakeRemoteClient struct {
 	mu        sync.Mutex
 	responses map[string]LocalSnapshot
@@ -147,6 +161,71 @@ func TestOverview_CurrentLocalNeverUsesHTTPAndMembersReadOnce(t *testing.T) {
 	}
 	if !ov.Hosts[0].Current || ov.Hosts[0].HostID != "host-a" {
 		t.Errorf("current host first = %+v", ov.Hosts[0])
+	}
+}
+
+// A healthy self must not be starved behind remote members: before the fix,
+// self was queued after two blocked peers and never sampled. The single worker
+// is held by a blocked peer while the producer observes cancellation, so the
+// result is deterministic rather than dependent on Go's select choice.
+func TestOverview_SelfSamplePrioritizedBeforeBlockedRemotes(t *testing.T) {
+	remote := &blockingOverviewRemote{entered: make(chan struct{}), release: make(chan struct{})}
+	members := []*Member{
+		member("peer-1", "follower", "10.0.0.2", 8080, 200),
+		member("peer-2", "follower", "10.0.0.3", 8080, 300),
+		member("self", "leader", "10.0.0.1", 8080, 100),
+	}
+	local := &fakeLocalSnapshotter{snapshot: snapFor("self", "host-self", "self", 1000, 100)}
+	svc := NewOverviewService(&fakeMemberLister{members: members}, local, remote, logger.NewNop())
+	svc.maxWorkers = 1
+	svc.totalTimeout = time.Minute
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan Overview, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		ov, err := svc.Snapshot(ctx, "self")
+		if err != nil {
+			errCh <- err
+			return
+		}
+		done <- ov
+	}()
+
+	select {
+	case <-remote.entered:
+	case err := <-errCh:
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		t.Fatal("remote worker did not start")
+	}
+	cancel()
+	// Let the producer observe cancellation while its only worker is blocked.
+	time.Sleep(20 * time.Millisecond)
+	close(remote.release)
+
+	var ov Overview
+	select {
+	case ov = <-done:
+	case err := <-errCh:
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		t.Fatal("overview did not return")
+	}
+	if got := atomic.LoadInt32(&local.calls); got != 1 {
+		t.Fatalf("local samples = %d, want 1 even when remote workers are blocked", got)
+	}
+	var self *Instance
+	for i := range ov.Hosts {
+		for j := range ov.Hosts[i].Instances {
+			if ov.Hosts[i].Instances[j].RegID == "self" {
+				self = &ov.Hosts[i].Instances[j]
+			}
+		}
+	}
+	if self == nil || self.Metrics.Status != StatusFresh {
+		t.Fatalf("self = %+v, want fresh local sample", self)
 	}
 }
 

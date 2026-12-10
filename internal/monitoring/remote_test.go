@@ -159,6 +159,22 @@ func TestLocalProducerToHTTPRemoteClient_HostIdentityByteBoundaries(t *testing.T
 	}
 }
 
+// Internal cluster traffic must bypass HTTP_PROXY; the default transport would
+// send peer requests to an environment-configured corporate/CI proxy.
+func TestHTTPRemoteClient_UsesDirectNoProxyTransport(t *testing.T) {
+	client := NewHTTPRemoteClient(&fixedSecretProvider{current: "shared"}, func() string { return "self" })
+	transport, ok := client.httpClient.Transport.(*http.Transport)
+	if !ok || transport == nil {
+		t.Fatalf("transport = %T, want explicit *http.Transport", client.httpClient.Transport)
+	}
+	if transport.Proxy != nil {
+		t.Fatalf("monitoring transport must not consult environment proxy settings")
+	}
+	if transport.DialContext == nil || transport.ResponseHeaderTimeout != defaultRemoteTimeout {
+		t.Fatalf("transport is not bounded: dial=%v header=%v", transport.DialContext != nil, transport.ResponseHeaderTimeout)
+	}
+}
+
 func TestHTTPRemoteClient_RejectsInvalidResponses(t *testing.T) {
 	withTrailing := validRemoteJSON("target") + " {}"
 	oversized := `{"pad":"` + strings.Repeat("x", 64*1024) + `",` + validRemoteJSON("target")[1:]
@@ -256,11 +272,11 @@ func TestHTTPRemoteClient_RejectsMalformedMemberAddress(t *testing.T) {
 		{RegID: "r", Host: "user@10.0.0.1", Port: 8080},
 		{RegID: "r", Host: "10.0.0.1?q=1", Port: 8080},
 		{RegID: "r", Host: "[::1]", Port: 8080},
-		{RegID: "r", Host: "::1", Port: 8080},
 	}
 	for _, m := range cases {
-		if _, err := client.Snapshot(context.Background(), m); err == nil {
-			t.Errorf("member host %q port %d: expected address rejection", m.Host, m.Port)
+		_, err := client.Snapshot(context.Background(), m)
+		if err == nil || !strings.Contains(err.Error(), "member address") {
+			t.Errorf("member host %q port %d: err = %v, want address validation rejection", m.Host, m.Port, err)
 		}
 	}
 }

@@ -14,14 +14,14 @@ type HostIdentity struct {
 	Hostname string
 }
 
-// ResolveHostIdentity normalizes the OS hostname for host grouping.
-func ResolveHostIdentity(advertiseHost string, hostname func() (string, error)) HostIdentity {
+// ResolveHostIdentity normalizes the OS hostname for host grouping. When the
+// hostname cannot be read or is blank, it returns an empty identity. The local
+// sampler turns that into a bounded per-instance failure instead of inventing
+// an address-derived host identity that could collide across workers.
+func ResolveHostIdentity(_ string, hostname func() (string, error)) HostIdentity {
 	name, err := hostname()
 	if err != nil || strings.TrimSpace(name) == "" {
-		return HostIdentity{
-			HostID:   "unknown-" + advertiseHost,
-			Hostname: "未知主机",
-		}
+		return HostIdentity{}
 	}
 	return HostIdentity{
 		HostID:   strings.ToLower(strings.TrimSpace(name)),
@@ -35,11 +35,12 @@ func ResolveHostIdentity(advertiseHost string, hostname func() (string, error)) 
 func ResolveHostIdentityForStartup(advertiseHost string, hostname func() (string, error), log *logger.Logger) HostIdentity {
 	name, err := hostname()
 	if err != nil {
-		log.Error("读取操作系统主机名失败，使用未知主机身份", zap.Error(err), zap.String("advertise_host", advertiseHost))
-		return HostIdentity{HostID: "unknown-" + advertiseHost, Hostname: "未知主机"}
+		log.Error("读取操作系统主机名失败，监控将报告该实例不可用", zap.Error(err), zap.String("advertise_host", advertiseHost))
+		return HostIdentity{}
 	}
 	if strings.TrimSpace(name) == "" {
-		log.Error("操作系统主机名为空白，使用未知主机身份", zap.String("advertise_host", advertiseHost))
+		log.Error("操作系统主机名为空白，监控将报告该实例不可用", zap.String("advertise_host", advertiseHost))
+		return HostIdentity{}
 	}
 	return ResolveHostIdentity(advertiseHost, func() (string, error) { return name, nil })
 }

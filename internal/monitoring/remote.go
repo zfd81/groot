@@ -44,7 +44,17 @@ func NewHTTPRemoteClient(secret SecretProvider, selfID func() string) *HTTPRemot
 	if selfID == nil {
 		selfID = func() string { return "" }
 	}
+	// Internal monitoring traffic goes directly to registered members. Do not
+	// inherit http.DefaultTransport's environment proxy: HTTP_PROXY would send
+	// cluster-private peer addresses to a corporate/CI proxy and make every
+	// remote instance appear unavailable.
+	transport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: defaultRemoteTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		ResponseHeaderTimeout: defaultRemoteTimeout,
+		IdleConnTimeout:       30 * time.Second,
+	}
 	hc := &http.Client{
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

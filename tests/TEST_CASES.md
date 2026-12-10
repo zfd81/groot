@@ -907,8 +907,8 @@
 | Darwin 进程读取 | `TestDarwinProcessReaderChecksResultAndPreservesZero`、`TestCheckedProcPidInfoResolvesLibcOnce`、`TestDarwinProcessReaderHonorsCanceledContext` 等覆盖受检查的 `proc_pidinfo` 返回、合法零 RSS、libc 解析缓存与取消；`TestDarwinProcessReaderMatchesGopsutilForCurrentProcess` 与真实 gopsutil 对照；失败注入不冒充跨平台真实失败系统调用。 |
 | 本机按需快照 | `TestLocalSnapshot_FirstCPUUnknownAndAllFieldsPresent` 验证字段、身份、计数和首轮 CPU null；`TestLocalSnapshot_SecondCPUAndZeroCounts` 用固定计数验证第二次 25% 与合法零值；部分失败保留其他字段且不伪造 0；并发调用单飞、500ms 短缓存、取消等待者不取消共享采样、失败结果不缓存、内部超时保留采样门直至不配合的 OS 读取返回、取消计数读取不破坏 CPU 基线。`TestLocalSnapshot_RejectsInvalidIdentityBeforeSamplingAndDoesNotCache` 验证空身份、129 字节及多字节超限身份在主机/进程 OS 读取前失败、错误不含原值/密钥且连续两次不命中失败缓存。没有 Collector 循环；并发重试配置由测试夹具互斥保护。 |
 | HMAC 与密钥轮换 | `TestSignAndVerifyLocalRequest` 使用独立计算的签名覆盖固定请求串、当前/上一密钥、±30 秒边界、错误身份/路径/时间戳/签名/空密钥；`TestRotatingSecretProvider_PreviousExpiresAfter60Seconds` 验证最近一个旧密钥不足 60 秒、60 秒到期、稳定读取不续期、有有效缓存时读配置失败仍返回密钥且 err=nil、无缓存错误透传、空配置不擦除可用缓存；并发轮换由 `-race` 覆盖。 |
-| 远端 HTTP 客户端 | `TestHTTPRemoteClient_ValidResponseSignedAndNoCookies` 验证签名、路径与无 Cookie；表驱动拒绝错误身份、空/超长主机身份、负计数、负/超 int64 字节、非法百分比、非 200、非 JSON、尾随数据、超过 64 KiB；null 与零计数合法；不跟随重定向；拒绝 scheme/路径/Query/用户信息/端口混入，接受合法 IPv6/DNS；请求超时和密钥错误只返回目标查询错误。`TestLocalProducerToHTTPRemoteClient_HostIdentityByteBoundaries` 使用真实 LocalSampler、实际 HTTP 端点与 HTTPRemoteClient，验证 ASCII/多字节恰好 128 字节的 `host_id`/`hostname` 被接受，129 字节由本机生产者提前拒绝且不采样。 |
-| 聚合与部分失败 | Overview 测试覆盖本机直采不发 HTTP、成员只读一次、成员读取错误为全局错误、本机失败只影响自身、最多 8 并行、远端 1.5 秒及整轮 2 秒（含成员读取）、故障不级联取消、排队取消仍保留成员；同机最新样本和 regID 决胜、失败成员进入待确认组且不继承主机总量、计数与占内存比例、当前主机/主机名/RSS 排序、空数组、父 context 取消返回部分结果、无 stale 状态、失败日志限频及脱敏。本机无效主机身份复用同一错误隔离路径：该成员不可用并进入待确认组，其他健康成员继续成功；不截断身份，也不以其他主机身份替代。 |
+| 远端 HTTP 客户端 | `TestHTTPRemoteClient_ValidResponseSignedAndNoCookies` 验证签名、路径与无 Cookie；表驱动拒绝错误身份、空/超长主机身份、负计数、负/超 int64 字节、非法百分比、非 200、非 JSON、尾随数据、超过 64 KiB；null 与零计数合法；不跟随重定向；拒绝 scheme/路径/Query/用户信息/端口混入，接受合法 IPv6/DNS；请求超时和密钥错误只返回目标查询错误；`TestHTTPRemoteClient_UsesDirectNoProxyTransport` 验证内部传输使用显式无代理 transport 与有界拨号/响应头超时。`TestLocalProducerToHTTPRemoteClient_HostIdentityByteBoundaries` 使用真实 LocalSampler、实际 HTTP 端点与 HTTPRemoteClient，验证 ASCII/多字节恰好 128 字节的 `host_id`/`hostname` 被接受，129 字节由本机生产者提前拒绝且不采样。 |
+| 聚合与部分失败 | `TestOverview_SelfSamplePrioritizedBeforeBlockedRemotes` 验证当前实例优先调度，慢远端占满 worker 时本机仍会采样；Overview 测试覆盖本机直采不发 HTTP、成员只读一次、成员读取错误为全局错误、本机失败只影响自身、最多 8 并行、远端 1.5 秒及整轮 2 秒（含成员读取）、故障不级联取消、排队取消仍保留成员；同机最新样本和 regID 决胜、失败成员进入待确认组且不继承主机总量、计数与占内存比例、当前主机/主机名/RSS 排序、空数组、父 context 取消返回部分结果、无 stale 状态、失败日志限频及脱敏。本机无效主机身份复用同一错误隔离路径：该成员不可用并进入待确认组，其他健康成员继续成功；不截断身份，也不以其他主机身份替代。 |
 | API、路由与真实 Hertz 传输 | Handler 测试覆盖 HMAC-only local、Cookie/API Key 不足、错误/空密钥、采样错误统一信封及 overview 成功/self/空快照/全局 500；`TestMonitoringOverview_Unauthorized_Returns401` 验证 overview 登录保护。`TestMonitoringRoutes_LocalAndOverviewEndToEnd` 使用 OS TCP listener 验证 local HMAC 与 overview Cookie 边界；`TestMonitoringOverview_QueriesRemoteInstanceOverHTTP` 验证真实签名远端快照和本机直采；`TestMonitoringOverview_HangingPeerUnavailableWithinTwoSeconds` 验证挂起节点不可用、健康节点不受影响。测试服务器以 unsigned local 的 401 作 HTTP readiness，并通过 Hertz `SetCustomSignalWaiter` 传递真实 Run 错误、受控结束 Spin。 |
 | 无指标表/仓储 | `TestDDLStatements_NoInstanceMetrics` 验证三方言 DDL 不含 `instance_metrics`；`TestMigrate_FreshDBHasNoInstanceMetricsTable` 在真实 SQLite 新库验证无该表；`TestNewRepos_NoMetricRepository` 验证工厂不再装配指标仓储。既有用户表不做 drop/migration。 |
 | Darwin 实机指标交叉验证 | `TestRealLocalSnapshotIntegration` 组合真实 LocalSampler，验证首轮 CPU null、后续合法百分比、身份与计数、时间推进且无指标仓储/采集器；`real_system_validation_test.go` 对照 `sysctl`、稳定辅助进程的 `ps`、`vm_stat` 和 `top`，并验证受控负载下 CPU 区间响应；`darwin_memory_reference_test.go` 用直接 Mach `host_statistics` 前后快照核对 free/active/inactive/wired 页字段、页大小和 Used/Available 公式；`real_rss_growth_validation_test.go` 让辅助进程真实触碰 64MiB 后再分配 128MiB，RSS 前后均与 `ps` 一致且增量在目标 ±8MiB。CPU/动态内存是区间验证，不声称跨进程同刻精确等值。 |
@@ -1688,17 +1688,42 @@ GOOS=windows GOARCH=amd64 go test -c ./internal/monitoring \
 
 focused 日志为 `tests/temp/final-fix-focused-{monitoring,api}.log`，其余最终日志为 `tests/temp/final-fix-*.log`。本补充不替代上一段历史结果。真实多主机、真实浏览器、真实超长主机名部署、MySQL/PostgreSQL、Linux/Windows 运行仍未执行。
 
+#### 复审修复验证（2026-12-10）
+
+独立复审确认并修复了三个缺陷：当前实例与远端共用 worker 池时可能被慢远端饿死；监控 HTTP 客户端继承 `http.DefaultTransport`，会读取环境代理；操作系统主机名读取失败时仍伪造 `unknown-<advertiseHost>` 身份，与实时监控的身份失败语义不一致。另修正了两个测试问题：集成测试请求改为有 5 秒上限的专用客户端，并对挂起 handler 使用测试清理 release；畸形成员地址用例移除了合法裸 IPv6 `::1`，改为断言错误来自地址校验。
+
+修复前回归测试 `go test ./internal/monitoring ./internal/api -run 'TestOverview_SelfSamplePrioritizedBeforeBlockedRemotes|TestHTTPRemoteClient_UsesDirectNoProxyTransport|TestHostIdentityDoesNotFabricateIdentity|TestHTTPRemoteClient_RejectsMalformedMemberAddress|TestMonitoringOverview_HangingPeerUnavailableWithinTwoSeconds' -count=1 -v` 为 exit 1：身份回退、当前实例饥饿和无代理 transport 断言均失败，证明新增测试覆盖了实际缺陷。
+
+修复后聚焦测试和全量验证均通过：
+
+| 验证项 | 实际命令 | 最终结果 |
+|--------|---------|---------|
+| 聚焦回归 | 同上 | exit 0；监控与 API 目标用例通过 |
+| Go 全量 | `go test ./... -count=1` | exit 0；所有列出包通过或 `[no test files]` |
+| Go 竞态 | `go test -race ./internal/agent ./internal/monitoring ./internal/api -count=1` | exit 0；三个包通过，无竞态报告 |
+| Go 全仓竞态 | `go test -race -p 1 ./... -count=1` | exit 0；所有包串行通过，无竞态报告 |
+| 静态检查 | `go vet ./...` | exit 0 |
+| 乱序重复 | `go test ./... -shuffle=on -count=2` | exit 0；全部包通过 |
+| 前端 | 既有 esbuild/Node 26 项 | exit 0；26/26 通过 |
+| 前端构建 | `npm --prefix web run build` | exit 0；1933 模块，仅有既有大 chunk 警告 |
+| Go 构建 | `go build -o dist/groot ./cmd/groot` | exit 0 |
+| 跨平台编译 | Linux/Windows amd64 监控测试 `go test -c` | exit 0；仅编译，不构成实机运行证据 |
+
+并行执行全仓竞态、乱序测试和前端构建时，Darwin 动态内存页对照测试曾出现一次页计数在采样瞬间漂移；该测试隔离重复 10 次均通过，随后串行全仓竞态通过，未发现本次修复引入的竞态或内存读取缺陷。该测试使用动态系统页计数，不是字节级同刻快照。
+
+本次修复的测试名：`TestOverview_SelfSamplePrioritizedBeforeBlockedRemotes`、`TestHTTPRemoteClient_UsesDirectNoProxyTransport`、`TestHostIdentityDoesNotFabricateIdentity`；并修正 `TestHTTPRemoteClient_RejectsMalformedMemberAddress` 与集成测试超时/清理。修复后仍未执行真实多主机、真实浏览器、真实超长主机名部署、MySQL/PostgreSQL、Linux/Windows 运行验证。
+
 ---
 
 ## 六、统计汇总
 
 | 测试类型 | 测试类/函数数 | 测试文件数 |
 |---------|-------------|-----------|
-| Go 单元测试 | 1479 个函数 | 155 |
+| Go 单元测试 | 1481 个函数 | 155 |
 | Python 系统测试 | 405 个测试函数 | 33 |
 | Python 插件与 SDK 单元测试 | 51 个测试（pytest --collect-only，其中 1 个需 MLX 模型会 skip） | 7 |
 
-**总计**: 约 1935 个测试点覆盖核心功能（另有 26 个可执行前端监控测试与 7 个 Agent 卡片测试；上述 Go/Python 计数不含这些 TypeScript 用例）。
+**总计**: 约 1937 个测试点覆盖核心功能（另有 26 个可执行前端监控测试与 7 个 Agent 卡片测试；上述 Go/Python 计数不含这些 TypeScript 用例）。
 
 统计方法：
 
