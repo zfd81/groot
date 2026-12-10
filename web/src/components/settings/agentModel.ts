@@ -7,3 +7,10 @@ export function agentModelText(
 ): string {
   return a.model || defaultModel || notConfigured
 }
+
+export function agentUsesDefaultModel(
+  a: Pick<AgentInfo, 'model'>,
+  defaultModel: string,
+): boolean {
+  return !a.model && !!defaultModel
+}

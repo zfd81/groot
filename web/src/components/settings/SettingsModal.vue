@@ -10,7 +10,7 @@ import { useMetaStore } from '../../stores/meta'
 import { useAuthStore } from '../../stores/auth'
 import { api, ApiError } from '../../api/client'
 import type { ToolsResp, AgentsResp, AgentInfo, AgentDefinitionResp, HealthResp } from '../../api/types'
-import { agentModelText as agentModelDisplayText } from './agentModel'
+import { agentModelText as agentModelDisplayText, agentUsesDefaultModel } from './agentModel'
 // ElMessageBox 不在 unplugin 自动导入范围内，需显式引入（含样式）
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { type VoiceSettings } from '../../api/voice'
@@ -357,6 +357,11 @@ watch(
 // Agent 未配置模型时展示默认对话模型；两者都为空时显示本地化占位文案。
 function agentModelText(a: AgentInfo): string {
   return agentModelDisplayText(a, defaultModel.value, t('settings.modelNotConfigured'))
+}
+
+// 仅在 Agent 未显式配置模型且系统存在默认对话模型时展示“默认”来源标签。
+function agentUsesDefault(a: AgentInfo): boolean {
+  return agentUsesDefaultModel(a, defaultModel.value)
 }
 
 // Agent 卡片上的委派名单（/web/agents 的 agents 字段）：
@@ -889,8 +894,11 @@ async function openAgentTools(a: AgentInfo) {
                   </el-tag>
                 </div>
                 <div class="agent-card-desc">{{ a.description }}</div>
-                <div class="agent-card-model mono" :title="agentModelText(a)">
-                  {{ agentModelText(a) }}
+                <div class="agent-card-model" :title="agentModelText(a)">
+                  <span class="agent-card-model-text mono">{{ agentModelText(a) }}</span>
+                  <el-tag v-if="agentUsesDefault(a)" type="info" size="small" effect="plain" round class="agent-card-model-default">
+                    {{ t('settings.default') }}
+                  </el-tag>
                 </div>
                 <div class="agent-card-delegates" :title="agentDelegatesText(a)">
                   {{ agentDelegatesText(a) }}
@@ -1313,11 +1321,22 @@ async function openAgentTools(a: AgentInfo) {
 }
 
 .agent-card-model {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-top: 10px;
   opacity: 0.45;
+}
+
+.agent-card-model-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.agent-card-model-default {
+  flex-shrink: 0;
 }
 
 .agent-card-delegates {

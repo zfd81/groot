@@ -935,7 +935,7 @@
 | 16 | monitoring dialog height follows only the viewport and scrolls overflowing content | 高度仅随视口变化，桌面上下 50px、窄屏上下 16px，与内容多少无关；主体可收缩并纵向滚动 |
 
 
-#### 1.21.2 Agent 卡片模型展示测试（4 项）
+#### 1.21.2 Agent 卡片模型展示测试（7 项）
 
 设计文档 `docs/superpowers/specs/2026-12-10-agent-card-model-display-design.md`。`web/src/components/settings/agentModel.test.ts` 沿用现有可执行 TypeScript 测试方式，不引入新测试框架；通过现有 esbuild 加 `--loader:.vue=text` 打包后使用 Node 执行，`npm --prefix web run build` 负责 Vue 与 TypeScript 类型检查。
 
@@ -944,7 +944,10 @@
 | configured model takes precedence over the default model | Agent 显式配置的模型优先于默认对话模型 |
 | default model is used when the agent model is empty | Agent 未配置模型时显示默认对话模型 |
 | localized not-configured text is used when both models are empty | Agent 模型与默认对话模型均为空时显示本地化“未配置”文案 |
-| agent card uses the shared model text with ellipsis and no repeated name row | 卡片原重复名称位置显示模型；文本与 `title` 共用回落逻辑；长名称单行省略，不再显示重复的 Agent 名称 |
+| explicit agent model does not use the default model source | Agent 显式配置模型时不显示“默认”来源标签 |
+| empty agent model with a default model uses the default model source | Agent 未配置模型且存在默认对话模型时显示“默认”来源标签 |
+| empty agent model without a default model does not use the default model source | Agent 模型与默认对话模型均为空时不显示“默认”来源标签 |
+| agent card uses the shared model text with ellipsis and no repeated name row | 卡片原重复名称位置显示模型；文本与 `title` 共用回落逻辑；长名称单行省略，模型文本优先收缩、灰色“默认”标签保持可见；不再显示重复的 Agent 名称 |
 
 ---
 
