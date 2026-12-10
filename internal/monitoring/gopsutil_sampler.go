@@ -19,8 +19,8 @@ type processReader interface {
 }
 
 // gopsutilSampler retains the previous aggregate CPU counters. Its intended
-// owner is the collector's single sampling goroutine; it has no shared global
-// baseline and never sleeps to obtain a percentage.
+// owner is a LocalSampler, whose single-flight sampling gate serializes access;
+// it has no shared global baseline and never sleeps to obtain a percentage.
 type gopsutilSampler struct {
 	previousCPUTimes *cpu.TimesStat
 	cpuTimes         func(context.Context, bool) ([]cpu.TimesStat, error)
@@ -51,6 +51,11 @@ func (s *gopsutilSampler) SampleHost(ctx context.Context) (HostSample, error) {
 		errs = append(errs, fmt.Errorf("sample CPU times: %w", err))
 	} else if len(times) != 1 {
 		errs = append(errs, fmt.Errorf("sample CPU times: expected one aggregate counter, got %d", len(times)))
+	} else if ctxErr := ctx.Err(); ctxErr != nil {
+		// A counter read that completes alongside cancellation is not a complete
+		// sample: advancing the baseline here would silently drop an interval
+		// from the next percentage. Keep the previous baseline untouched.
+		errs = append(errs, fmt.Errorf("sample CPU times: %w", ctxErr))
 	} else {
 		current := times[0]
 		sample.CPUUsagePercent = cpuPercentBetween(s.previousCPUTimes, current)

@@ -55,6 +55,7 @@ func RegisterRoutes(h *server.Hertz,
 	imageH *handler.ImageHandler,
 	settingH *handler.SettingHandler,
 	monitoringH *handler.MonitoringHandler,
+	monitoringLocalH *handler.MonitoringLocalHandler,
 	pluginMgr *plugin.Manager,
 ) {
 	// 未匹配的路径与方法也返回统一的 OpenAI 错误信封，避免框架默认的纯文本响应。
@@ -66,6 +67,8 @@ func RegisterRoutes(h *server.Hertz,
 	h.POST("/web/logout", webAuthH.Logout)
 	h.GET("/web/me", webAuthH.Me)
 	h.POST("/web/setup", webAuthH.Setup)
+	// 实例间本机快照只接受固定请求串的 HMAC，独立于 Web 会话和 API Key 分组。
+	h.GET("/web/monitoring/local", monitoringLocalH.Serve)
 
 	// Web UI 静态资源托管（/ui/*）
 	RegisterWebUI(h)

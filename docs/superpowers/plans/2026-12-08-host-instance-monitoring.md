@@ -1,5 +1,7 @@
 # 主机与实例资源监控实施计划
 
+> **历史文档，禁止再执行：** 本计划已被 `docs/superpowers/plans/2026-12-10-realtime-instance-monitoring.md` 及对应实时设计取代。当前实现按需直接查询本机/远端快照，不使用 Collector、`instance_metrics`、定时 UPSERT、stale 或 5 秒轮询；下文仅作历史记录，其中旧步骤、接口和验收命令均不得作为当前开发指引。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Every implementation subagent must use `superpowers:test-driven-development`; each task receives independent `superpowers:requesting-code-review`.
 
 **Goal:** 在对话页的查询式模态弹窗中，同屏实时展示所有主机的 CPU、物理内存及其 Groot 工作进程内存，同时保证监控故障完全不影响现有心跳与集群。

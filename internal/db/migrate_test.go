@@ -1,7 +1,6 @@
 package db
 
 import (
-	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -445,8 +444,8 @@ func TestDDLStatements_NoScheduleTables(t *testing.T) {
 				t.Errorf("dialect %v: 建表语句不应包含 %s", d, table)
 			}
 		}
-		if got := strings.Count(ddl, "CREATE TABLE"); got != 11 {
-			t.Errorf("dialect %v: CREATE TABLE 数量 = %d, want 11", d, got)
+		if got := strings.Count(ddl, "CREATE TABLE"); got != 10 {
+			t.Errorf("dialect %v: CREATE TABLE 数量 = %d, want 10", d, got)
 		}
 	}
 }
@@ -551,147 +550,35 @@ func TestMigrate_FreshDBHasTenantColumns(t *testing.T) {
 	}
 }
 
-// TestDDLStatements_InstanceMetricsSingleTable 锁定 instance_metrics 三方言建表
-// 语句的字段集合（reg_id/host_id/hostname + 实例与主机指标 + sampled_at），并
-// 明确不允许出现 host_metrics 或往 cluster_members 里加监控列 —— 这两个方向都
-// 与设计文档 1.4.2 的「单表最新指标快照」相反。
-func TestDDLStatements_InstanceMetricsSingleTable(t *testing.T) {
-	requiredCols := []string{
-		"reg_id", "host_id", "hostname",
-		"process_rss_bytes",
-		"cpu_usage_percent", "cpu_cores",
-		"memory_total_bytes", "memory_used_bytes", "memory_usage_percent",
-		"sampled_at",
-	}
+// Reintroducing a metric DDL statement or compatibility table in any dialect
+// makes this test fail; monitoring snapshots must only exist for the request.
+func TestDDLStatements_NoInstanceMetrics(t *testing.T) {
 	for _, d := range []Dialect{DialectSQLite, DialectMySQL, DialectPostgres} {
-		var createStmt string
-		var membersStmt string
 		for _, stmt := range ddlStatements(d) {
-			if strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS instance_metrics") {
-				createStmt = stmt
-			}
-			if strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS cluster_members") {
-				membersStmt = stmt
-			}
-			if strings.Contains(stmt, "host_metrics") {
-				t.Errorf("dialect %v: 不应再出现 host_metrics:\n%s", d, stmt)
-			}
-		}
-		if createStmt == "" {
-			t.Errorf("dialect %v: 找不到 instance_metrics 建表语句", d)
-			continue
-		}
-		for _, col := range requiredCols {
-			if !strings.Contains(createStmt, col) {
-				t.Errorf("dialect %v: instance_metrics 缺少列 %q:\n%s", d, col, createStmt)
-			}
-		}
-		// 主键必须是 reg_id（PostgreSQL/SQLite/MySQL 三种写法都含 "PRIMARY KEY"
-		// 且与 reg_id 同一行）。
-		if !strings.Contains(createStmt, "PRIMARY KEY") {
-			t.Errorf("dialect %v: instance_metrics 缺少 PRIMARY KEY:\n%s", d, createStmt)
-		}
-		// cluster_members 不得新增任何监控字段。
-		for _, col := range []string{"process_rss_bytes", "cpu_usage_percent", "memory_total_bytes", "host_id"} {
-			if membersStmt != "" && strings.Contains(membersStmt, col) {
-				t.Errorf("dialect %v: cluster_members 不应包含监控列 %q:\n%s", d, col, membersStmt)
+			if strings.Contains(stmt, "instance_metrics") {
+				t.Errorf("dialect %v: unexpected instance metrics DDL:\n%s", d, stmt)
 			}
 		}
 	}
 }
 
-// TestMigrate_FreshDBHasInstanceMetricsTable 走完真实 Migrate 流程后，空库里
-// 应当存在 instance_metrics 表且身份列与采样时间列都是 NOT NULL。
-func TestMigrate_FreshDBHasInstanceMetricsTable(t *testing.T) {
-	sqlxDB, dialect, err := Open(nil, t.TempDir())
+// Restoring metric persistence in a fresh database makes this catalog query
+// fail. Existing user databases are intentionally not migrated or dropped.
+func TestMigrate_FreshDBHasNoInstanceMetricsTable(t *testing.T) {
+	sqlxDB, err := sqlx.Open("sqlite", ":memory:")
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatalf("open: %v", err)
 	}
-	defer sqlxDB.Close()
-	if dialect != DialectSQLite {
-		t.Fatalf("dialect = %v, want DialectSQLite", dialect)
+	t.Cleanup(func() { sqlxDB.Close() })
+	if err := Migrate(sqlxDB, DialectSQLite); err != nil {
+		t.Fatalf("Migrate: %v", err)
 	}
-
-	for _, col := range []string{"reg_id", "host_id", "hostname", "sampled_at",
-		"process_rss_bytes", "cpu_usage_percent", "cpu_cores",
-		"memory_total_bytes", "memory_used_bytes", "memory_usage_percent"} {
-		ok, err := columnExists(sqlxDB, "instance_metrics", col)
-		if err != nil {
-			t.Fatalf("columnExists(%s): %v", col, err)
-		}
-		if !ok {
-			t.Errorf("instance_metrics 缺少列 %q", col)
-		}
+	var count int
+	if err := sqlxDB.Get(&count,
+		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'instance_metrics'`); err != nil {
+		t.Fatalf("query schema: %v", err)
 	}
-	// 不应创建 host_metrics。
-	ok, err := columnExists(sqlxDB, "host_metrics", "reg_id")
-	if err == nil && ok {
-		t.Error("不应存在 host_metrics 表")
-	}
-}
-
-// TestMigrate_InstanceMetricsPrimaryKeyAndNullability 用 SQLite PRAGMA 直接验证：
-//   - reg_id 是主键
-//   - reg_id / host_id / hostname / sampled_at 是 NOT NULL
-//   - 六个指标列（process_rss_bytes / cpu_usage_percent / cpu_cores /
-//     memory_total_bytes / memory_used_bytes / memory_usage_percent）允许 NULL
-//
-// 这是 SQLite 真实建表后的运行时验证，兜住 SQL 字符串检查覆盖不到的列级
-// NOT NULL 约束漂移。
-func TestMigrate_InstanceMetricsPrimaryKeyAndNullability(t *testing.T) {
-	sqlxDB, dialect, err := Open(nil, t.TempDir())
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer sqlxDB.Close()
-	if dialect != DialectSQLite {
-		t.Fatalf("dialect = %v", dialect)
-	}
-
-	type colInfo struct {
-		CID     int            `db:"cid"`
-		Name    string         `db:"name"`
-		Type    string         `db:"type"`
-		NotNull int            `db:"notnull"`
-		Dflt    sql.NullString `db:"dflt_value"`
-		PK      int            `db:"pk"`
-	}
-	var cols []colInfo
-	if err := sqlxDB.Select(&cols, `PRAGMA table_info(instance_metrics)`); err != nil {
-		t.Fatalf("pragma: %v", err)
-	}
-	byName := map[string]colInfo{}
-	for _, c := range cols {
-		byName[c.Name] = c
-	}
-
-	// reg_id 主键。
-	if byName["reg_id"].PK == 0 {
-		t.Errorf("reg_id 应为 PRIMARY KEY，实际 pk=%d", byName["reg_id"].PK)
-	}
-
-	// 身份列与 sampled_at NOT NULL。
-	for _, name := range []string{"reg_id", "host_id", "hostname", "sampled_at"} {
-		c, ok := byName[name]
-		if !ok {
-			t.Errorf("缺少列 %s", name)
-			continue
-		}
-		if c.NotNull == 0 {
-			t.Errorf("%s 应为 NOT NULL，实际 nullable", name)
-		}
-	}
-
-	// 六个指标列允许 NULL。
-	for _, name := range []string{"process_rss_bytes", "cpu_usage_percent", "cpu_cores",
-		"memory_total_bytes", "memory_used_bytes", "memory_usage_percent"} {
-		c, ok := byName[name]
-		if !ok {
-			t.Errorf("缺少列 %s", name)
-			continue
-		}
-		if c.NotNull != 0 {
-			t.Errorf("%s 应允许 NULL，实际 NOT NULL", name)
-		}
+	if count != 0 {
+		t.Fatalf("fresh schema has %d instance metrics tables, want none", count)
 	}
 }

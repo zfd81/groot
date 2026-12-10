@@ -159,19 +159,6 @@ func sqliteDDL() []string {
 			PRIMARY KEY (message_id, instance_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_cmc_instance_consumed ON cluster_message_consumers(instance_id, consumed_at)`,
-		`CREATE TABLE IF NOT EXISTS instance_metrics (
-			reg_id               TEXT    NOT NULL PRIMARY KEY,
-			host_id              TEXT    NOT NULL,
-			hostname             TEXT    NOT NULL,
-			process_rss_bytes    INTEGER,
-			cpu_usage_percent    REAL,
-			cpu_cores            INTEGER,
-			memory_total_bytes   INTEGER,
-			memory_used_bytes    INTEGER,
-			memory_usage_percent REAL,
-			sampled_at           INTEGER NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_im_host_sampled ON instance_metrics(host_id, sampled_at)`,
 	}
 }
 
@@ -305,19 +292,6 @@ func mysqlDDL() []string {
 			error_message TEXT         NOT NULL,
 			PRIMARY KEY (message_id, instance_id),
 			KEY idx_cmc_instance_consumed (instance_id, consumed_at)
-		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-		`CREATE TABLE IF NOT EXISTS instance_metrics (
-			reg_id               VARCHAR(32)  NOT NULL PRIMARY KEY,
-			host_id              VARCHAR(255) NOT NULL,
-			hostname             VARCHAR(255) NOT NULL,
-			process_rss_bytes    BIGINT,
-			cpu_usage_percent    DOUBLE,
-			cpu_cores            INT,
-			memory_total_bytes   BIGINT,
-			memory_used_bytes    BIGINT,
-			memory_usage_percent DOUBLE,
-			sampled_at           BIGINT       NOT NULL,
-			KEY idx_im_host_sampled (host_id, sampled_at)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 	}
 }
@@ -453,18 +427,5 @@ func postgresDDL() []string {
 			PRIMARY KEY (message_id, instance_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_cmc_instance_consumed ON cluster_message_consumers(instance_id, consumed_at)`,
-		`CREATE TABLE IF NOT EXISTS instance_metrics (
-			reg_id               VARCHAR(32)    NOT NULL PRIMARY KEY,
-			host_id              VARCHAR(255)   NOT NULL,
-			hostname             VARCHAR(255)   NOT NULL,
-			process_rss_bytes    BIGINT,
-			cpu_usage_percent    DOUBLE PRECISION,
-			cpu_cores            INTEGER,
-			memory_total_bytes   BIGINT,
-			memory_used_bytes    BIGINT,
-			memory_usage_percent DOUBLE PRECISION,
-			sampled_at           BIGINT         NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_im_host_sampled ON instance_metrics(host_id, sampled_at)`,
 	}
 }

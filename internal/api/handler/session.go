@@ -135,8 +135,9 @@ func (h *SessionHandler) DeleteSession(ctx context.Context, rc *app.RequestConte
 		time.Sleep(deleteBroadcastGrace)
 	}
 
-	// 占位：阻止删除期间续聊；若续聊已抢先注册则视为仍在执行
-	if _, err := h.runtime.Register(ctx, sessionID, "delete"); err != nil {
+	// 占位：阻止删除期间续聊；若续聊已抢先注册则视为仍在执行。
+	// 占位使用 DeletePlaceholder 类别：它不是对话请求，不计入处理中对话计数。
+	if _, err := h.runtime.RegisterKind(ctx, sessionID, "delete", agent.ActiveChatKindDeletePlaceholder); err != nil {
 		writeChatStillRunning(rc)
 		return
 	}

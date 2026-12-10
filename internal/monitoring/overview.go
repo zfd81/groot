@@ -2,25 +2,39 @@ package monitoring
 
 import (
 	"context"
-	"database/sql"
+	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/http"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
-	"github.com/zfd81/groot/internal/repo"
+	"go.uber.org/zap"
+
+	"github.com/zfd81/groot/internal/logger"
 )
 
 const (
 	StatusFresh       = "fresh"
-	StatusStale       = "stale"
 	StatusUnavailable = "unavailable"
 
 	PendingHostID   = "__pending__"
 	PendingHostname = "主机归属待确认"
 
-	freshnessWindow = 10 * time.Second
+	overviewTotalTimeout   = 2 * time.Second
+	overviewRemoteTimeout  = 1500 * time.Millisecond
+	overviewMaxWorkers     = 8
+	overviewFailureLogRate = 10 * time.Second
 )
+
+// LocalSnapshotter is the local-only sampling operation. It never reads the
+// cluster member registry or makes a remote request. *LocalSampler satisfies it.
+type LocalSnapshotter interface {
+	Snapshot(context.Context) (LocalSnapshot, error)
+}
 
 // Overview is the top-level snapshot returned by GET /web/monitoring/overview.
 type Overview struct {
@@ -68,90 +82,222 @@ type InstanceMetrics struct {
 	SampledAt       int64    `json:"sampled_at"`
 	ProcessRSSBytes *int64   `json:"process_rss_bytes"`
 	MemoryPercent   *float64 `json:"memory_percent"`
+	ActiveChats     *int64   `json:"active_chats"`
+	CompletedChats  *int64   `json:"completed_chats"`
 }
 
-// OverviewService aggregates member and metric data into a single snapshot.
+// OverviewService aggregates member local/remote snapshots into one view.
 type OverviewService struct {
 	members MemberLister
-	metrics repo.InstanceMetricRepo
+	local   LocalSnapshotter
+	remote  RemoteClient
+	log     *logger.Logger
 	now     func() time.Time
+
+	totalTimeout  time.Duration
+	remoteTimeout time.Duration
+	maxWorkers    int
+
+	logMu              sync.Mutex
+	lastFailureSummary time.Time
 }
 
-// NewOverviewService creates the aggregation service.
-func NewOverviewService(members MemberLister, metrics repo.InstanceMetricRepo) *OverviewService {
-	return &OverviewService{members: members, metrics: metrics, now: time.Now}
+// NewOverviewService creates the aggregation service. local samples the current
+// instance directly; remote queries other members over signed HTTP. log records
+// rate-limited, sanitized summaries of member failures.
+func NewOverviewService(members MemberLister, local LocalSnapshotter, remote RemoteClient, log *logger.Logger) *OverviewService {
+	if log == nil {
+		log = logger.NewNop()
+	}
+	return &OverviewService{
+		members:       members,
+		local:         local,
+		remote:        remote,
+		log:           log,
+		now:           time.Now,
+		totalTimeout:  overviewTotalTimeout,
+		remoteTimeout: overviewRemoteTimeout,
+		maxWorkers:    overviewMaxWorkers,
+	}
 }
 
-// Snapshot reads members and metrics exactly once each and returns the aggregated view.
+type memberResult struct {
+	member *Member
+	snap   LocalSnapshot
+	err    error
+}
+
+// Snapshot reads members once, queries each (local direct, others remote),
+// and aggregates after collection. Partial failures never fail the whole call;
+// only a member-list error is global.
 func (s *OverviewService) Snapshot(ctx context.Context, selfID string) (Overview, error) {
 	now := s.now()
+	totalCtx, cancel := context.WithTimeout(ctx, s.totalTimeout)
+	defer cancel()
 
-	members, err := s.members.ListAll(ctx)
+	members, err := s.members.ListAll(totalCtx)
 	if err != nil {
 		return Overview{}, fmt.Errorf("list members: %w", err)
 	}
-	metricRows, err := s.metrics.ListAll(ctx)
-	if err != nil {
-		return Overview{}, fmt.Errorf("list metrics: %w", err)
-	}
 
-	// Build reg_id → metric row map.
-	metricByRegID := make(map[string]*repo.InstanceMetrics, len(metricRows))
-	for _, m := range metricRows {
-		metricByRegID[m.RegID] = m
-	}
+	results := s.collect(totalCtx, members, selfID)
+	s.logFailureSummary(results)
 
-	// Build reg_id → host_id map from metric rows.
-	hostIDByRegID := make(map[string]string, len(metricRows))
-	for _, m := range metricRows {
-		hostIDByRegID[m.RegID] = m.HostID
+	hosts := s.aggregate(results, selfID)
+	if hosts == nil {
+		hosts = []Host{}
 	}
+	return Overview{
+		Self:       selfID,
+		ServerTime: now.UnixMilli(),
+		Hosts:      hosts,
+	}, nil
+}
 
-	// Group members by host_id.
-	type hostGroup struct {
-		hostID  string
-		members []*Member
+// collect schedules all members through a bounded worker pool. Local sampling
+// for selfID is part of the same scheduling; it never uses HTTP.
+func (s *OverviewService) collect(ctx context.Context, members []*Member, selfID string) []memberResult {
+	workers := s.maxWorkers
+	if workers <= 0 {
+		workers = overviewMaxWorkers
 	}
-	groups := make(map[string]*hostGroup)
-	var pendingMembers []*Member
+	if len(members) < workers {
+		workers = len(members)
+	}
+	results := make([]memberResult, len(members))
+	if workers == 0 {
+		return results
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				m := members[i]
+				r := memberResult{member: m}
+				if selfID != "" && m.RegID == selfID {
+					if s.local == nil {
+						r.err = fmt.Errorf("no local sampler")
+					} else {
+						r.snap, r.err = s.local.Snapshot(ctx)
+					}
+				} else {
+					remoteCtx, cancel := context.WithTimeout(ctx, s.remoteTimeout)
+					if s.remote == nil {
+						r.err = fmt.Errorf("no remote client")
+					} else {
+						r.snap, r.err = s.remote.Snapshot(remoteCtx, *m)
+					}
+					cancel()
+				}
+				results[i] = r
+			}
+		}()
+	}
+	for i := range members {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			// Fill remaining as failed without scheduling further work.
+			for j := i; j < len(members); j++ {
+				results[j] = memberResult{member: members[j], err: ctx.Err()}
+			}
+			close(jobs)
+			wg.Wait()
+			return results
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	return results
+}
 
-	for _, m := range members {
-		hostID, hasMetric := hostIDByRegID[m.RegID]
-		if !hasMetric {
-			pendingMembers = append(pendingMembers, m)
+// logFailureSummary emits at most one summary per ten seconds across all
+// member failures. Only bounded counts and error categories are logged: raw
+// errors can contain URLs, addresses, or other sensitive remote data.
+func (s *OverviewService) logFailureSummary(results []memberResult) {
+	failed, authErrors, deadlineErrors, canceledErrors, networkErrors, otherErrors := 0, 0, 0, 0, 0, 0
+	for _, result := range results {
+		if result.err == nil {
 			continue
 		}
-		g, ok := groups[hostID]
-		if !ok {
-			g = &hostGroup{hostID: hostID}
-			groups[hostID] = g
+		failed++
+		switch {
+		case isAuthFailure(result.err):
+			authErrors++
+		case errors.Is(result.err, context.DeadlineExceeded):
+			deadlineErrors++
+		case errors.Is(result.err, context.Canceled):
+			canceledErrors++
+		case isNetworkFailure(result.err):
+			networkErrors++
+		default:
+			otherErrors++
 		}
-		g.members = append(g.members, m)
+	}
+	if failed == 0 {
+		return
+	}
+	now := s.now()
+	s.logMu.Lock()
+	if !s.lastFailureSummary.IsZero() && now.Sub(s.lastFailureSummary) < overviewFailureLogRate {
+		s.logMu.Unlock()
+		return
+	}
+	s.lastFailureSummary = now
+	s.logMu.Unlock()
+
+	s.log.Warn("部分实例监控查询失败",
+		zap.Int("failed_count", failed),
+		zap.Int("auth_errors", authErrors),
+		zap.Int("deadline_errors", deadlineErrors),
+		zap.Int("canceled_errors", canceledErrors),
+		zap.Int("network_errors", networkErrors),
+		zap.Int("other_errors", otherErrors),
+	)
+}
+
+func isAuthFailure(err error) bool {
+	var httpErr interface{ HTTPStatus() int }
+	if errors.As(err, &httpErr) {
+		return httpErr.HTTPStatus() == http.StatusUnauthorized
+	}
+	return strings.Contains(err.Error(), "monitoring response status 401")
+}
+
+func isNetworkFailure(err error) bool {
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	// url.Error is commonly the outer error when a request is canceled. Do not
+	// classify those as network failures when cancellation is already explicit.
+	return !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
+		strings.HasPrefix(err.Error(), "monitoring request:")
+}
+
+// aggregate groups successful results by host_id and failed into pending.
+func (s *OverviewService) aggregate(results []memberResult, selfID string) []Host {
+	groups := map[string][]memberResult{}
+	var pending []memberResult
+	for _, r := range results {
+		if r.err != nil {
+			pending = append(pending, r)
+			continue
+		}
+		groups[r.snap.HostID] = append(groups[r.snap.HostID], r)
 	}
 
-	// Determine which host is "current" (contains selfID).
-	currentHostID := ""
-	if selfID != "" {
-		if hid, ok := hostIDByRegID[selfID]; ok {
-			currentHostID = hid
-		}
-	}
-
-	// Build host list.
 	var hosts []Host
-
-	for _, g := range groups {
-		h := buildHost(g.hostID, g.members, metricByRegID, selfID, currentHostID, now)
-		hosts = append(hosts, h)
+	for hostID, group := range groups {
+		hosts = append(hosts, buildHostFromSnapshots(hostID, group, selfID))
+	}
+	if len(pending) > 0 {
+		hosts = append(hosts, buildPendingHostFromResults(pending, selfID))
 	}
 
-	// Add pending group if there are unreported members.
-	if len(pendingMembers) > 0 {
-		h := buildPendingHost(pendingMembers, selfID)
-		hosts = append(hosts, h)
-	}
-
-	// Sort: current host first, then by hostname, then host_id.
 	sort.SliceStable(hosts, func(i, j int) bool {
 		if hosts[i].Current != hosts[j].Current {
 			return hosts[i].Current
@@ -161,197 +307,116 @@ func (s *OverviewService) Snapshot(ctx context.Context, selfID string) (Overview
 		}
 		return hosts[i].HostID < hosts[j].HostID
 	})
-
-	if hosts == nil {
-		hosts = []Host{}
-	}
-
-	return Overview{
-		Self:       selfID,
-		ServerTime: now.UnixMilli(),
-		Hosts:      hosts,
-	}, nil
+	return hosts
 }
 
-func buildHost(hostID string, members []*Member, metricByRegID map[string]*repo.InstanceMetrics, selfID, currentHostID string, now time.Time) Host {
-	isCurrent := hostID == currentHostID && currentHostID != ""
-
-	// Select the host metric row: latest sampled_at, ties → smaller reg_id.
-	var selected *repo.InstanceMetrics
-	for _, m := range members {
-		mr := metricByRegID[m.RegID]
-		if mr == nil || mr.SampledAt.IsZero() {
-			continue
-		}
-		if selected == nil {
-			selected = mr
-			continue
-		}
-		if mr.SampledAt.After(selected.SampledAt) {
-			selected = mr
-		} else if mr.SampledAt.Equal(selected.SampledAt) && mr.RegID < selected.RegID {
-			selected = mr
+func buildHostFromSnapshots(hostID string, group []memberResult, selfID string) Host {
+	// Select the host snapshot: latest sampled_at, tie -> smaller reg_id.
+	selected := 0
+	for i := 1; i < len(group); i++ {
+		if group[i].snap.SampledAt > group[selected].snap.SampledAt ||
+			(group[i].snap.SampledAt == group[selected].snap.SampledAt &&
+				group[i].snap.RegID < group[selected].snap.RegID) {
+			selected = i
 		}
 	}
+	sel := group[selected].snap
+	current := false
+	hostTotal := i64PtrFromU64(sel.MemoryTotalBytes)
 
-	hostMetrics := buildHostMetrics(selected, now)
-	hostname := ""
-	var hostTotalBytes *int64
-	if selected != nil {
-		hostname = selected.Hostname
-		hostTotalBytes = nullI64Ptr(selected.MemoryTotalBytes)
-	}
-
-	// Build instances sorted by RSS descending, unknown last, ties by reg_id.
-	instances := make([]Instance, 0, len(members))
-	for _, m := range members {
-		mr := metricByRegID[m.RegID]
-		inst := Instance{
-			RegID:   m.RegID,
+	instances := make([]Instance, 0, len(group))
+	for _, r := range group {
+		if selfID != "" && r.member.RegID == selfID {
+			current = true
+		}
+		instances = append(instances, Instance{
+			RegID:   r.member.RegID,
 			HostID:  hostID,
-			Address: fmt.Sprintf("%s:%d", m.Host, m.Port),
-			Role:    m.Role,
-			Pid:     m.Pid,
-			Current: m.RegID == selfID && selfID != "",
-			Metrics: buildInstanceMetrics(mr, hostTotalBytes, now),
-		}
-		instances = append(instances, inst)
+			Address: fmt.Sprintf("%s:%d", r.member.Host, r.member.Port),
+			Role:    r.member.Role,
+			Pid:     r.member.Pid,
+			Current: selfID != "" && r.member.RegID == selfID,
+			Metrics: buildInstanceMetricsFromSnapshot(r.snap, hostTotal),
+		})
 	}
 	sortInstances(instances)
 
 	return Host{
 		HostID:        hostID,
-		Hostname:      hostname,
-		Current:       isCurrent,
-		InstanceCount: len(members),
-		Metrics:       hostMetrics,
-		Instances:     instances,
+		Hostname:      sel.Hostname,
+		Current:       current,
+		InstanceCount: len(group),
+		Metrics: HostMetrics{
+			Status:             StatusFresh,
+			SampledAt:          sel.SampledAt,
+			CPUUsagePercent:    sel.CPUUsagePercent,
+			CPUCores:           i64PtrFromInt(sel.CPUCores),
+			MemoryTotalBytes:   hostTotal,
+			MemoryUsedBytes:    i64PtrFromU64(sel.MemoryUsedBytes),
+			MemoryUsagePercent: sel.MemoryUsagePercent,
+			ReporterRegID:      sel.RegID,
+		},
+		Instances: instances,
 	}
 }
 
-func buildPendingHost(members []*Member, selfID string) Host {
-	instances := make([]Instance, 0, len(members))
+func buildPendingHostFromResults(pending []memberResult, selfID string) Host {
+	instances := make([]Instance, 0, len(pending))
 	selfInGroup := false
-	for _, m := range members {
-		if m.RegID == selfID && selfID != "" {
+	for _, r := range pending {
+		isSelf := selfID != "" && r.member.RegID == selfID
+		if isSelf {
 			selfInGroup = true
 		}
-		inst := Instance{
-			RegID:   m.RegID,
+		instances = append(instances, Instance{
+			RegID:   r.member.RegID,
 			HostID:  PendingHostID,
-			Address: fmt.Sprintf("%s:%d", m.Host, m.Port),
-			Role:    m.Role,
-			Pid:     m.Pid,
-			Current: m.RegID == selfID && selfID != "",
+			Address: fmt.Sprintf("%s:%d", r.member.Host, r.member.Port),
+			Role:    r.member.Role,
+			Pid:     r.member.Pid,
+			Current: isSelf,
 			Metrics: InstanceMetrics{Status: StatusUnavailable},
-		}
-		instances = append(instances, inst)
+		})
 	}
 	sortInstances(instances)
-
 	return Host{
 		HostID:        PendingHostID,
 		Hostname:      PendingHostname,
 		Current:       selfInGroup,
-		InstanceCount: len(members),
+		InstanceCount: len(pending),
 		Metrics:       HostMetrics{Status: StatusUnavailable},
 		Instances:     instances,
 	}
 }
 
-func buildHostMetrics(selected *repo.InstanceMetrics, now time.Time) HostMetrics {
-	if selected == nil {
-		return HostMetrics{Status: StatusUnavailable}
-	}
-	status := sampleStatus(selected.SampledAt, now)
-	if !hostMetricsValid(selected) {
-		status = StatusUnavailable
-	}
-	hm := HostMetrics{
-		Status:        status,
-		SampledAt:     selected.SampledAt.UnixMilli(),
-		ReporterRegID: selected.RegID,
-	}
-	if status == StatusUnavailable {
-		return hm
-	}
-	hm.CPUUsagePercent = nullF64Ptr(selected.CPUUsagePercent)
-	hm.CPUCores = nullI64Ptr(selected.CPUCores)
-	hm.MemoryTotalBytes = nullI64Ptr(selected.MemoryTotalBytes)
-	hm.MemoryUsedBytes = nullI64Ptr(selected.MemoryUsedBytes)
-	hm.MemoryUsagePercent = nullF64Ptr(selected.MemoryUsagePercent)
-	return hm
-}
-
-func hostMetricsValid(m *repo.InstanceMetrics) bool {
-	if !m.CPUUsagePercent.Valid && !m.CPUCores.Valid && !m.MemoryTotalBytes.Valid &&
-		!m.MemoryUsedBytes.Valid && !m.MemoryUsagePercent.Valid {
-		return false
-	}
-	return validPercent(m.CPUUsagePercent) && validPercent(m.MemoryUsagePercent) &&
-		validNonNegative(m.CPUCores) && validNonNegative(m.MemoryTotalBytes) &&
-		validNonNegative(m.MemoryUsedBytes)
-}
-
-func validPercent(v sql.NullFloat64) bool {
-	return !v.Valid || (v.Float64 >= 0 && v.Float64 <= 100 && !math.IsNaN(v.Float64))
-}
-
-func validNonNegative(v sql.NullInt64) bool {
-	return !v.Valid || v.Int64 >= 0
-}
-
-func buildInstanceMetrics(mr *repo.InstanceMetrics, hostTotalBytes *int64, now time.Time) InstanceMetrics {
-	if mr == nil {
-		return InstanceMetrics{Status: StatusUnavailable}
-	}
-	// Negative RSS is invalid.
-	if mr.ProcessRSSBytes.Valid && mr.ProcessRSSBytes.Int64 < 0 {
-		return InstanceMetrics{Status: StatusUnavailable}
-	}
-	status := sampleStatus(mr.SampledAt, now)
+func buildInstanceMetricsFromSnapshot(snap LocalSnapshot, hostTotal *int64) InstanceMetrics {
+	active := int64(snap.ActiveChats)
+	completed := snap.CompletedChats
 	im := InstanceMetrics{
-		Status:    status,
-		SampledAt: mr.SampledAt.UnixMilli(),
+		Status:          StatusFresh,
+		SampledAt:       snap.SampledAt,
+		ProcessRSSBytes: i64PtrFromU64(snap.ProcessRSSBytes),
+		ActiveChats:     &active,
+		CompletedChats:  &completed,
 	}
-	if status == StatusUnavailable {
-		return im
-	}
-	im.ProcessRSSBytes = nullI64Ptr(mr.ProcessRSSBytes)
-	im.MemoryPercent = memoryPercent(mr.ProcessRSSBytes, hostTotalBytes)
+	im.MemoryPercent = memoryPercentFromSnapshot(snap.ProcessRSSBytes, hostTotal)
 	return im
 }
 
-func memoryPercent(rss sql.NullInt64, hostTotal *int64) *float64 {
-	if !rss.Valid || hostTotal == nil || *hostTotal <= 0 {
+func memoryPercentFromSnapshot(rss *uint64, hostTotal *int64) *float64 {
+	if rss == nil || hostTotal == nil || *hostTotal <= 0 {
 		return nil
 	}
-	pct := float64(rss.Int64) / float64(*hostTotal) * 100
+	pct := float64(*rss) / float64(*hostTotal) * 100
 	if math.IsNaN(pct) || math.IsInf(pct, 0) {
 		return nil
 	}
 	return &pct
 }
 
-// sampleStatus determines fresh/stale/unavailable based on sampled_at vs now.
-func sampleStatus(sampledAt time.Time, now time.Time) string {
-	if sampledAt.IsZero() {
-		return StatusUnavailable
-	}
-	age := now.Sub(sampledAt)
-	if age < -freshnessWindow {
-		return StatusUnavailable
-	}
-	if age > freshnessWindow {
-		return StatusStale
-	}
-	return StatusFresh
-}
-
 func sortInstances(instances []Instance) {
 	sort.SliceStable(instances, func(i, j int) bool {
 		ri, rj := instances[i].Metrics.ProcessRSSBytes, instances[j].Metrics.ProcessRSSBytes
-		// Unknown (nil) RSS goes last.
 		if (ri == nil) != (rj == nil) {
 			return rj == nil
 		}
@@ -362,18 +427,18 @@ func sortInstances(instances []Instance) {
 	})
 }
 
-func nullI64Ptr(v sql.NullInt64) *int64 {
-	if !v.Valid {
+func i64PtrFromU64(v *uint64) *int64 {
+	if v == nil {
 		return nil
 	}
-	val := v.Int64
-	return &val
+	iv := int64(*v)
+	return &iv
 }
 
-func nullF64Ptr(v sql.NullFloat64) *float64 {
-	if !v.Valid {
+func i64PtrFromInt(v *int) *int64 {
+	if v == nil {
 		return nil
 	}
-	val := v.Float64
-	return &val
+	iv := int64(*v)
+	return &iv
 }

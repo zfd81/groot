@@ -2,14 +2,16 @@ package monitoring
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/zfd81/groot/internal/repo"
+	"github.com/zfd81/groot/internal/logger"
 )
 
 // --- fakes ---
@@ -17,971 +19,676 @@ import (
 type fakeMemberLister struct {
 	members []*Member
 	err     error
-	calls   int
+	calls   int32
 }
 
 func (f *fakeMemberLister) ListAll(ctx context.Context) ([]*Member, error) {
-	f.calls++
+	atomic.AddInt32(&f.calls, 1)
 	return f.members, f.err
 }
 
-type fakeMetricRepo struct {
-	metrics []*repo.InstanceMetrics
-	err     error
-	calls   int
+type fakeLocalSnapshotter struct {
+	snapshot LocalSnapshot
+	err      error
+	calls    int32
+	block    <-chan struct{} // optional: wait until ctx done
 }
 
-func (f *fakeMetricRepo) ListAll(ctx context.Context) ([]*repo.InstanceMetrics, error) {
-	f.calls++
-	return f.metrics, f.err
+func (f *fakeLocalSnapshotter) Snapshot(ctx context.Context) (LocalSnapshot, error) {
+	atomic.AddInt32(&f.calls, 1)
+	if f.block != nil {
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+			return LocalSnapshot{}, ctx.Err()
+		}
+	}
+	return f.snapshot, f.err
 }
-func (f *fakeMetricRepo) Upsert(ctx context.Context, m *repo.InstanceMetrics) error {
-	return errors.New("not implemented")
+
+type fakeRemoteClient struct {
+	mu        sync.Mutex
+	responses map[string]LocalSnapshot
+	errs      map[string]error
+	calls     []string
+
+	// concurrency tracking
+	inflight int32
+	maxSeen  int32
+	delay    time.Duration
+	// delayByRegID applies per-member delays, overriding delay when set.
+	delayByRegID map[string]time.Duration
 }
-func (f *fakeMetricRepo) DeleteOrphans(ctx context.Context) (int, error) {
-	return 0, errors.New("not implemented")
+
+func (f *fakeRemoteClient) Snapshot(ctx context.Context, m Member) (LocalSnapshot, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, m.RegID)
+	f.mu.Unlock()
+
+	cur := atomic.AddInt32(&f.inflight, 1)
+	for {
+		old := atomic.LoadInt32(&f.maxSeen)
+		if cur <= old || atomic.CompareAndSwapInt32(&f.maxSeen, old, cur) {
+			break
+		}
+	}
+	defer atomic.AddInt32(&f.inflight, -1)
+
+	delay := f.delay
+	if d, ok := f.delayByRegID[m.RegID]; ok {
+		delay = d
+	}
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return LocalSnapshot{}, ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err, ok := f.errs[m.RegID]; ok {
+		return LocalSnapshot{}, err
+	}
+	snap, ok := f.responses[m.RegID]
+	if !ok {
+		return LocalSnapshot{}, fmt.Errorf("no fake response for %s", m.RegID)
+	}
+	return snap, nil
 }
 
 // --- helpers ---
-
-func ni64(v int64) sql.NullInt64     { return sql.NullInt64{Int64: v, Valid: true} }
-func nf64(v float64) sql.NullFloat64 { return sql.NullFloat64{Float64: v, Valid: true} }
-func nullI64() sql.NullInt64         { return sql.NullInt64{} }
-func nullF64() sql.NullFloat64       { return sql.NullFloat64{} }
-
-var baseTime = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
-
-func metricAt(regID, hostID, hostname string, rss int64, sampledAt time.Time) *repo.InstanceMetrics {
-	return &repo.InstanceMetrics{
-		RegID: regID, HostID: hostID, Hostname: hostname,
-		ProcessRSSBytes:    ni64(rss),
-		CPUUsagePercent:    nf64(42.5),
-		CPUCores:           ni64(8),
-		MemoryTotalBytes:   ni64(32_000_000_000),
-		MemoryUsedBytes:    ni64(16_000_000_000),
-		MemoryUsagePercent: nf64(50.0),
-		SampledAt:          sampledAt,
-	}
-}
 
 func member(regID, role, host string, port, pid int) *Member {
 	return &Member{RegID: regID, Role: role, Host: host, Port: port, Pid: pid}
 }
 
+func snapFor(regID, hostID, hostname string, sampledAt int64, rss uint64) LocalSnapshot {
+	cpu := 25.0
+	cores := 8
+	total := uint64(32_000)
+	used := uint64(16_000)
+	memPct := 50.0
+	return LocalSnapshot{
+		RegID: regID, HostID: hostID, Hostname: hostname, SampledAt: sampledAt,
+		CPUUsagePercent: &cpu, CPUCores: &cores,
+		MemoryTotalBytes: &total, MemoryUsedBytes: &used, MemoryUsagePercent: &memPct,
+		ProcessRSSBytes: &rss, ActiveChats: 1, CompletedChats: 10,
+	}
+}
+
 // --- tests ---
 
-// TestOverview_BasicShape 验证响应结构：self、server_time、hosts 数组非 null。
-func TestOverview_BasicShape(t *testing.T) {
-	now := baseTime
+func TestOverview_CurrentLocalNeverUsesHTTPAndMembersReadOnce(t *testing.T) {
 	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
+		member("self", "leader", "10.0.0.1", 8080, 100),
+		member("other", "follower", "10.0.0.2", 8080, 200),
 	}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(-time.Second)),
+	local := &fakeLocalSnapshotter{snapshot: snapFor("self", "host-a", "alpha", 1000, 500)}
+	remote := &fakeRemoteClient{responses: map[string]LocalSnapshot{
+		"other": snapFor("other", "host-b", "beta", 1000, 600),
 	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "r1")
+	svc := NewOverviewService(ml, local, remote, logger.NewNop())
+	ov, err := svc.Snapshot(context.Background(), "self")
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	if ov.Self != "r1" {
-		t.Errorf("Self = %q, want r1", ov.Self)
+	if atomic.LoadInt32(&ml.calls) != 1 {
+		t.Errorf("ListAll calls = %d, want 1", ml.calls)
 	}
-	if ov.ServerTime != now.UnixMilli() {
-		t.Errorf("ServerTime = %d, want %d", ov.ServerTime, now.UnixMilli())
+	if atomic.LoadInt32(&local.calls) != 1 {
+		t.Errorf("local calls = %d, want 1", local.calls)
 	}
-	if ov.Hosts == nil {
-		t.Fatal("Hosts must not be nil")
-	}
-	if len(ov.Hosts) != 1 {
-		t.Fatalf("len(Hosts) = %d, want 1", len(ov.Hosts))
-	}
-}
-
-// TestOverview_CurrentHostFirst 当前主机置顶，其余按 hostname/host_id 升序。
-func TestOverview_CurrentHostFirst(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.2", 8080, 200),
-		member("r3", "follower", "10.0.0.3", 8080, 300),
-	}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-b", "host-b", 1000, now.Add(-time.Second)),
-		metricAt("r2", "host-a", "host-a", 2000, now.Add(-time.Second)),
-		metricAt("r3", "host-c", "host-c", 3000, now.Add(-time.Second)),
-	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "r1") // r1 is on host-b
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if len(ov.Hosts) != 3 {
-		t.Fatalf("len(Hosts) = %d, want 3", len(ov.Hosts))
-	}
-	// Current host (host-b) first, then alphabetical: host-a, host-c
-	wantOrder := []string{"host-b", "host-a", "host-c"}
-	for i, want := range wantOrder {
-		if ov.Hosts[i].HostID != want {
-			t.Errorf("Hosts[%d].HostID = %q, want %q", i, ov.Hosts[i].HostID, want)
-		}
-	}
-	if !ov.Hosts[0].Current {
-		t.Error("first host should be current")
-	}
-	if ov.Hosts[1].Current || ov.Hosts[2].Current {
-		t.Error("non-first hosts should not be current")
-	}
-}
-
-// TestOverview_SortByHostnameThenHostID 非当前主机按 hostname 升序，hostname 相同则 host_id。
-func TestOverview_SortByHostnameThenHostID(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.2", 8080, 200),
-		member("r3", "follower", "10.0.0.3", 8080, 300),
-	}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "id-z", "alpha", 1000, now.Add(-time.Second)),
-		metricAt("r2", "id-a", "alpha", 2000, now.Add(-time.Second)),
-		metricAt("r3", "id-b", "beta", 3000, now.Add(-time.Second)),
-	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	wantOrder := []string{"id-a", "id-z", "beta"}
-	_ = wantOrder
-	// No current host (self=""), sort: hostname alpha first (id-a < id-z), then beta
-	if ov.Hosts[0].HostID != "id-a" {
-		t.Errorf("Hosts[0].HostID = %q, want id-a", ov.Hosts[0].HostID)
-	}
-	if ov.Hosts[1].HostID != "id-z" {
-		t.Errorf("Hosts[1].HostID = %q, want id-z", ov.Hosts[1].HostID)
-	}
-	if ov.Hosts[2].Hostname != "beta" {
-		t.Errorf("Hosts[2].Hostname = %q, want beta", ov.Hosts[2].Hostname)
-	}
-}
-
-// TestOverview_InstanceRSSDescending 实例按 RSS 降序，未知 RSS 排最后。
-func TestOverview_InstanceRSSDescending(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.1", 8081, 200),
-		member("r3", "follower", "10.0.0.1", 8082, 300),
-	}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(-time.Second)),
-		metricAt("r2", "host-a", "host-a", 3000, now.Add(-time.Second)),
-		{RegID: "r3", HostID: "host-a", Hostname: "host-a", SampledAt: now.Add(-time.Second)},
-	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if len(ov.Hosts) != 1 {
-		t.Fatalf("len(Hosts) = %d, want 1", len(ov.Hosts))
-	}
-	insts := ov.Hosts[0].Instances
-	if len(insts) != 3 {
-		t.Fatalf("len(Instances) = %d, want 3", len(insts))
-	}
-	// r2 (3000) > r1 (1000) > r3 (unknown)
-	if insts[0].RegID != "r2" {
-		t.Errorf("Instances[0].RegID = %q, want r2", insts[0].RegID)
-	}
-	if insts[1].RegID != "r1" {
-		t.Errorf("Instances[1].RegID = %q, want r1", insts[1].RegID)
-	}
-	if insts[2].RegID != "r3" {
-		t.Errorf("Instances[2].RegID = %q, want r3 (unknown last)", insts[2].RegID)
-	}
-}
-
-// TestOverview_UnreportedMembersInUnknownGroup 未上报实例归入"主机归属待确认"。
-func TestOverview_UnreportedMembersInUnknownGroup(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.2", 8080, 200), // no metric
-	}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(-time.Second)),
-	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
+	if len(remote.calls) != 1 || remote.calls[0] != "other" {
+		t.Errorf("remote calls = %v, want only [other]", remote.calls)
 	}
 	if len(ov.Hosts) != 2 {
-		t.Fatalf("len(Hosts) = %d, want 2", len(ov.Hosts))
+		t.Fatalf("hosts = %d, want 2", len(ov.Hosts))
 	}
-	// host-a sorts before 主机归属待确认
-	if ov.Hosts[1].HostID != PendingHostID {
-		t.Errorf("Hosts[1].HostID = %q, want %q", ov.Hosts[1].HostID, PendingHostID)
-	}
-	if len(ov.Hosts[1].Instances) != 1 || ov.Hosts[1].Instances[0].RegID != "r2" {
-		t.Errorf("pending group should contain r2")
-	}
-	if ov.Hosts[1].Instances[0].Metrics.Status != StatusUnavailable {
-		t.Errorf("unreported instance status = %q, want unavailable", ov.Hosts[1].Instances[0].Metrics.Status)
-	}
-}
-
-// TestOverview_OrphanMetricsIgnored 孤立指标不生成主机或实例。
-func TestOverview_OrphanMetricsIgnored(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-	}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(-time.Second)),
-		metricAt("orphan", "host-orphan", "host-orphan", 9999, now.Add(-time.Second)),
-	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if len(ov.Hosts) != 1 {
-		t.Fatalf("len(Hosts) = %d, want 1 (orphan ignored)", len(ov.Hosts))
-	}
-	if ov.Hosts[0].HostID != "host-a" {
-		t.Errorf("Hosts[0].HostID = %q, want host-a", ov.Hosts[0].HostID)
-	}
-}
-
-// TestOverview_HostMetricLatestSampledAt 同主机取 sampled_at 最新行。
-func TestOverview_HostMetricLatestSampledAt(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.1", 8081, 200),
-	}}
-	m1 := metricAt("r1", "host-a", "host-a", 1000, now.Add(-5*time.Second))
-	m1.CPUUsagePercent = nf64(10.0)
-	m2 := metricAt("r2", "host-a", "host-a", 2000, now.Add(-1*time.Second))
-	m2.CPUUsagePercent = nf64(90.0)
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{m1, m2}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	host := ov.Hosts[0]
-	if host.Metrics.ReporterRegID != "r2" {
-		t.Errorf("ReporterRegID = %q, want r2 (latest)", host.Metrics.ReporterRegID)
-	}
-	if host.Metrics.CPUUsagePercent == nil || *host.Metrics.CPUUsagePercent != 90.0 {
-		t.Errorf("CPUUsagePercent should be 90.0 from r2")
-	}
-}
-
-// TestOverview_HostMetricTieBreakByRegID sampled_at 相同时取 reg_id 小者。
-func TestOverview_HostMetricTieBreakByRegID(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r2", "leader", "10.0.0.1", 8080, 100),
-		member("r1", "follower", "10.0.0.1", 8081, 200),
-	}}
-	ts := now.Add(-time.Second)
-	m2 := metricAt("r2", "host-a", "host-a", 2000, ts)
-	m2.CPUUsagePercent = nf64(20.0)
-	m1 := metricAt("r1", "host-a", "host-a", 1000, ts)
-	m1.CPUUsagePercent = nf64(10.0)
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{m2, m1}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if ov.Hosts[0].Metrics.ReporterRegID != "r1" {
-		t.Errorf("ReporterRegID = %q, want r1 (smaller reg_id on tie)", ov.Hosts[0].Metrics.ReporterRegID)
-	}
-}
-
-// TestOverview_FreshBoundary 10 秒边界为 fresh。
-func TestOverview_FreshBoundary(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(-10*time.Second)),
-	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if ov.Hosts[0].Metrics.Status != StatusFresh {
-		t.Errorf("status at exactly 10s = %q, want fresh", ov.Hosts[0].Metrics.Status)
-	}
-}
-
-// TestOverview_StaleBeyond10s 超过 10 秒为 stale。
-func TestOverview_StaleBeyond10s(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(-11*time.Second)),
-	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	h := ov.Hosts[0]
-	if h.Metrics.Status != StatusStale {
-		t.Errorf("status at 11s = %q, want stale", h.Metrics.Status)
-	}
-	// stale preserves values
-	if h.Metrics.CPUUsagePercent == nil {
-		t.Error("stale should preserve CPU value")
-	}
-	if h.Instances[0].Metrics.Status != StatusStale {
-		t.Errorf("instance status at 11s = %q, want stale", h.Instances[0].Metrics.Status)
-	}
-	if h.Instances[0].Metrics.ProcessRSSBytes == nil {
-		t.Error("stale instance should preserve RSS value")
-	}
-}
-
-// TestOverview_FutureBeyond10s 未来超过 10 秒为 unavailable。
-func TestOverview_FutureBeyond10s(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(11*time.Second)),
-	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	h := ov.Hosts[0]
-	if h.Metrics.Status != StatusUnavailable {
-		t.Errorf("status for future+11s = %q, want unavailable", h.Metrics.Status)
-	}
-	if h.Metrics.CPUUsagePercent != nil {
-		t.Error("unavailable host CPU should be null")
-	}
-	if h.Instances[0].Metrics.Status != StatusUnavailable {
-		t.Errorf("instance status for future+11s = %q, want unavailable", h.Instances[0].Metrics.Status)
-	}
-	if h.Instances[0].Metrics.ProcessRSSBytes != nil {
-		t.Error("unavailable instance RSS should be null")
-	}
-}
-
-// TestOverview_StaleHostWithFreshInstancesOnAnotherHost 通过完整聚合验证主机与实例
-// 分别按自身 sampled_at 判定状态；它捕获把主机状态传播到同组实例的实现错误。
-func TestOverview_StaleHostWithFreshInstancesOnAnotherHost(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.2", 8080, 200),
-		member("r3", "follower", "10.0.0.2", 8081, 300),
-	}}
-	svc := NewOverviewService(ml, &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(-15*time.Second)),
-		metricAt("r2", "host-b", "host-b", 2000, now),
-		metricAt("r3", "host-b", "host-b", 3000, now.Add(-time.Second)),
-	}})
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if len(ov.Hosts) != 2 {
-		t.Fatalf("len(Hosts) = %d, want 2", len(ov.Hosts))
-	}
-	stale, fresh := ov.Hosts[0], ov.Hosts[1]
-	if stale.HostID != "host-a" || stale.Metrics.Status != StatusStale {
-		t.Errorf("host-a status = %q, want stale", stale.Metrics.Status)
-	}
-	if stale.Instances[0].Metrics.Status != StatusStale {
-		t.Errorf("stale host's instance status = %q, want stale", stale.Instances[0].Metrics.Status)
-	}
-	if fresh.HostID != "host-b" || fresh.Metrics.Status != StatusFresh {
-		t.Errorf("host-b status = %q, want fresh", fresh.Metrics.Status)
-	}
-	for _, inst := range fresh.Instances {
-		if inst.Metrics.Status != StatusFresh {
-			t.Errorf("fresh host's instance %s status = %q, want fresh", inst.RegID, inst.Metrics.Status)
-		}
-	}
-}
-
-// TestOverview_FreshestSameHostInstanceDeterminesHostStatus 验证同一主机过期行与
-// fresh 行并存时 fresh 行成为主机行；因此该主机为 fresh，过期实例仍独立为 stale。
-func TestOverview_FreshestSameHostInstanceDeterminesHostStatus(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.1", 8081, 200),
-	}}
-	svc := NewOverviewService(ml, &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "stale-reporter", 1000, now.Add(-15*time.Second)),
-		metricAt("r2", "host-a", "fresh-reporter", 2000, now),
-	}})
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	h := ov.Hosts[0]
-	if h.Metrics.Status != StatusFresh || h.Metrics.ReporterRegID != "r2" {
-		t.Errorf("host status = %q reporter = %q, want fresh from r2", h.Metrics.Status, h.Metrics.ReporterRegID)
-	}
-	if h.Hostname != "fresh-reporter" {
-		t.Errorf("hostname = %q, want fresh-reporter", h.Hostname)
-	}
-	for _, inst := range h.Instances {
-		want := StatusStale
-		if inst.RegID == "r2" {
-			want = StatusFresh
-		}
-		if inst.Metrics.Status != want {
-			t.Errorf("instance %s status = %q, want %q", inst.RegID, inst.Metrics.Status, want)
-		}
-	}
-}
-
-func TestOverview_UnavailableSelectedHostPreservesRawTotalForInstances(t *testing.T) {
-	now := baseTime
-	selected := metricAt("r1", "host-a", "selected-host", 1000, now.Add(11*time.Second))
-	selected.MemoryTotalBytes = ni64(32_000)
-	fresh := metricAt("r2", "host-a", "other-host", 2000, now)
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.1", 8081, 200),
-	}}
-	svc := NewOverviewService(ml, &fakeMetricRepo{metrics: []*repo.InstanceMetrics{selected, fresh}})
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	h := ov.Hosts[0]
-	if h.Metrics.Status != StatusUnavailable || h.Metrics.MemoryTotalBytes != nil {
-		t.Fatalf("host metrics = %+v, want unavailable with null total", h.Metrics)
-	}
-	if h.Hostname != "selected-host" {
-		t.Errorf("hostname = %q, want selected reporter hostname", h.Hostname)
-	}
-	for _, inst := range h.Instances {
-		if inst.RegID != "r2" {
-			continue
-		}
-		if inst.Metrics.Status != StatusFresh {
-			t.Errorf("fresh instance status = %q, want fresh", inst.Metrics.Status)
-		}
-		if inst.Metrics.MemoryPercent == nil || math.Abs(*inst.Metrics.MemoryPercent-6.25) > 1e-12 {
-			t.Errorf("fresh instance memory_percent = %v, want 6.25", inst.Metrics.MemoryPercent)
-		}
-	}
-}
-
-func TestOverview_InvalidSelectedHostPreservesRawTotalForInstances(t *testing.T) {
-	now := baseTime
-	selected := metricAt("r1", "host-a", "host-a", 1000, now)
-	selected.CPUUsagePercent = nf64(-1)
-	selected.MemoryTotalBytes = ni64(32_000)
-	fresh := metricAt("r2", "host-a", "host-a", 2000, now)
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.1", 8081, 200),
-	}}
-	svc := NewOverviewService(ml, &fakeMetricRepo{metrics: []*repo.InstanceMetrics{selected, fresh}})
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if ov.Hosts[0].Metrics.Status != StatusUnavailable {
-		t.Errorf("host status = %q, want unavailable", ov.Hosts[0].Metrics.Status)
-	}
-	for _, inst := range ov.Hosts[0].Instances {
-		if inst.RegID == "r2" && (inst.Metrics.MemoryPercent == nil || math.Abs(*inst.Metrics.MemoryPercent-6.25) > 1e-12) {
-			t.Errorf("fresh instance memory_percent = %v, want 6.25", inst.Metrics.MemoryPercent)
-		}
-	}
-}
-
-func TestOverview_CurrentPendingHostIsFirst(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.2", 8080, 200),
-	}}
-	svc := NewOverviewService(ml, &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now),
-	}})
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "r2")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if len(ov.Hosts) != 2 {
-		t.Fatalf("len(hosts) = %d, want 2", len(ov.Hosts))
-	}
-	if ov.Hosts[0].HostID != PendingHostID || !ov.Hosts[0].Current {
-		t.Fatalf("first host = %q current=%v, want current pending host", ov.Hosts[0].HostID, ov.Hosts[0].Current)
-	}
-	if ov.Hosts[1].Current {
-		t.Error("reported host must not be current")
-	}
-}
-
-func TestOverview_CurrentHostNormalSelfPendingOther(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.2", 8080, 200),
-	}}
-	svc := NewOverviewService(ml, &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now),
-	}})
-	svc.now = func() time.Time { return now }
-
-	// self is r1 (normal host), r2 is pending — normal host must be current, pending must not.
-	ov, err := svc.Snapshot(context.Background(), "r1")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if len(ov.Hosts) != 2 {
-		t.Fatalf("len(hosts) = %d, want 2", len(ov.Hosts))
-	}
-	// Exactly one current host.
-	currentCount := 0
-	for _, h := range ov.Hosts {
-		if h.Current {
-			currentCount++
-		}
-	}
-	if currentCount != 1 {
-		t.Fatalf("current host count = %d, want 1", currentCount)
-	}
-	// Normal current host must be first.
 	if !ov.Hosts[0].Current || ov.Hosts[0].HostID != "host-a" {
-		t.Fatalf("first host = %q current=%v, want current host-a", ov.Hosts[0].HostID, ov.Hosts[0].Current)
-	}
-	if ov.Hosts[1].Current {
-		t.Error("pending host must not be current when self is on a normal host")
+		t.Errorf("current host first = %+v", ov.Hosts[0])
 	}
 }
 
-func TestOverview_SelfNonMemberPendingRowsNotCurrent(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.2", 8080, 200),
-	}}
-	svc := NewOverviewService(ml, &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now),
-	}})
-	svc.now = func() time.Time { return now }
-
-	// self "unknown" is not any member — no host should be current.
-	ov, err := svc.Snapshot(context.Background(), "unknown")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
+func TestOverview_MemberListErrorIsGlobal(t *testing.T) {
+	ml := &fakeMemberLister{err: errors.New("db gone")}
+	svc := NewOverviewService(ml, &fakeLocalSnapshotter{}, &fakeRemoteClient{}, logger.NewNop())
+	if _, err := svc.Snapshot(context.Background(), "self"); err == nil {
+		t.Fatal("expected global error")
 	}
-	for _, h := range ov.Hosts {
-		if h.Current {
-			t.Errorf("host %q must not be current for non-member self", h.HostID)
+}
+
+func TestOverview_LocalFailureOnlySelfUnavailable(t *testing.T) {
+	ml := &fakeMemberLister{members: []*Member{
+		member("self", "leader", "10.0.0.1", 8080, 100),
+		member("other", "follower", "10.0.0.2", 8080, 200),
+	}}
+	local := &fakeLocalSnapshotter{err: errors.New("sampler failed")}
+	remote := &fakeRemoteClient{responses: map[string]LocalSnapshot{
+		"other": snapFor("other", "host-b", "beta", 1000, 600),
+	}}
+	svc := NewOverviewService(ml, local, remote, logger.NewNop())
+	ov, err := svc.Snapshot(context.Background(), "self")
+	if err != nil {
+		t.Fatalf("local failure must not be global: %v", err)
+	}
+	// self goes to pending, marked current
+	var pending *Host
+	var otherHost *Host
+	for i := range ov.Hosts {
+		if ov.Hosts[i].HostID == PendingHostID {
+			pending = &ov.Hosts[i]
+		} else {
+			otherHost = &ov.Hosts[i]
 		}
 	}
-}
-
-func TestOverview_HostMetricValidation(t *testing.T) {
-	invalidRows := map[string]func(*repo.InstanceMetrics){
-		"all host fields null": func(m *repo.InstanceMetrics) {
-			m.CPUUsagePercent = nullF64()
-			m.CPUCores = nullI64()
-			m.MemoryTotalBytes = nullI64()
-			m.MemoryUsedBytes = nullI64()
-			m.MemoryUsagePercent = nullF64()
-		},
-		"negative cpu cores":      func(m *repo.InstanceMetrics) { m.CPUCores = ni64(-1) },
-		"negative memory total":   func(m *repo.InstanceMetrics) { m.MemoryTotalBytes = ni64(-1) },
-		"negative memory used":    func(m *repo.InstanceMetrics) { m.MemoryUsedBytes = ni64(-1) },
-		"negative cpu percent":    func(m *repo.InstanceMetrics) { m.CPUUsagePercent = nf64(-0.1) },
-		"cpu percent above 100":   func(m *repo.InstanceMetrics) { m.CPUUsagePercent = nf64(100.1) },
-		"cpu percent NaN":         func(m *repo.InstanceMetrics) { m.CPUUsagePercent = nf64(math.NaN()) },
-		"cpu percent infinity":    func(m *repo.InstanceMetrics) { m.CPUUsagePercent = nf64(math.Inf(1)) },
-		"negative memory percent": func(m *repo.InstanceMetrics) { m.MemoryUsagePercent = nf64(-0.1) },
-		"memory percent above 100": func(m *repo.InstanceMetrics) {
-			m.MemoryUsagePercent = nf64(100.1)
-		},
-		"memory percent NaN":      func(m *repo.InstanceMetrics) { m.MemoryUsagePercent = nf64(math.NaN()) },
-		"memory percent infinity": func(m *repo.InstanceMetrics) { m.MemoryUsagePercent = nf64(math.Inf(-1)) },
+	if pending == nil || !pending.Current {
+		t.Fatalf("pending current group missing: %+v", ov.Hosts)
 	}
-	for name, invalidate := range invalidRows {
-		t.Run(name, func(t *testing.T) {
-			now := baseTime
-			m := metricAt("r1", "host-a", "host-a", 1000, now)
-			invalidate(m)
-			svc := NewOverviewService(
-				&fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}},
-				&fakeMetricRepo{metrics: []*repo.InstanceMetrics{m}},
-			)
-			svc.now = func() time.Time { return now }
-
-			ov, err := svc.Snapshot(context.Background(), "")
-			if err != nil {
-				t.Fatalf("Snapshot: %v", err)
-			}
-			h := ov.Hosts[0]
-			if h.Metrics.Status != StatusUnavailable {
-				t.Errorf("host status = %q, want unavailable", h.Metrics.Status)
-			}
-			if h.Metrics.ReporterRegID != "r1" || h.Metrics.SampledAt != now.UnixMilli() {
-				t.Errorf("reporter = %q sampled_at = %d, want selected row metadata", h.Metrics.ReporterRegID, h.Metrics.SampledAt)
-			}
-			if h.Metrics.CPUUsagePercent != nil || h.Metrics.CPUCores != nil ||
-				h.Metrics.MemoryTotalBytes != nil || h.Metrics.MemoryUsedBytes != nil ||
-				h.Metrics.MemoryUsagePercent != nil {
-				t.Errorf("unavailable host must null every metric: %+v", h.Metrics)
-			}
-			if h.Instances[0].Metrics.ProcessRSSBytes == nil || *h.Instances[0].Metrics.ProcessRSSBytes != 1000 {
-				t.Errorf("instance RSS = %v, want 1000", h.Instances[0].Metrics.ProcessRSSBytes)
-			}
-		})
+	if pending.Instances[0].RegID != "self" || pending.Instances[0].Metrics.Status != StatusUnavailable {
+		t.Errorf("pending self = %+v", pending.Instances[0])
+	}
+	if otherHost == nil || otherHost.Metrics.Status != StatusFresh {
+		t.Errorf("other host = %+v, want fresh", otherHost)
 	}
 }
 
-// TestOverview_NullMemoryPercentWhenTotalNull 所选主机行 total 为 null 时比例为 null。
-func TestOverview_NullMemoryPercentWhenTotalNull(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}}
-	m := metricAt("r1", "host-a", "host-a", 1000, now.Add(-time.Second))
-	m.MemoryTotalBytes = nullI64()
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{m}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
+func TestOverview_ParallelQueriesBoundedAt8(t *testing.T) {
+	const n = 12
+	var members []*Member
+	responses := make(map[string]LocalSnapshot, n)
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("r%02d", i)
+		members = append(members, member(id, "follower", fmt.Sprintf("10.0.0.%d", i+1), 8080, 100+i))
+		responses[id] = snapFor(id, "host-"+id, "h"+id, 1000, 100)
+	}
+	ml := &fakeMemberLister{members: members}
+	remote := &fakeRemoteClient{responses: responses, delay: 40 * time.Millisecond}
+	svc := NewOverviewService(ml, &fakeLocalSnapshotter{}, remote, logger.NewNop())
+	start := time.Now()
+	ov, err := svc.Snapshot(context.Background(), "none")
+	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	if ov.Hosts[0].Instances[0].Metrics.MemoryPercent != nil {
-		t.Error("MemoryPercent should be null when host total is null")
+	if got := atomic.LoadInt32(&remote.maxSeen); got > 8 {
+		t.Errorf("max concurrent remote = %d, want <= 8", got)
+	}
+	// 12 members / 8 workers * 40ms = ~80ms; serial would be >= 480ms.
+	if elapsed > 300*time.Millisecond {
+		t.Errorf("elapsed = %v, suggests serial execution", elapsed)
+	}
+	if len(remote.calls) != n {
+		t.Errorf("remote calls = %d, want %d", len(remote.calls), n)
+	}
+	total := 0
+	for _, h := range ov.Hosts {
+		total += len(h.Instances)
+	}
+	if total != n {
+		t.Errorf("instances = %d, want %d", total, n)
 	}
 }
 
-// TestOverview_NullMemoryPercentWhenTotalZero 所选主机行 total 为 0 时比例为 null。
-func TestOverview_NullMemoryPercentWhenTotalZero(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}}
-	m := metricAt("r1", "host-a", "host-a", 1000, now.Add(-time.Second))
-	m.MemoryTotalBytes = ni64(0)
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{m}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if ov.Hosts[0].Instances[0].Metrics.MemoryPercent != nil {
-		t.Error("MemoryPercent should be null when host total is zero")
-	}
-}
-
-// TestOverview_SelfEmptyAllCurrentFalse self 为空时所有 current 为 false。
-func TestOverview_SelfEmptyAllCurrentFalse(t *testing.T) {
-	now := baseTime
+func TestOverview_RemoteTimeoutIsolatedAndTotalBound(t *testing.T) {
 	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
+		member("slow", "follower", "10.0.0.1", 8080, 100),
+		member("fast", "follower", "10.0.0.2", 8080, 200),
+	}}
+	remote := &fakeRemoteClient{
+		responses:    map[string]LocalSnapshot{"fast": snapFor("fast", "host-b", "beta", 1000, 600)},
+		delayByRegID: map[string]time.Duration{"slow": 5 * time.Second}, // cut by per-remote timeout
+	}
+	svc := NewOverviewService(ml, &fakeLocalSnapshotter{}, remote, logger.NewNop())
+	svc.remoteTimeout = 30 * time.Millisecond
+	start := time.Now()
+	ov, err := svc.Snapshot(context.Background(), "none")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("total elapsed = %v, want bounded", elapsed)
+	}
+	var pendingCount int
+	for _, h := range ov.Hosts {
+		if h.HostID == PendingHostID {
+			pendingCount = len(h.Instances)
+		}
+	}
+	if pendingCount != 1 {
+		t.Errorf("pending = %d, want 1 (slow member)", pendingCount)
+	}
+}
+
+func TestOverview_RemoteFailuresDoNotCancelOthers(t *testing.T) {
+	ml := &fakeMemberLister{members: []*Member{
+		member("bad", "follower", "10.0.0.1", 8080, 100),
+		member("good", "follower", "10.0.0.2", 8080, 200),
+	}}
+	remote := &fakeRemoteClient{
+		responses: map[string]LocalSnapshot{"good": snapFor("good", "host-b", "beta", 1000, 600)},
+		errs:      map[string]error{"bad": errors.New("401 unauthorized")},
+	}
+	svc := NewOverviewService(ml, &fakeLocalSnapshotter{}, remote, logger.NewNop())
+	ov, err := svc.Snapshot(context.Background(), "none")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	foundGood := false
+	for _, h := range ov.Hosts {
+		if h.HostID == "host-b" && h.Metrics.Status == StatusFresh {
+			foundGood = true
+		}
+	}
+	if !foundGood {
+		t.Error("good member must remain fresh despite sibling failure")
+	}
+}
+
+func TestOverview_HostGroupingLatestSampleAndTieBreak(t *testing.T) {
+	ml := &fakeMemberLister{members: []*Member{
+		member("r1", "follower", "10.0.0.1", 8080, 100),
 		member("r2", "follower", "10.0.0.1", 8081, 200),
+		member("r3", "follower", "10.0.0.2", 8080, 300),
 	}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(-time.Second)),
-		metricAt("r2", "host-a", "host-a", 2000, now.Add(-time.Second)),
+	older := snapFor("r1", "host-a", "alpha-old", 1000, 100)
+	newer := snapFor("r2", "host-a", "alpha-new", 2000, 200)
+	remote := &fakeRemoteClient{responses: map[string]LocalSnapshot{
+		"r1": older, "r2": newer,
+		"r3": snapFor("r3", "host-b", "beta", 1000, 300),
 	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
+	svc := NewOverviewService(ml, &fakeLocalSnapshotter{}, remote, logger.NewNop())
+	ov, err := svc.Snapshot(context.Background(), "none")
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	for _, h := range ov.Hosts {
-		if h.Current {
-			t.Errorf("host %s should not be current when self is empty", h.HostID)
+	var hostA *Host
+	for i := range ov.Hosts {
+		if ov.Hosts[i].HostID == "host-a" {
+			hostA = &ov.Hosts[i]
 		}
+	}
+	if hostA == nil {
+		t.Fatal("host-a missing")
+	}
+	if hostA.Metrics.ReporterRegID != "r2" || hostA.Hostname != "alpha-new" {
+		t.Errorf("selected reporter = %q hostname = %q, want r2/alpha-new",
+			hostA.Metrics.ReporterRegID, hostA.Hostname)
+	}
+	if hostA.Metrics.SampledAt != 2000 {
+		t.Errorf("sampled_at = %d, want 2000", hostA.Metrics.SampledAt)
+	}
+
+	// tie: same sampled_at, smaller regID wins
+	tie1 := snapFor("r1", "host-a", "alpha-r1", 5000, 100)
+	tie2 := snapFor("r2", "host-a", "alpha-r2", 5000, 200)
+	remote2 := &fakeRemoteClient{responses: map[string]LocalSnapshot{
+		"r1": tie1, "r2": tie2,
+		"r3": snapFor("r3", "host-b", "beta", 1000, 300),
+	}}
+	svc2 := NewOverviewService(ml, &fakeLocalSnapshotter{}, remote2, logger.NewNop())
+	ov2, err := svc2.Snapshot(context.Background(), "none")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	for _, h := range ov2.Hosts {
+		if h.HostID == "host-a" {
+			if h.Metrics.ReporterRegID != "r1" {
+				t.Errorf("tie reporter = %q, want r1", h.Metrics.ReporterRegID)
+			}
+		}
+	}
+}
+
+func TestOverview_FailedMembersUsePendingAndDoNotInheritHostTotal(t *testing.T) {
+	// two members at the SAME address/port; one succeeds, one fails.
+	// failed member must NOT be grouped into the successful host.
+	ml := &fakeMemberLister{members: []*Member{
+		member("ok", "leader", "10.0.0.1", 8080, 100),
+		member("bad", "follower", "10.0.0.1", 8080, 200),
+	}}
+	remote := &fakeRemoteClient{
+		responses: map[string]LocalSnapshot{"ok": snapFor("ok", "host-a", "alpha", 1000, 100)},
+		errs:      map[string]error{"bad": errors.New("timeout")},
+	}
+	svc := NewOverviewService(ml, &fakeLocalSnapshotter{}, remote, logger.NewNop())
+	ov, err := svc.Snapshot(context.Background(), "none")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	var pending *Host
+	for i := range ov.Hosts {
+		if ov.Hosts[i].HostID == PendingHostID {
+			pending = &ov.Hosts[i]
+		}
+		if ov.Hosts[i].HostID == "host-a" && len(ov.Hosts[i].Instances) != 1 {
+			t.Errorf("host-a instances = %d, want 1 (failed member must not join)", len(ov.Hosts[i].Instances))
+		}
+	}
+	if pending == nil {
+		t.Fatal("pending group missing")
+	}
+	if pending.Current {
+		t.Error("pending must not be current when self not in it")
+	}
+	inst := pending.Instances[0]
+	if inst.RegID != "bad" || inst.Role != "follower" || inst.Pid != 200 || inst.Address != "10.0.0.1:8080" {
+		t.Errorf("pending instance = %+v", inst)
+	}
+	m := inst.Metrics
+	if m.Status != StatusUnavailable || m.ProcessRSSBytes != nil || m.MemoryPercent != nil ||
+		m.ActiveChats != nil || m.CompletedChats != nil {
+		t.Errorf("pending metrics = %+v, want all null/unavailable", m)
+	}
+	if pending.Metrics.Status != StatusUnavailable {
+		t.Errorf("pending host metrics = %+v", pending.Metrics)
+	}
+}
+
+func TestOverview_InstanceCountsAndMemoryPercent(t *testing.T) {
+	zeroRSS := uint64(0)
+	big := snapFor("big", "host-a", "alpha", 1000, 16000)
+	big.ActiveChats = 5
+	big.CompletedChats = 99
+	small := snapFor("small", "host-a", "alpha", 1000, 8000)
+	small.ActiveChats = 0
+	small.CompletedChats = 0
+	noRSS := snapFor("norss", "host-a", "alpha", 1000, 0)
+	noRSS.ProcessRSSBytes = nil
+	zeroTotal := snapFor("zero", "host-b", "beta", 1000, 100)
+	zeroTotal.MemoryTotalBytes = &zeroRSS // zero total => null percent
+	nullTotal := snapFor("null", "host-c", "gamma", 1000, 100)
+	nullTotal.MemoryTotalBytes = nil
+
+	ml := &fakeMemberLister{members: []*Member{
+		member("big", "leader", "10.0.0.1", 8080, 100),
+		member("small", "follower", "10.0.0.1", 8081, 200),
+		member("norss", "follower", "10.0.0.1", 8082, 300),
+		member("zero", "follower", "10.0.0.2", 8080, 400),
+		member("null", "follower", "10.0.0.3", 8080, 500),
+	}}
+	remote := &fakeRemoteClient{responses: map[string]LocalSnapshot{
+		"big": big, "small": small, "norss": noRSS, "zero": zeroTotal, "null": nullTotal,
+	}}
+	svc := NewOverviewService(ml, &fakeLocalSnapshotter{}, remote, logger.NewNop())
+	ov, err := svc.Snapshot(context.Background(), "none")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	byReg := map[string]Instance{}
+	for _, h := range ov.Hosts {
 		for _, inst := range h.Instances {
-			if inst.Current {
-				t.Errorf("instance %s should not be current when self is empty", inst.RegID)
-			}
+			byReg[inst.RegID] = inst
+		}
+	}
+	b := byReg["big"].Metrics
+	if b.ActiveChats == nil || *b.ActiveChats != 5 || b.CompletedChats == nil || *b.CompletedChats != 99 {
+		t.Errorf("big counts = %+v", b)
+	}
+	if b.MemoryPercent == nil || *b.MemoryPercent != 50.0 {
+		t.Errorf("big memory_percent = %v, want 50", b.MemoryPercent)
+	}
+	s := byReg["small"].Metrics
+	if s.ActiveChats == nil || *s.ActiveChats != 0 || s.CompletedChats == nil || *s.CompletedChats != 0 {
+		t.Errorf("small zero counts must be non-nil 0: %+v", s)
+	}
+	if s.MemoryPercent == nil || *s.MemoryPercent != 25.0 {
+		t.Errorf("small memory_percent = %v, want 25", s.MemoryPercent)
+	}
+	if byReg["norss"].Metrics.ProcessRSSBytes != nil || byReg["norss"].Metrics.MemoryPercent != nil {
+		t.Errorf("norss = %+v, want null RSS and percent", byReg["norss"].Metrics)
+	}
+	if byReg["zero"].Metrics.MemoryPercent != nil {
+		t.Errorf("zero total => null percent, got %v", *byReg["zero"].Metrics.MemoryPercent)
+	}
+	if byReg["null"].Metrics.MemoryPercent != nil {
+		t.Error("null total => null percent")
+	}
+
+	// RSS descending, unknown last within host-a
+	var hostA *Host
+	for i := range ov.Hosts {
+		if ov.Hosts[i].HostID == "host-a" {
+			hostA = &ov.Hosts[i]
+		}
+	}
+	want := []string{"big", "small", "norss"}
+	for i, w := range want {
+		if hostA.Instances[i].RegID != w {
+			t.Errorf("host-a instance[%d] = %q, want %q", i, hostA.Instances[i].RegID, w)
 		}
 	}
 }
 
-// TestOverview_EmptyMembersNonNilHosts 空成员列表时 hosts 为 [] 而非 null。
-func TestOverview_EmptyMembersNonNilHosts(t *testing.T) {
-	ml := &fakeMemberLister{members: []*Member{}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return baseTime }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	data, err := json.Marshal(ov)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var raw map[string]json.RawMessage
-	json.Unmarshal(data, &raw)
-	if string(raw["hosts"]) == "null" {
-		t.Error("hosts must be [] not null")
-	}
-}
-
-// TestOverview_EmptyInstancesNonNil Host.Instances 初始化为空时 JSON 序列化为 [] 而非 null。
-func TestOverview_EmptyInstancesNonNil(t *testing.T) {
-	h := Host{
-		HostID:    "host-a",
-		Hostname:  "host-a",
-		Instances: []Instance{},
-	}
-	data, err := json.Marshal(h)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if string(raw["instances"]) != "[]" {
-		t.Errorf("instances = %s, want []", string(raw["instances"]))
-	}
-}
-
-// TestOverview_MemberListError 成员读取失败返回错误。
-func TestOverview_MemberListError(t *testing.T) {
-	ml := &fakeMemberLister{err: errors.New("db error")}
-	mr := &fakeMetricRepo{}
-	svc := NewOverviewService(ml, mr)
-
-	_, err := svc.Snapshot(context.Background(), "")
-	if err == nil {
-		t.Fatal("expected error when member list fails")
-	}
-}
-
-// TestOverview_MetricListError 指标读取失败返回错误。
-func TestOverview_MetricListError(t *testing.T) {
-	ml := &fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}}
-	mr := &fakeMetricRepo{err: errors.New("db error")}
-	svc := NewOverviewService(ml, mr)
-
-	_, err := svc.Snapshot(context.Background(), "")
-	if err == nil {
-		t.Fatal("expected error when metric list fails")
-	}
-}
-
-// TestOverview_ReadsExactlyOnce 每次 Snapshot 各读取一次。
-func TestOverview_ReadsExactlyOnce(t *testing.T) {
-	ml := &fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, baseTime),
-	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return baseTime }
-
-	_, _ = svc.Snapshot(context.Background(), "r1")
-	if ml.calls != 1 {
-		t.Errorf("MemberLister.ListAll called %d times, want 1", ml.calls)
-	}
-	if mr.calls != 1 {
-		t.Errorf("InstanceMetricRepo.ListAll called %d times, want 1", mr.calls)
-	}
-}
-
-// TestOverview_CurrentInstanceFlag 当前实例标记正确。
-func TestOverview_CurrentInstanceFlag(t *testing.T) {
-	now := baseTime
+func TestOverview_HostSortCurrentFirstThenHostname(t *testing.T) {
 	ml := &fakeMemberLister{members: []*Member{
-		member("r1", "leader", "10.0.0.1", 8080, 100),
-		member("r2", "follower", "10.0.0.1", 8081, 200),
+		member("self", "leader", "10.0.0.1", 8080, 100),
+		member("z", "follower", "10.0.0.2", 8080, 200),
+		member("a", "follower", "10.0.0.3", 8080, 300),
 	}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{
-		metricAt("r1", "host-a", "host-a", 1000, now.Add(-time.Second)),
-		metricAt("r2", "host-a", "host-a", 2000, now.Add(-time.Second)),
+	local := &fakeLocalSnapshotter{snapshot: snapFor("self", "host-z", "zeta", 1000, 100)}
+	remote := &fakeRemoteClient{responses: map[string]LocalSnapshot{
+		"z": snapFor("z", "host-b", "beta", 1000, 200),
+		"a": snapFor("a", "host-a", "alpha", 1000, 300),
 	}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "r2")
+	svc := NewOverviewService(ml, local, remote, logger.NewNop())
+	ov, err := svc.Snapshot(context.Background(), "self")
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	h := ov.Hosts[0]
-	if !h.Current {
-		t.Error("host should be current")
-	}
-	for _, inst := range h.Instances {
-		if inst.RegID == "r2" && !inst.Current {
-			t.Error("r2 should be current instance")
-		}
-		if inst.RegID == "r1" && inst.Current {
-			t.Error("r1 should not be current instance")
+	wantOrder := []string{"host-z", "host-a", "host-b"}
+	for i, w := range wantOrder {
+		if ov.Hosts[i].HostID != w {
+			t.Errorf("hosts[%d] = %q, want %q", i, ov.Hosts[i].HostID, w)
 		}
 	}
 }
 
-// TestOverview_EmptyHostsAreJSONEmptyArray 空快照中的 hosts 必须是实际空数组。
-func TestOverview_EmptyHostsAreJSONEmptyArray(t *testing.T) {
-	ml := &fakeMemberLister{members: []*Member{}}
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{}}
-	svc := NewOverviewService(ml, mr)
-	svc.now = func() time.Time { return baseTime }
-
+func TestOverview_EmptyMembersNonNilHosts(t *testing.T) {
+	svc := NewOverviewService(&fakeMemberLister{}, &fakeLocalSnapshotter{}, &fakeRemoteClient{}, logger.NewNop())
 	ov, err := svc.Snapshot(context.Background(), "")
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	data, err := json.Marshal(ov)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var raw struct {
-		Hosts json.RawMessage `json:"hosts"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if got := string(raw.Hosts); got != "[]" {
-		t.Errorf("hosts = %s, want []", got)
+	if ov.Hosts == nil || len(ov.Hosts) != 0 {
+		t.Errorf("hosts = %+v, want empty non-nil", ov.Hosts)
 	}
 }
 
-func TestOverview_PartialHostMetricsPreserveNullFields(t *testing.T) {
-	now := baseTime
-	m := metricAt("r1", "host-a", "host-a", 1000, now)
-	m.CPUUsagePercent = nullF64()
-	m.CPUCores = nullI64()
-	m.MemoryUsedBytes = nullI64()
-	m.MemoryUsagePercent = nullF64()
-	svc := NewOverviewService(
-		&fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}},
-		&fakeMetricRepo{metrics: []*repo.InstanceMetrics{m}},
-	)
-	svc.now = func() time.Time { return now }
+func TestOverview_ParentCancelReturnsPartial(t *testing.T) {
+	ml := &fakeMemberLister{members: []*Member{
+		member("r", "follower", "10.0.0.1", 8080, 100),
+	}}
+	remote := &fakeRemoteClient{
+		responses: map[string]LocalSnapshot{"r": snapFor("r", "host-a", "alpha", 1000, 100)},
+		delay:     time.Second,
+	}
+	svc := NewOverviewService(ml, &fakeLocalSnapshotter{}, remote, logger.NewNop())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	ov, err := svc.Snapshot(ctx, "")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("parent cancellation not propagated")
+	}
+	if ov.Hosts[0].HostID != PendingHostID {
+		t.Errorf("canceled remote should be pending, got %+v", ov.Hosts[0])
+	}
+}
 
+func TestOverview_NoStaleStatusRemains(t *testing.T) {
+	// Marshal an instance with zero-value status to confirm only fresh/unavailable are produced.
+	ml := &fakeMemberLister{members: []*Member{
+		member("r", "follower", "10.0.0.1", 8080, 100),
+	}}
+	remote := &fakeRemoteClient{responses: map[string]LocalSnapshot{
+		"r": snapFor("r", "host-a", "alpha", 1, 100), // ancient timestamp still fresh (real-time query)
+	}}
+	svc := NewOverviewService(ml, &fakeLocalSnapshotter{}, remote, logger.NewNop())
 	ov, err := svc.Snapshot(context.Background(), "")
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	h := ov.Hosts[0]
-	if h.Metrics.Status != StatusFresh {
-		t.Errorf("status = %q, want fresh", h.Metrics.Status)
+	if ov.Hosts[0].Metrics.Status != StatusFresh || ov.Hosts[0].Instances[0].Metrics.Status != StatusFresh {
+		t.Errorf("statuses = %q/%q, want fresh/fresh regardless of age",
+			ov.Hosts[0].Metrics.Status, ov.Hosts[0].Instances[0].Metrics.Status)
 	}
-	if h.Metrics.MemoryTotalBytes == nil || *h.Metrics.MemoryTotalBytes != 32_000_000_000 {
-		t.Errorf("memory total = %v, want 32000000000", h.Metrics.MemoryTotalBytes)
-	}
-	if h.Metrics.CPUUsagePercent != nil || h.Metrics.CPUCores != nil ||
-		h.Metrics.MemoryUsedBytes != nil || h.Metrics.MemoryUsagePercent != nil {
-		t.Errorf("unknown host metrics must remain null: %+v", h.Metrics)
+	raw, _ := json.Marshal(ov)
+	if string(raw) == "" {
+		t.Fatal("marshal failed")
 	}
 }
 
-func TestOverview_MemoryPercentRejectsInvalidTotals(t *testing.T) {
-	for _, total := range []int64{-1, 0} {
-		if got := memoryPercent(ni64(1000), &total); got != nil {
-			t.Errorf("total %d produced memory_percent %v, want nil", total, *got)
+// blockingMemberLister honors its context like the real database lister.
+type blockingMemberLister struct {
+	started chan struct{}
+}
+
+func (l *blockingMemberLister) ListAll(ctx context.Context) ([]*Member, error) {
+	close(l.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestOverview_TotalTimeoutCoversMemberList(t *testing.T) {
+	lister := &blockingMemberLister{started: make(chan struct{})}
+	svc := NewOverviewService(lister, &fakeLocalSnapshotter{}, &fakeRemoteClient{}, logger.NewNop())
+	svc.totalTimeout = 30 * time.Millisecond
+	start := time.Now()
+	_, err := svc.Snapshot(context.Background(), "self")
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Snapshot error = %v, want deadline exceeded", err)
+	}
+	if elapsed > 250*time.Millisecond {
+		t.Fatalf("Snapshot took %v; member list escaped total deadline", elapsed)
+	}
+	select {
+	case <-lister.started:
+	default:
+		t.Fatal("member lister was not called")
+	}
+}
+
+// hangingRemoteClient waits for cancellation and exposes when every started
+// query has actually returned. It proves queued cancellation cannot abandon
+// workers or silently drop queued members.
+type hangingRemoteClient struct {
+	started chan string
+	exited  chan string
+}
+
+func (r *hangingRemoteClient) Snapshot(ctx context.Context, m Member) (LocalSnapshot, error) {
+	r.started <- m.RegID
+	defer func() { r.exited <- m.RegID }()
+	<-ctx.Done()
+	return LocalSnapshot{}, ctx.Err()
+}
+
+func TestOverview_QueuedCancellationPreservesMembersAndWaitsForWorkers(t *testing.T) {
+	const count = 20
+	members := make([]*Member, 0, count)
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("r%02d", i)
+		members = append(members, member(id, "follower", "10.0.0.1", 8080+i, 100+i))
+	}
+	remote := &hangingRemoteClient{started: make(chan string, count), exited: make(chan string, count)}
+	svc := NewOverviewService(&fakeMemberLister{members: members}, &fakeLocalSnapshotter{}, remote, logger.NewNop())
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan Overview, 1)
+	errResult := make(chan error, 1)
+	go func() {
+		ov, err := svc.Snapshot(ctx, "")
+		result <- ov
+		errResult <- err
+	}()
+	for i := 0; i < overviewMaxWorkers; i++ {
+		select {
+		case <-remote.started:
+		case <-time.After(time.Second):
+			t.Fatalf("only %d workers started", i)
+		}
+	}
+	cancel()
+	var ov Overview
+	select {
+	case ov = <-result:
+	case <-time.After(time.Second):
+		t.Fatal("Snapshot did not return after parent cancellation")
+	}
+	if err := <-errResult; err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	startedCount := 0
+	for done := false; !done; {
+		select {
+		case <-remote.started:
+			startedCount++
+		default:
+			done = true
+		}
+	}
+	for i := 0; i < startedCount; i++ {
+		select {
+		case <-remote.exited:
+		default:
+			t.Fatal("Snapshot returned before every started remote call exited")
+		}
+	}
+	if len(ov.Hosts) != 1 || ov.Hosts[0].HostID != PendingHostID || len(ov.Hosts[0].Instances) != count {
+		t.Fatalf("overview = %+v, want one pending group with all %d members", ov.Hosts, count)
+	}
+	seen := make(map[string]bool, count)
+	for _, inst := range ov.Hosts[0].Instances {
+		seen[inst.RegID] = true
+		if inst.Metrics.Status != StatusUnavailable {
+			t.Errorf("member %s status = %q", inst.RegID, inst.Metrics.Status)
+		}
+	}
+	for i := 0; i < count; i++ {
+		if !seen[fmt.Sprintf("r%02d", i)] {
+			t.Errorf("member r%02d missing", i)
 		}
 	}
 }
 
-func TestOverview_NullRSSRetainsFreshAndStaleInstanceSamples(t *testing.T) {
-	now := baseTime
-	for _, tt := range []struct {
-		name      string
-		sampledAt time.Time
-		status    string
-	}{
-		{name: "fresh", sampledAt: now.Add(-time.Second), status: StatusFresh},
-		{name: "stale", sampledAt: now.Add(-time.Minute), status: StatusStale},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			m := metricAt("r1", "host-a", "host-a", 0, tt.sampledAt)
-			m.ProcessRSSBytes = nullI64()
-			svc := NewOverviewService(
-				&fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}},
-				&fakeMetricRepo{metrics: []*repo.InstanceMetrics{m}},
-			)
-			svc.now = func() time.Time { return now }
-
-			ov, err := svc.Snapshot(context.Background(), "")
-			if err != nil {
-				t.Fatalf("Snapshot: %v", err)
-			}
-			got := ov.Hosts[0].Instances[0].Metrics
-			if got.Status != tt.status || got.SampledAt != tt.sampledAt.UnixMilli() {
-				t.Errorf("status/sampled_at = %q/%d, want %q/%d", got.Status, got.SampledAt, tt.status, tt.sampledAt.UnixMilli())
-			}
-			if got.ProcessRSSBytes != nil || got.MemoryPercent != nil {
-				t.Errorf("NULL RSS and derived percentage must remain null: %+v", got)
-			}
-		})
-	}
-}
-
-func TestOverview_InvalidMetricValuesUnavailable(t *testing.T) {
-	now := baseTime
-	ml := &fakeMemberLister{members: []*Member{member("r1", "leader", "10.0.0.1", 8080, 100)}}
-	m := metricAt("r1", "host-a", "host-a", 1000, now.Add(-time.Second))
-	m.ProcessRSSBytes = ni64(-1) // invalid negative RSS
-	mr := &fakeMetricRepo{metrics: []*repo.InstanceMetrics{m}}
-	svc := NewOverviewService(ml, mr)
+func TestOverview_FailureLogsAreRateLimitedAndSanitized(t *testing.T) {
+	log, observed := logger.NewObserved()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	svc := NewOverviewService(&fakeMemberLister{}, &fakeLocalSnapshotter{}, &fakeRemoteClient{}, log)
 	svc.now = func() time.Time { return now }
-
-	ov, err := svc.Snapshot(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
+	const secret = "top-secret-monitoring-key"
+	results := []memberResult{
+		{member: member("r1", "follower", "10.0.0.1", 8080, 1), err: errors.New("monitoring response status 401")},
+		{member: member("r2", "follower", "10.0.0.2", 8080, 2), err: errors.New("monitoring response status 401")},
+		{member: member("r3", "follower", "10.0.0.3", 8080, 3), err: context.DeadlineExceeded},
+		{member: member("r4", "follower", "10.0.0.4", 8080, 4), err: errors.New(secret)},
 	}
-	inst := ov.Hosts[0].Instances[0]
-	if inst.Metrics.Status != StatusUnavailable {
-		t.Errorf("instance with negative RSS status = %q, want unavailable", inst.Metrics.Status)
+	svc.logFailureSummary(results)
+	svc.logFailureSummary(results)
+	if got := observed.Len(); got != 1 {
+		t.Fatalf("two batches inside one rate-limit window produced %d logs, want 1", got)
 	}
-	if inst.Metrics.ProcessRSSBytes != nil {
-		t.Error("negative RSS should be null")
+	entry := observed.All()[0]
+	if entry.Message != "部分实例监控查询失败" {
+		t.Errorf("log message = %q", entry.Message)
+	}
+	contextMap := entry.ContextMap()
+	if contextMap["failed_count"] != int64(4) || contextMap["auth_errors"] != int64(2) ||
+		contextMap["deadline_errors"] != int64(1) || contextMap["other_errors"] != int64(1) {
+		t.Errorf("log fields = %+v", contextMap)
+	}
+	serialized := fmt.Sprintf("%+v", entry)
+	if strings.Contains(serialized, secret) || strings.Contains(serialized, "10.0.0.") {
+		t.Fatalf("log leaked secret or member data: %s", serialized)
+	}
+	svc.now = func() time.Time { return now.Add(10 * time.Second) }
+	svc.logFailureSummary(results)
+	if got := observed.Len(); got != 2 {
+		t.Fatalf("batch at the 10s boundary produced %d total logs, want 2", got)
 	}
 }

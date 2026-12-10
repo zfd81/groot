@@ -63,6 +63,18 @@ func TestCPUPercentBetween(t *testing.T) {
 func float64Pointer(v float64) *float64 { return &v }
 func uint64Pointer(v uint64) *uint64    { return &v }
 
+// newRealGopsutilSampler gives real-system tests the concrete sampler type so
+// they can inspect its injected OS boundaries without a production type
+// assertion on the Sampler interface.
+func newRealGopsutilSampler() *gopsutilSampler {
+	return &gopsutilSampler{
+		cpuTimes:      cpu.TimesWithContext,
+		virtualMemory: mem.VirtualMemoryWithContext,
+		cpuCounts:     cpu.CountsWithContext,
+		newProcess:    newProcessReader,
+	}
+}
+
 type samplerResponses struct {
 	cpuTimes    [][]cpu.TimesStat
 	cpuTimeErrs []error

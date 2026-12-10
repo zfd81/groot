@@ -425,3 +425,71 @@ func TestRuntimeState_RemoveDelegatedAgentRemovesOne(t *testing.T) {
 		t.Fatalf("after third remove: got %+v, want [b]", snap.DelegatedAgents)
 	}
 }
+
+// TestRuntimeState_ActiveChatCountExcludesDeletePlaceholder 验证 ActiveChatCount 只统计
+// 对话类别的活跃条目：会话删除的占位不计入处理中，但 RunningCount 保留原语义。
+func TestRuntimeState_ActiveChatCountExcludesDeletePlaceholder(t *testing.T) {
+	rt := NewRuntimeState()
+	if rt.ActiveChatCount() != 0 {
+		t.Fatalf("new state ActiveChatCount = %d, want 0", rt.ActiveChatCount())
+	}
+	if _, err := rt.RegisterKind(context.Background(), "s1", "c1", ActiveChatKindChat); err != nil {
+		t.Fatalf("RegisterKind s1: %v", err)
+	}
+	if _, err := rt.Register(context.Background(), "s2", "c2"); err != nil {
+		t.Fatalf("Register s2: %v", err)
+	}
+	if _, err := rt.RegisterKind(context.Background(), "s3", "delete", ActiveChatKindDeletePlaceholder); err != nil {
+		t.Fatalf("RegisterKind delete placeholder: %v", err)
+	}
+
+	if got := rt.ActiveChatCount(); got != 2 {
+		t.Errorf("ActiveChatCount = %d, want 2 (delete placeholder excluded)", got)
+	}
+	if got := rt.RunningCount(); got != 3 {
+		t.Errorf("RunningCount = %d, want 3 (placeholder included)", got)
+	}
+
+	rt.Delete("s3")
+	if got := rt.ActiveChatCount(); got != 2 {
+		t.Errorf("ActiveChatCount after deleting placeholder = %d, want 2", got)
+	}
+	if got := rt.RunningCount(); got != 2 {
+		t.Errorf("RunningCount after deleting placeholder = %d, want 2", got)
+	}
+
+	rt.Delete("s1")
+	if got := rt.ActiveChatCount(); got != 1 {
+		t.Errorf("ActiveChatCount after deleting one chat = %d, want 1", got)
+	}
+	if got := rt.RunningCount(); got != 1 {
+		t.Errorf("RunningCount after deleting one chat = %d, want 1", got)
+	}
+}
+
+// TestRuntimeState_CompletedChatCountStartsAtZeroAndAccumulatesAtomically 验证已结束计数
+// 从 0 开始、并发 MarkChatCompleted 不丢失、且新实例重新从 0 开始。
+func TestRuntimeState_CompletedChatCountStartsAtZeroAndAccumulatesAtomically(t *testing.T) {
+	rt := NewRuntimeState()
+	if got := rt.CompletedChatCount(); got != 0 {
+		t.Fatalf("new state CompletedChatCount = %d, want 0", got)
+	}
+
+	const n = 32
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rt.MarkChatCompleted()
+		}()
+	}
+	wg.Wait()
+	if got := rt.CompletedChatCount(); got != n {
+		t.Errorf("CompletedChatCount after %d concurrent marks = %d, want %d", n, got, n)
+	}
+
+	if got := NewRuntimeState().CompletedChatCount(); got != 0 {
+		t.Errorf("fresh RuntimeState CompletedChatCount = %d, want 0", got)
+	}
+}

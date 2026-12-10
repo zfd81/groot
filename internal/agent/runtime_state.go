@@ -4,9 +4,21 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zfd81/groot/internal/memory"
+)
+
+// ActiveChatKind 活跃条目的请求类别：只有对话类别参与 ActiveChatCount（处理中对话），
+// 会话删除占位等其他类别仍计入 RunningCount（健康检查与会话互斥沿用原语义）。
+type ActiveChatKind uint8
+
+const (
+	// ActiveChatKindChat 顶层 /chat/completions 对话请求
+	ActiveChatKindChat ActiveChatKind = iota
+	// ActiveChatKindDeletePlaceholder 会话删除期间用于阻止并发续聊的临时占位
+	ActiveChatKindDeletePlaceholder
 )
 
 // ActiveChat 活跃对话状态
@@ -25,11 +37,12 @@ import (
 // `json:"-"` 让 mu 不出现在 JSON 输出中（RWMutex 本身没有导出字段，encoding/json
 // 默认也会跳过，但显式写明更清晰）。
 type ActiveChat struct {
-	SessionID string        `json:"session_id"`
-	ChatID    string        `json:"chat_id"`
-	Status    string        `json:"status"` // running, cancelled, completed
-	Progress  *ChatProgress `json:"progress"`
-	StartTime time.Time     `json:"start_time"`
+	SessionID string         `json:"session_id"`
+	ChatID    string         `json:"chat_id"`
+	Status    string         `json:"status"` // running, cancelled, completed
+	Progress  *ChatProgress  `json:"progress"`
+	StartTime time.Time      `json:"start_time"`
+	Kind      ActiveChatKind `json:"kind"`
 
 	mu sync.RWMutex `json:"-"`
 
@@ -79,6 +92,10 @@ type ChatResult struct {
 // RuntimeState 运行时状态管理器
 type RuntimeState struct {
 	activeChats sync.Map // session_id -> *ActiveChat
+
+	// completedChats 统计当前进程启动以来已执行结束的顶层对话请求数；
+	// 由 Executor.Execute 的统一退出路径每次调用恰好 +1，进程重启后自然归零。
+	completedChats atomic.Int64
 }
 
 // NewRuntimeState 创建 Runtime State
@@ -86,11 +103,16 @@ func NewRuntimeState() *RuntimeState {
 	return &RuntimeState{}
 }
 
-// Register 注册活跃对话（原子操作，防止并发冲突）
+// Register 注册活跃的顶层对话（原子操作，防止并发冲突），等价于 RegisterKind(..., ActiveChatKindChat)。
+func (r *RuntimeState) Register(parentCtx context.Context, sessionID, chatID string) (*ActiveChat, error) {
+	return r.RegisterKind(parentCtx, sessionID, chatID, ActiveChatKindChat)
+}
+
+// RegisterKind 按请求类别注册活跃条目（原子操作，防止并发冲突）。
 //
 // 会从 parentCtx 派生一个可取消的子上下文挂到 ActiveChat 上：父上下文取消
 // （如请求断开）或外部调用 Cancel 都会让执行器收到取消信号。
-func (r *RuntimeState) Register(parentCtx context.Context, sessionID, chatID string) (*ActiveChat, error) {
+func (r *RuntimeState) RegisterKind(parentCtx context.Context, sessionID, chatID string, kind ActiveChatKind) (*ActiveChat, error) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	chat := &ActiveChat{
 		SessionID: sessionID,
@@ -98,6 +120,7 @@ func (r *RuntimeState) Register(parentCtx context.Context, sessionID, chatID str
 		Status:    "running",
 		Progress:  &ChatProgress{},
 		StartTime: time.Now(),
+		Kind:      kind,
 		ctx:       ctx,
 		cancel:    cancel,
 		done:      make(chan struct{}),
@@ -222,7 +245,7 @@ func (r *RuntimeState) IsRunning(sessionID string) bool {
 	return ok
 }
 
-// RunningCount 返回当前活跃对话数量
+// RunningCount 返回当前活跃条目数量（含会话删除占位），保留健康检查与会话互斥的原语义。
 func (r *RuntimeState) RunningCount() int {
 	count := 0
 	r.activeChats.Range(func(_, _ interface{}) bool {
@@ -230,6 +253,30 @@ func (r *RuntimeState) RunningCount() int {
 		return true
 	})
 	return count
+}
+
+// ActiveChatCount 返回处理中的顶层对话数量：只统计 ActiveChatKindChat 类别，
+// 会话删除占位等其他类别不计入。
+func (r *RuntimeState) ActiveChatCount() int {
+	count := 0
+	r.activeChats.Range(func(_, v interface{}) bool {
+		if v.(*ActiveChat).Kind == ActiveChatKindChat {
+			count++
+		}
+		return true
+	})
+	return count
+}
+
+// CompletedChatCount 返回当前进程启动以来已执行结束的顶层对话请求数。
+func (r *RuntimeState) CompletedChatCount() int64 {
+	return r.completedChats.Load()
+}
+
+// MarkChatCompleted 把已结束对话计数 +1。仅由 Executor.Execute 的统一退出路径调用，
+// 每次顶层执行恰好调用一次；子 Agent 委派与工具调用不调用。
+func (r *RuntimeState) MarkChatCompleted() {
+	r.completedChats.Add(1)
 }
 
 // AddDelegatedAgent 标记一个被委派执行正在运行；不存在 active chat 时是 no-op。

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -15,13 +16,58 @@ import (
 	"time"
 )
 
+// TestRealLocalSnapshotIntegration composes the real sampler with LocalSampler
+// on demand: no collector loop, no metric repository. First CPU is unknown,
+// the next request after the cache window yields a finite percentage, and the
+// RSS is exactly this worker process's resident bytes.
+func TestRealLocalSnapshotIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real OS local snapshot integration")
+	}
+	local := NewLocalSampler(newRealGopsutilSampler(), HostIdentity{HostID: "test-host", Hostname: "test-host"},
+		func() string { return "test-reg-id" }, os.Getpid, fixedChatStats{active: 1, completed: 2})
+	first, err := local.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("first local Snapshot(): %v", err)
+	}
+	if first.RegID != "test-reg-id" || first.HostID != "test-host" || first.SampledAt == 0 {
+		t.Fatalf("identity/timestamp = %+v, want present", first)
+	}
+	if first.CPUUsagePercent != nil {
+		t.Fatalf("first CPU = %v, want unknown", *first.CPUUsagePercent)
+	}
+	if first.CPUCores == nil || *first.CPUCores <= 0 || first.MemoryTotalBytes == nil || *first.MemoryTotalBytes == 0 {
+		t.Fatalf("host metrics = %+v, want known cores and memory", first)
+	}
+	if first.ProcessRSSBytes == nil || *first.ProcessRSSBytes == 0 {
+		t.Fatalf("worker RSS = %v, want > 0", first.ProcessRSSBytes)
+	}
+	if first.ActiveChats != 1 || first.CompletedChats != 2 {
+		t.Fatalf("chat counts = (%d, %d), want (1, 2)", first.ActiveChats, first.CompletedChats)
+	}
+	// Darwin CPU counters advance in scheduler ticks; allow real time to pass
+	// well beyond the 500ms cache window instead of asserting on a fixed load.
+	time.Sleep(1200 * time.Millisecond)
+	second, err := local.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("second local Snapshot(): %v", err)
+	}
+	if second.CPUUsagePercent == nil || math.IsNaN(*second.CPUUsagePercent) ||
+		*second.CPUUsagePercent < 0 || *second.CPUUsagePercent > 100 {
+		t.Fatalf("second CPU = %v, want finite 0..100", second.CPUUsagePercent)
+	}
+	if second.SampledAt <= first.SampledAt {
+		t.Fatalf("second SampledAt = %d, want later than first %d", second.SampledAt, first.SampledAt)
+	}
+}
+
 func TestRealSystemMetricCrossValidation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real OS metric validation")
 	}
 	ctx := context.Background()
-	sampler := NewGopsutilSampler()
-	hostSampler := sampler.(*gopsutilSampler)
+	sampler := newRealGopsutilSampler()
+	hostSampler := sampler
 
 	memBytes := parseUintCommand(t, "sysctl", "-n", "hw.memsize")
 	logicalCPUs := parseUintCommand(t, "sysctl", "-n", "hw.logicalcpu")

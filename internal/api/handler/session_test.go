@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,11 @@ import (
 	"github.com/cloudwego/hertz/pkg/route/param"
 
 	"github.com/zfd81/groot/internal/agent"
+	"github.com/zfd81/groot/internal/db"
+	"github.com/zfd81/groot/internal/logger"
 	"github.com/zfd81/groot/internal/memory"
+	"github.com/zfd81/groot/internal/repo"
+	"github.com/zfd81/groot/internal/repo/memorydb"
 )
 
 // setIdentity 模拟 auth/identity 中间件向 RequestContext 注入的调用者身份。
@@ -848,5 +853,84 @@ func TestGetSession_IncludesTitle(t *testing.T) {
 	}
 	if resp.Session.Title != "我的标题" {
 		t.Fatalf("session.title = %q, want %q", resp.Session.Title, "我的标题")
+	}
+}
+
+type placeholderObservedRepo struct {
+	repo.MemoryRepo
+	runtime  *agent.RuntimeState
+	observed chan struct{}
+}
+
+func (r *placeholderObservedRepo) DeleteSession(ctx context.Context, sessionID string) error {
+	active, ok := r.runtime.Get(sessionID)
+	if !ok || active.Kind != agent.ActiveChatKindDeletePlaceholder {
+		return fmt.Errorf("delete reached persistence without a registered delete placeholder")
+	}
+	if got := r.runtime.ActiveChatCount(); got != 1 {
+		return fmt.Errorf("ActiveChatCount during placeholder = %d, want only unrelated chat", got)
+	}
+	if got := r.runtime.CompletedChatCount(); got != 0 {
+		return fmt.Errorf("CompletedChatCount during placeholder = %d, want 0", got)
+	}
+	if got := r.runtime.RunningCount(); got != 2 {
+		return fmt.Errorf("RunningCount during placeholder = %d, want unrelated chat and placeholder", got)
+	}
+	close(r.observed)
+	return r.MemoryRepo.DeleteSession(ctx, sessionID)
+}
+
+// TestDeleteSession_PlaceholderDoesNotAffectChatCounters 验证会话删除流程的占位注册
+// 不计入处理中对话，也不触碰已结束计数；占位仍属于 RunningCount。
+func TestDeleteSession_PlaceholderDoesNotAffectChatCounters(t *testing.T) {
+	sqlxDB, dialect, err := db.Open(nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { sqlxDB.Close() })
+	rt := agent.NewRuntimeState()
+	repo := &placeholderObservedRepo{
+		MemoryRepo: memorydb.New(sqlxDB, dialect),
+		runtime:    rt,
+		observed:   make(chan struct{}),
+	}
+	mem := memory.NewManager(logger.NewNop(), repo)
+	createSessionWithChat(t, mem, "s1", "crm", "u1")
+	createSessionWithChat(t, mem, "s2", "crm", "u1")
+
+	// 一个与本流程无关的活跃对话，删除其他会话不应影响它
+	if _, err := rt.Register(context.Background(), "other", "c-other"); err != nil {
+		t.Fatalf("Register other chat: %v", err)
+	}
+	t.Cleanup(func() { rt.Delete("other") })
+
+	activeBefore := rt.ActiveChatCount()
+	completedBefore := rt.CompletedChatCount()
+	runningBefore := rt.RunningCount()
+
+	h := NewSessionHandler(mem, rt, &fakeCanceller{res: agent.CancelNotRunning, alive: false})
+	rc := newDeleteContext("s1")
+	setIdentity(rc, "svc", "crm", "u1")
+	h.DeleteSession(context.Background(), rc)
+
+	select {
+	case <-repo.observed:
+	default:
+		t.Fatal("delete did not reach the real persistence boundary while its placeholder was registered")
+	}
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("expected 200, got %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	if got := rt.ActiveChatCount(); got != activeBefore {
+		t.Errorf("ActiveChatCount = %d, want %d (delete placeholder must not count)", got, activeBefore)
+	}
+	if got := rt.CompletedChatCount(); got != completedBefore {
+		t.Errorf("CompletedChatCount = %d, want %d (delete flow must not mark completion)", got, completedBefore)
+	}
+	if got := rt.RunningCount(); got != runningBefore {
+		t.Errorf("RunningCount = %d, want %d (placeholder cleaned up)", got, runningBefore)
+	}
+	if _, ok := rt.Get("s1"); ok {
+		t.Error("delete placeholder should be cleaned up after DeleteSession")
 	}
 }

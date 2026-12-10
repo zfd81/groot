@@ -1113,3 +1113,91 @@ func TestChat_NonStreamModelIsResolvedModel(t *testing.T) {
 		}
 	})
 }
+
+// activeDuringExecutor 包装 fakeChatExecutor，在 Execute 进入时采样一次 RuntimeState，
+// 用于断言 handler 已在执行前注册活跃对话。
+type activeDuringExecutor struct {
+	*fakeChatExecutor
+	rt            *agent.RuntimeState
+	activeAtStart int
+}
+
+func (f *activeDuringExecutor) Execute(ctx context.Context, sessionID string, task *agent.Task, events agent.EventWriter) {
+	f.activeAtStart = f.rt.ActiveChatCount()
+	f.fakeChatExecutor.Execute(ctx, sessionID, task, events)
+}
+
+// TestChatHandler_ActiveChatCountAroundExecution 验证 handler 在执行前注册对话类别条目
+// （ActiveChatCount 为 1），handler 清理后归零；未进入执行的请求不改变已结束计数。
+func TestChatHandler_ActiveChatCountAroundExecution(t *testing.T) {
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+	wrapped := &activeDuringExecutor{fakeChatExecutor: env.exec, rt: env.rt}
+	env.h.agentExecutor = wrapped
+
+	rc := newChatPostContext(simpleChatBody(""))
+	setIdentity(rc, "web", "", "")
+	env.h.Handle(context.Background(), rc)
+
+	if got := rc.Response.StatusCode(); got != 200 {
+		t.Fatalf("期望 200，实际 %d body=%s", got, rc.Response.Body())
+	}
+	if wrapped.activeAtStart != 1 {
+		t.Errorf("执行期间 ActiveChatCount = %d, 期望 1", wrapped.activeAtStart)
+	}
+	if got := env.rt.ActiveChatCount(); got != 0 {
+		t.Errorf("handler 清理后 ActiveChatCount = %d, 期望 0", got)
+	}
+	if got := env.rt.CompletedChatCount(); got != 0 {
+		t.Errorf("替身执行器不触碰已结束计数, CompletedChatCount = %d, 期望 0", got)
+	}
+}
+
+// TestChatHandler_PreExecutionFailuresDoNotChangeChatCounters 验证校验失败、并发冲突等
+// 未进入 Executor.Execute 的请求不影响处理中与已结束计数。
+func TestChatHandler_PreExecutionFailuresDoNotChangeChatCounters(t *testing.T) {
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+
+	// 并发冲突：会话已有活跃对话 → 409
+	const sid = "sess_counter_busy"
+	if err := env.mem.CreateSession(sid, "", "", ""); err != nil {
+		t.Fatalf("创建会话失败: %v", err)
+	}
+	if _, err := env.rt.Register(context.Background(), sid, "chat_running"); err != nil {
+		t.Fatalf("注册活跃对话失败: %v", err)
+	}
+	if got := env.rt.ActiveChatCount(); got != 1 {
+		t.Fatalf("预置活跃对话后 ActiveChatCount = %d, 期望 1", got)
+	}
+
+	rc := newChatPostContext(simpleChatBody(`"session_id":"` + sid + `"`))
+	setIdentity(rc, "web", "", "")
+	env.h.Handle(context.Background(), rc)
+	if got := rc.Response.StatusCode(); got != 409 {
+		t.Fatalf("期望 409，实际 %d body=%s", got, rc.Response.Body())
+	}
+	if got := env.rt.ActiveChatCount(); got != 1 {
+		t.Errorf("并发冲突后 ActiveChatCount = %d, 期望仍为 1", got)
+	}
+	if got := env.rt.CompletedChatCount(); got != 0 {
+		t.Errorf("并发冲突后 CompletedChatCount = %d, 期望 0", got)
+	}
+	env.rt.Delete(sid)
+
+	// 校验失败：缺少用户身份 → 400
+	rc2 := newChatPostContext(simpleChatBody(""))
+	rc2.Set("caller", "svc")
+	rc2.Set("tenant_id", "crm")
+	env.h.Handle(context.Background(), rc2)
+	if got := rc2.Response.StatusCode(); got != 400 {
+		t.Fatalf("期望 400，实际 %d body=%s", got, rc2.Response.Body())
+	}
+	if got := env.rt.ActiveChatCount(); got != 0 {
+		t.Errorf("校验失败后 ActiveChatCount = %d, 期望 0", got)
+	}
+	if got := env.rt.CompletedChatCount(); got != 0 {
+		t.Errorf("校验失败后 CompletedChatCount = %d, 期望 0", got)
+	}
+	if calls, _, _ := env.exec.snapshot(); calls != 0 {
+		t.Errorf("未进入执行的请求不应调用执行器, 实际 %d 次", calls)
+	}
+}

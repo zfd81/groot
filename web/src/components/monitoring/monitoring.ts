@@ -20,7 +20,7 @@ export interface PollingController {
 export function createPollingController(
   load: () => Promise<void>,
   {
-    intervalMs = 5000,
+    intervalMs = 3000,
     isDocumentVisible = () => document.visibilityState !== 'hidden',
     setTimeout: schedule = globalThis.setTimeout,
     clearTimeout: cancel = globalThis.clearTimeout,
@@ -118,17 +118,15 @@ export function instanceMetricsUnavailable(metrics: MonitoringInstance['metrics'
 
 export function instanceSamplePresentation(
   metrics: MonitoringInstance['metrics'],
-  formatTime: (timestamp: number) => string,
   statusLabel: string = metrics.status,
-  sampledAt: string = `sampled at ${formatTime(metrics.sampled_at)}`,
 ) {
   const unavailable = instanceMetricsUnavailable(metrics)
   return {
     rss: unavailable ? '—' : formatBytes(metrics.process_rss_bytes) ?? '—',
     memoryPercent: unavailable ? '—' : formatPercent(metrics.memory_percent) ?? '—',
+    activeChats: unavailable || metrics.active_chats === null ? '—' : String(metrics.active_chats),
+    completedChats: unavailable || metrics.completed_chats === null ? '—' : String(metrics.completed_chats),
     statusLabel,
-    sampledAt: metrics.status === 'stale' ? sampledAt : null,
-    showStaleWarning: metrics.status === 'stale',
   }
 }
 

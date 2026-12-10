@@ -16,7 +16,7 @@ const refreshing = ref(false)
 const refreshFailed = ref(false)
 const initialFailed = ref(false)
 
-const controller = createPollingController(load, { intervalMs: 5000 })
+const controller = createPollingController(load, { intervalMs: 3000 })
 
 async function load() {
   const generation = controller.generation
@@ -77,11 +77,6 @@ function formatTime(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString(locale.value === 'zh-cn' ? 'zh-CN' : 'en-US', { hour12: false })
 }
 
-function sampleLabel(status: MonitoringStatus, sampledAt: number): string {
-  if (status === 'unavailable') return t('monitoring.noData')
-  return t('monitoring.sampledAt', { time: formatTime(sampledAt) })
-}
-
 function hostName(host: MonitoringHost): string {
   return host.host_id === '__pending__' ? t('monitoring.pendingHost') : host.hostname
 }
@@ -98,16 +93,11 @@ function hostMetricsUnavailable(metrics: MonitoringHost['metrics']): boolean {
 }
 
 function statusLabel(status: MonitoringStatus): string {
-  return status === 'fresh' ? t('monitoring.fresh') : status === 'stale' ? t('monitoring.stale') : t('monitoring.unavailable')
+  return status === 'fresh' ? t('monitoring.fresh') : t('monitoring.unavailable')
 }
 
 function instanceSample(metrics: MonitoringInstance['metrics']) {
-  return instanceSamplePresentation(
-    metrics,
-    formatTime,
-    statusLabel(metrics.status),
-    sampleLabel(metrics.status, metrics.sampled_at),
-  )
+  return instanceSamplePresentation(metrics, statusLabel(metrics.status))
 }
 
 function bytes(bytes: number | null): string {
@@ -184,13 +174,7 @@ function meterValue(value: number | null, status: MonitoringStatus): number {
           <h3 :title="hostName(host)">{{ hostName(host) }}</h3>
           <span class="instance-count">{{ t('monitoring.instanceCount', { n: host.instance_count }) }}</span>
         </header>
-        <p
-          v-if="host.metrics.status === 'stale'"
-          class="sample-status stale"
-        >
-          {{ sampleLabel(host.metrics.status, host.metrics.sampled_at) }}
-        </p>
-        <p v-else-if="host.metrics.status === 'unavailable'" class="sample-status">
+        <p v-if="host.metrics.status === 'unavailable'" class="sample-status">
           {{ t('monitoring.noData') }}
         </p>
         <div class="host-metrics">
@@ -241,6 +225,8 @@ function meterValue(value: number | null, status: MonitoringStatus): number {
                 <th>PID</th>
                 <th>{{ t('monitoring.rss') }}</th>
                 <th>{{ t('monitoring.memoryPercent') }}</th>
+                <th :title="t('monitoring.activeChatsHelp')">{{ t('monitoring.activeChats') }}</th>
+                <th :title="t('monitoring.completedChatsHelp')">{{ t('monitoring.completedChats') }}</th>
                 <th>{{ t('monitoring.status') }}</th>
               </tr>
             </thead>
@@ -257,11 +243,10 @@ function meterValue(value: number | null, status: MonitoringStatus): number {
                 <td>{{ instance.pid }}</td>
                 <td>{{ sample.rss }}</td>
                 <td>{{ sample.memoryPercent }}</td>
-                <td :class="{ 'stale-text': sample.showStaleWarning }">
+                <td>{{ sample.activeChats }}</td>
+                <td>{{ sample.completedChats }}</td>
+                <td>
                   <div>{{ sample.statusLabel }}</div>
-                  <div v-if="sample.showStaleWarning" class="sample-time">
-                    {{ sample.sampledAt }}
-                  </div>
                 </td>
                 </template>
               </tr>
@@ -394,14 +379,6 @@ function meterValue(value: number | null, status: MonitoringStatus): number {
   margin: 8px 0 0;
   color: var(--el-text-color-secondary);
   font-size: 0.78em;
-}
-.stale,
-.stale-text {
-  color: var(--el-color-warning);
-}
-.sample-time {
-  margin-top: 4px;
-  font-size: 0.9em;
 }
 .host-metrics {
   display: grid;

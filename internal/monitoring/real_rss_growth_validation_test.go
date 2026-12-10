@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,4 +120,18 @@ func main() {
 	case <-time.After(3 * time.Second):
 		t.Fatal("helper did not exit after stdin close")
 	}
+}
+
+// commandRSS is the independent ps reference for this process's resident bytes.
+func commandRSS(t *testing.T, pid string) uint64 {
+	t.Helper()
+	output, err := exec.Command("ps", "-p", pid, "-o", "rss=").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages, err := strconv.ParseUint(strings.TrimSpace(string(output)), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pages * 1024
 }

@@ -96,7 +96,7 @@ function setup({ visible = true } = {}) {
       }
     },
     {
-      intervalMs: 5000,
+      intervalMs: 3000,
       isDocumentVisible: () => isVisible,
       setTimeout: timers.setTimeout,
       clearTimeout: timers.clearTimeout,
@@ -130,7 +130,7 @@ test('start loads immediately, then polls once per interval', async () => {
   env.calls[0]!.resolve({ id: 1 })
   await env.calls[0]!.promise
   await Promise.resolve()
-  env.timers.tick(4999)
+  env.timers.tick(2999)
   equal(env.calls.length, 1)
   env.timers.tick(1)
   equal(env.calls.length, 2)
@@ -140,12 +140,12 @@ test('start loads immediately, then polls once per interval', async () => {
 test('an in-flight load prevents overlapping polls and schedules from settlement', async () => {
   const env = setup()
   env.controller.start()
-  env.timers.tick(15000)
+  env.timers.tick(9000)
   equal(env.calls.length, 1)
   env.calls[0]!.resolve('snapshot')
   await env.calls[0]!.promise
   await Promise.resolve()
-  env.timers.tick(4999)
+  env.timers.tick(2999)
   equal(env.calls.length, 1)
   env.timers.tick(1)
   equal(env.calls.length, 2)
@@ -177,7 +177,7 @@ test('hidden documents pause and visibility restores immediate refresh and polli
   env.calls[0]!.resolve('snapshot')
   await env.calls[0]!.promise
   await Promise.resolve()
-  env.timers.tick(10000)
+  env.timers.tick(9000)
   equal(env.calls.length, 2)
   env.calls[1]!.resolve('background')
   await env.calls[1]!.promise
@@ -255,7 +255,7 @@ test('a rejected auto refresh does not escape and retries on schedule', async ()
   await Promise.resolve()
   await Promise.resolve()
   equal(env.error?.message, 'offline')
-  env.timers.tick(5000)
+  env.timers.tick(3000)
   equal(env.calls.length, 2)
   env.calls[1]!.reject(new Error('still offline'))
   await Promise.resolve()
@@ -317,7 +317,7 @@ test('old settlement cannot clear a newer physical request lock or reapply stale
   await refresh
   await Promise.resolve()
   equal(env.snapshot, 'current')
-  env.timers.tick(4999)
+  env.timers.tick(2999)
   equal(env.calls.length, 2)
   env.timers.tick(1)
   equal(env.calls.length, 3)
@@ -366,30 +366,71 @@ export function monitoringNullableContract(overview: MonitoringOverview): string
 }
 
 test('NULL RSS instance availability depends only on status and preserves sample presentation', () => {
-  const formatTime = (timestamp: number) => `time-${timestamp}`
-  const sampledTime = formatTime(1799999998000)
-  for (const status of ['fresh', 'stale'] as const) {
-    const metrics: MonitoringInstance['metrics'] = {
-      status,
-      sampled_at: 1799999998000,
-      process_rss_bytes: null,
-      memory_percent: null,
-    }
-    equal(instanceMetricsUnavailable(metrics), false)
-    deepEqual(instanceSamplePresentation(metrics, formatTime), {
-      rss: '—',
-      memoryPercent: '—',
-      statusLabel: status,
-      sampledAt: status === 'stale' ? `sampled at ${sampledTime}` : null,
-      showStaleWarning: status === 'stale',
-    })
+  const metrics: MonitoringInstance['metrics'] = {
+    status: 'fresh',
+    sampled_at: 1799999998000,
+    process_rss_bytes: null,
+    memory_percent: null,
+    active_chats: null,
+    completed_chats: null,
   }
+  equal(instanceMetricsUnavailable(metrics), false)
+  deepEqual(instanceSamplePresentation(metrics), {
+    rss: '—',
+    memoryPercent: '—',
+    activeChats: '—',
+    completedChats: '—',
+    statusLabel: 'fresh',
+  })
   equal(instanceMetricsUnavailable({
     status: 'unavailable',
     sampled_at: 1799999998000,
     process_rss_bytes: 1024,
     memory_percent: 1,
+    active_chats: 0,
+    completed_chats: 0,
   }), true)
+})
+
+test('instanceSamplePresentation shows numeric zero and positive chat counts as visible strings', () => {
+  const zeroMetrics: MonitoringInstance['metrics'] = {
+    status: 'fresh',
+    sampled_at: 1799999998000,
+    process_rss_bytes: 1024 * 1024 * 180,
+    memory_percent: 1.2,
+    active_chats: 0,
+    completed_chats: 0,
+  }
+  const zeroSample = instanceSamplePresentation(zeroMetrics)
+  equal(zeroSample.activeChats, '0', 'zero active chats must display as 0, not —')
+  equal(zeroSample.completedChats, '0', 'zero completed chats must display as 0, not —')
+  equal(zeroSample.rss, '180.0 MB', 'RSS formatting preserved')
+  equal(zeroSample.memoryPercent, '1.2%', 'memory percent formatting preserved')
+
+  const positiveMetrics: MonitoringInstance['metrics'] = {
+    ...zeroMetrics,
+    active_chats: 3,
+    completed_chats: 137,
+  }
+  const positiveSample = instanceSamplePresentation(positiveMetrics)
+  equal(positiveSample.activeChats, '3')
+  equal(positiveSample.completedChats, '137')
+})
+
+test('unavailable instances show — for chat counts regardless of backend values', () => {
+  const unavailableMetrics: MonitoringInstance['metrics'] = {
+    status: 'unavailable',
+    sampled_at: 1799999998000,
+    process_rss_bytes: 1024,
+    memory_percent: 1,
+    active_chats: 5,
+    completed_chats: 100,
+  }
+  const sample = instanceSamplePresentation(unavailableMetrics)
+  equal(sample.activeChats, '—', 'unavailable must mask active chats')
+  equal(sample.completedChats, '—', 'unavailable must mask completed chats')
+  equal(sample.rss, '—')
+  equal(sample.memoryPercent, '—')
 })
 
 
@@ -549,6 +590,272 @@ test('monitoring dialog height follows only the viewport and scrolls overflowing
   equal(/\.monitoring-body\s*\{[^}]*overflow-y:\s*auto/.test(source), true, 'body owns vertical scrolling')
   equal(/@media \(max-width: 760px\)[\s\S]*\.monitoring-dialog\s*\{[^}]*margin:\s*16px\s+auto/.test(source), true, 'narrow screens must have equal 16px margins')
   equal(/@media \(max-width: 760px\)[\s\S]*\.monitoring-dialog\s*\{[^}]*height:\s*calc\(100dvh\s*-\s*32px\)/.test(source), true)
+})
+
+test('MonitoringModal uses a 3000ms polling interval', () => {
+  const source = monitoringDialogSource
+  equal(/intervalMs:\s*3000/.test(source), true, 'MonitoringModal must explicitly pass intervalMs: 3000')
+})
+
+test('MonitoringModal column headers match the required chat-count table', () => {
+  const source = monitoringDialogSource
+  const headMatch = source.match(/<thead>([\s\S]*?)<\/thead>/)
+  if (!headMatch) throw new Error('MonitoringModal must render a thead')
+  const headers = [...headMatch[1]!.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => m[1]!.trim())
+  const expected = [
+    "{{ t('monitoring.instance') }}",
+    "{{ t('monitoring.role') }}",
+    'PID',
+    "{{ t('monitoring.rss') }}",
+    "{{ t('monitoring.memoryPercent') }}",
+    "{{ t('monitoring.activeChats') }}",
+    "{{ t('monitoring.completedChats') }}",
+    "{{ t('monitoring.status') }}",
+  ]
+  deepEqual(headers, expected, 'column order must be 实例|角色|PID|RSS|占总内存|处理中|已结束|状态')
+})
+
+test('MonitoringModal renders chat count cells and no stale-warning branch', () => {
+  const source = monitoringDialogSource
+  equal(/sample\.activeChats/.test(source), true, 'template must render active chat count')
+  equal(/sample\.completedChats/.test(source), true, 'template must render completed chat count')
+  equal(/showStaleWarning/.test(source), false, 'stale-warning branch must be removed from template')
+  equal(/monitoring\.stale/.test(source), false, 'stale i18n label must not be referenced')
+})
+
+test('monitoring auto-refresh copy reflects a 3 second cadence in zh-cn and en', async () => {
+  const { default: zh } = await import('../../i18n/messages/zh-cn.ts')
+  const { default: en } = await import('../../i18n/messages/en.ts')
+  equal(zh.monitoring.autoRefresh.includes('3'), true, `zh autoRefresh should mention 3 seconds, got: ${zh.monitoring.autoRefresh}`)
+  equal(en.monitoring.autoRefresh.includes('3'), true, `en autoRefresh should mention 3 seconds, got: ${en.monitoring.autoRefresh}`)
+  equal(zh.monitoring.description.includes('3'), true, `zh description should mention 3 seconds, got: ${zh.monitoring.description}`)
+  equal(en.monitoring.description.includes('3'), true, `en description should mention 3 seconds, got: ${en.monitoring.description}`)
+})
+
+test('monitoring i18n exposes active/completed chat labels with dialogue-specific help', async () => {
+  const { default: zh } = await import('../../i18n/messages/zh-cn.ts')
+  const { default: en } = await import('../../i18n/messages/en.ts')
+  equal(zh.monitoring.activeChats, '处理中')
+  equal(zh.monitoring.completedChats, '已结束')
+  equal(typeof zh.monitoring.activeChatsHelp, 'string')
+  equal(typeof zh.monitoring.completedChatsHelp, 'string')
+  equal(zh.monitoring.completedChatsHelp.includes('成功'), true, 'completed help must mention success')
+  equal(zh.monitoring.completedChatsHelp.includes('失败'), true, 'completed help must mention failure')
+  equal(zh.monitoring.completedChatsHelp.includes('取消'), true, 'completed help must mention cancellation')
+  equal(typeof en.monitoring.activeChats, 'string')
+  equal(typeof en.monitoring.completedChats, 'string')
+  equal(typeof en.monitoring.activeChatsHelp, 'string')
+  equal(typeof en.monitoring.completedChatsHelp, 'string')
+  equal(en.monitoring.completedChatsHelp.toLowerCase().includes('success'), true)
+  equal(en.monitoring.completedChatsHelp.toLowerCase().includes('fail'), true)
+  equal(en.monitoring.completedChatsHelp.toLowerCase().includes('cancel'), true)
+})
+
+test('monitoring status i18n maps fresh to normal and unavailable to query failed', async () => {
+  const { default: zh } = await import('../../i18n/messages/zh-cn.ts')
+  const { default: en } = await import('../../i18n/messages/en.ts')
+  equal(zh.monitoring.fresh, '正常')
+  equal(zh.monitoring.unavailable, '查询失败')
+  equal(en.monitoring.fresh.toLowerCase(), 'normal')
+  equal(en.monitoring.unavailable.toLowerCase(), 'query failed')
+  equal('stale' in zh.monitoring, false, 'zh monitoring.stale must be removed')
+  equal('stale' in en.monitoring, false, 'en monitoring.stale must be removed')
+})
+
+interface MonitoringSsrFixtureOptions {
+  refreshFailed?: boolean
+  lastSuccessAt?: number | null
+  lastUpdated?: string
+}
+
+async function renderMonitoringDialogSsr(options: MonitoringSsrFixtureOptions = {}) {
+  const emptyComponent = defineComponent({ render: () => Vue.createVNode('div') })
+  const elIcon = defineComponent({
+    setup: (_props, { slots }) => () => Vue.createVNode('i', null, slots.default?.()),
+  })
+  const elDialog = defineComponent({
+    inheritAttrs: false,
+    setup: (_props, { slots }) => () => Vue.createVNode('div', { class: 'el-dialog-stub' }, slots.default?.()),
+  })
+
+  const formatTime = (timestamp: number) => new Date(timestamp).toISOString().slice(11, 19)
+  const sample: MonitoringOverview = {
+    self: 'reg-1',
+    server_time: 1799999999000,
+    hosts: [
+      {
+        host_id: 'host-1',
+        hostname: 'alpha',
+        current: true,
+        instance_count: 2,
+        metrics: {
+          status: 'fresh',
+          sampled_at: 1799999998000,
+          cpu_usage_percent: 5,
+          cpu_cores: 4,
+          memory_total_bytes: 8 * 1024 * 1024 * 1024,
+          memory_used_bytes: 4 * 1024 * 1024 * 1024,
+          memory_usage_percent: 50,
+          reporter_reg_id: 'reg-1',
+        },
+        instances: [
+          {
+            reg_id: 'reg-1',
+            host_id: 'host-1',
+            address: '127.0.0.1:8080',
+            role: 'leader',
+            pid: 4242,
+            current: true,
+            metrics: {
+              status: 'fresh',
+              sampled_at: 1799999998000,
+              process_rss_bytes: 180 * 1024 * 1024,
+              memory_percent: 2.2,
+              active_chats: 3,
+              completed_chats: 137,
+            },
+          },
+          {
+            reg_id: 'reg-2',
+            host_id: 'host-1',
+            address: '127.0.0.1:8081',
+            role: 'follower',
+            pid: 4343,
+            current: false,
+            metrics: {
+              status: 'unavailable',
+              sampled_at: 1799999998000,
+              process_rss_bytes: null,
+              memory_percent: null,
+              active_chats: null,
+              completed_chats: null,
+            },
+          },
+        ],
+      },
+    ],
+  }
+
+  const zhKeys: Record<string, string> = {
+    'monitoring.title': '资源监控',
+    'monitoring.description': '每 3 秒更新一次，仅显示当前状态',
+    'monitoring.autoRefresh': '自动刷新 · 3 秒',
+    'monitoring.refresh': '刷新监控数据',
+    'monitoring.close': '关闭资源监控',
+    'monitoring.refreshFailed': '刷新失败，当前展示的是上次数据',
+    'monitoring.loading': '正在加载监控数据',
+    'monitoring.loadFailed': '监控数据加载失败，请重试',
+    'monitoring.retry': '重试',
+    'monitoring.empty': '暂无主机或实例',
+    'monitoring.currentHost': '当前主机',
+    'monitoring.instanceCount': '{n} 个实例',
+    'monitoring.currentInstance': '当前实例',
+    'monitoring.cpuUsage': 'CPU 使用率',
+    'monitoring.memoryUsage': '内存使用率',
+    'monitoring.cpuCores': '{n} 核',
+    'monitoring.memoryUsedTotal': '已用 {used} / {total}',
+    'monitoring.cpuMeter': '{host} CPU 使用率',
+    'monitoring.memoryMeter': '{host} 内存使用率',
+    'monitoring.noData': '暂无数据',
+    'monitoring.instance': '实例',
+    'monitoring.role': '角色',
+    'monitoring.rss': '内存 (RSS)',
+    'monitoring.memoryPercent': '占总内存',
+    'monitoring.activeChats': '处理中',
+    'monitoring.completedChats': '已结束',
+    'monitoring.activeChatsHelp': '处理中对话',
+    'monitoring.completedChatsHelp': '已结束对话（含成功、失败、取消）',
+    'monitoring.status': '状态',
+    'monitoring.fresh': '正常',
+    'monitoring.unavailable': '查询失败',
+    'monitoring.updatedAt': '{time} 更新',
+    'monitoring.pendingHost': '主机归属待确认',
+  }
+  const t = (key: string, params: Record<string, unknown> = {}) => {
+    let value = zhKeys[key] ?? key
+    for (const [k, v] of Object.entries(params)) value = value.replace(`{${k}}`, String(v))
+    return value
+  }
+
+  const lastSuccessAt = options.lastSuccessAt ?? 1799999998000
+  const lastUpdated = options.lastUpdated ?? t('monitoring.updatedAt', { time: '10:00:00' })
+  const bindings: Record<string, unknown> = {
+    props: { show: true },
+    overview: sample,
+    lastSuccessAt,
+    loading: false,
+    refreshing: false,
+    refreshFailed: options.refreshFailed ?? false,
+    initialFailed: false,
+    hosts: sample.hosts,
+    lastUpdated,
+    t,
+    formatTime,
+    hostName: (host: MonitoringHost) => host.hostname,
+    hostMetricsUnavailable: () => false,
+    statusLabel: (status: string) => (status === 'fresh' ? t('monitoring.fresh') : t('monitoring.unavailable')),
+    instanceSample: (metrics: MonitoringInstance['metrics']) =>
+      instanceSamplePresentation(
+        metrics,
+        metrics.status === 'fresh' ? t('monitoring.fresh') : t('monitoring.unavailable'),
+      ),
+    bytes: (b: number | null) => (b === null ? '—' : `${Math.round(b / 1024 / 1024)} MB`),
+    percent: (p: number | null) => (p === null ? '—' : `${p.toFixed(1)}%`),
+    meterValue: () => 0,
+    refresh: () => Promise.resolve(),
+    emit: () => undefined,
+    Close: emptyComponent,
+    Loading: emptyComponent,
+    Refresh: emptyComponent,
+  }
+
+  const component = {
+    components: { 'el-dialog': elDialog, 'el-icon': elIcon },
+    setup: () => bindings,
+    render: compileSfcRender(monitoringDialogSource, 'MonitoringModal.vue'),
+  }
+
+  return renderToString(createSSRApp(component))
+}
+
+test('MonitoringModal SSR renders chat count columns with normal and query failed statuses', async () => {
+  const html = await renderMonitoringDialogSsr()
+  const headerRow = html.match(/<thead>([\s\S]*?)<\/thead>/)?.[1] ?? ''
+  const headers = [...headerRow.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => m[1]!.trim())
+  deepEqual(headers, ['实例', '角色', 'PID', '内存 (RSS)', '占总内存', '处理中', '已结束', '状态'])
+
+  const rows = [...html.matchAll(/<tbody>([\s\S]*?)<\/tbody>/g)]
+  if (!rows.length) throw new Error('expected tbody in SSR output')
+  equal(/<td[^>]*>\s*leader\s*<\/td>/.test(html), true, 'role column retained')
+  equal(/<td[^>]*>\s*4242\s*<\/td>/.test(html), true, 'PID column retained for fresh instance')
+  equal(/<td[^>]*>\s*4343\s*<\/td>/.test(html), true, 'PID column retained for unavailable instance')
+  equal(/<td[^>]*>\s*3\s*<\/td>/.test(html), true, 'active chat count visible')
+  equal(/<td[^>]*>\s*137\s*<\/td>/.test(html), true, 'completed chat count visible')
+  equal(html.includes('正常'), true, 'fresh status renders normal label')
+  equal(html.includes('查询失败'), true, 'unavailable status renders query failed label')
+  equal(html.includes('数据已过期'), false, 'stale label must not appear in SSR output')
+  equal(html.includes('自动刷新 · 3 秒'), true, 'auto-refresh copy reflects 3 seconds')
+  equal(/class="warning"/.test(html), false, 'warning div must not render when refreshFailed is false')
+})
+
+test('MonitoringModal SSR surfaces the refresh-failure warning and last-success time while keeping the previous snapshot', async () => {
+  const html = await renderMonitoringDialogSsr({ refreshFailed: true })
+  // Find a div with class="warning" and role="alert" (any attribute order). Vue may emit them in any order.
+  // The warning body has no nested divs, so a lazy match captures exactly the warning element.
+  const warningMatch = html.match(/<div\b(?=[^>]*class="warning")(?=[^>]*role="alert")[^>]*>([\s\S]*?)<\/div>/)
+  if (!warningMatch) {
+    const bodyIdx = html.indexOf('monitoring-body')
+    const snippet = bodyIdx >= 0 ? html.slice(bodyIdx, bodyIdx + 500) : html.slice(0, 500)
+    throw new Error(`expected a div with class="warning" and role="alert" in SSR output, body snippet: ${snippet}`)
+  }
+  const warningText = warningMatch[1]!.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+  equal(warningText.includes('刷新失败，当前展示的是上次数据'), true, `warning must include the refresh-failed copy, got: ${warningText}`)
+  equal(warningText.includes('10:00:00 更新'), true, `warning must append the last successful update time, got: ${warningText}`)
+  equal(warningText.includes('·'), true, 'warning must include the · separator before the time')
+
+  // The previous snapshot rows must still be visible below the warning.
+  equal(/<td[^>]*>\s*leader\s*<\/td>/.test(html), true, 'previous snapshot rows remain visible after refresh failure')
+  equal(/<td[^>]*>\s*137\s*<\/td>/.test(html), true, 'previous snapshot completed-chat count remains visible after refresh failure')
 })
 
 export async function runMonitoringTests() {

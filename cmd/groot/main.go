@@ -407,28 +407,21 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 		zap.String("reg_id", clusterInst.RegID()),
 	)
 
-	// 独立资源监控：只读成员清单，Join 后启动；与心跳没有 tick、锁或写接口共享。
+	// 实时按需监控：本机直接采样，其他成员通过固定请求串 HMAC 查询。
 	monitorIdentity := monitoring.ResolveHostIdentityForStartup(cluster.ResolveAdvertiseHost(cfg.Server.Host), os.Hostname, log)
-	monitorCollector := monitoring.NewCollector(
-		monitoringmemberdb.New(sqlxDB, dbDialect),
-		repos.InstanceMetric,
-		monitoring.NewGopsutilSampler(),
-		clusterInst.RegID,
-		monitorIdentity,
-		log,
-	)
-	monitorCtx, stopMonitor := context.WithCancel(context.Background())
-	monitorCollector.Start(monitorCtx)
-
-	// 监控聚合服务：与 Collector 共享同一只读成员视图和指标仓储。
-	monitorOverviewSvc := monitoring.NewOverviewService(monitoringmemberdb.New(sqlxDB, dbDialect), repos.InstanceMetric)
-
+	monitorLocal := monitoring.NewLocalSampler(monitoring.NewGopsutilSampler(), monitorIdentity, clusterInst.RegID, os.Getpid, runtimeState)
+	monitorSecrets := monitoring.NewRotatingSecretProvider(settings)
+	monitorRemote := monitoring.NewHTTPRemoteClient(monitorSecrets, clusterInst.RegID)
+	monitorOverview := monitoring.NewOverviewService(monitoringmemberdb.New(sqlxDB, dbDialect), monitorLocal, monitorRemote, log)
+	monitoringDeps := api.MonitoringDeps{
+		Local: monitorLocal, Overview: monitorOverview, Secrets: monitorSecrets, SelfID: clusterInst.RegID,
+	}
 	// Python 插件管理器：在配置组装之后、创建 API server 之前构造，
 	// 使路由注册与鉴权权限解析能看到本次启动发现的插件。
 	pluginMgr := plugin.NewManager(plugin.Options{HomeDir: homeDir, Log: log, LogLevel: cfg.Logging.Level})
 
 	// Create API server
-	srv := api.NewServer(*cfg, homeDir, log, memMgr, runtimeState, exec, reg, repos.User, modelService, repos.APIKey, repos.Member, repos.SyncResource, settings, clusterInst, role, pluginMgr, monitorOverviewSvc)
+	srv := api.NewServer(*cfg, homeDir, log, memMgr, runtimeState, exec, reg, repos.User, modelService, repos.APIKey, repos.Member, repos.SyncResource, settings, clusterInst, role, pluginMgr, monitoringDeps)
 
 	// 停止来源 1：操作系统信号
 	sigCh := make(chan os.Signal, 1)
@@ -470,10 +463,6 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		// Stop independent monitoring before Leave removes the self member row.
-		stopMonitor()
-		monitorCollector.Stop()
-
 		// Leave cluster before shutting down
 		clusterInst.Leave()
 
@@ -511,9 +500,7 @@ func startServer(homeDir string, port int, role lifecycle.Role) {
 	}
 	if err != nil {
 		log.Error("服务启动失败", zap.Error(err))
-		// HTTP 启动失败也要先停监控，再移除集群成员和清理插件。
-		stopMonitor()
-		monitorCollector.Stop()
+		// HTTP 启动失败时移除集群成员并清理插件。
 		clusterInst.Leave()
 		// Python 插件已在异步拉起，监听失败时主动收尾，不留下靠生命线才退出的子进程。
 		stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

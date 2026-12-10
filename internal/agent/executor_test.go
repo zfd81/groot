@@ -1092,3 +1092,58 @@ func TestExecutor_ZeroStartTimeUsesExecutionStart(t *testing.T) {
 		t.Errorf("duration_ms = %d, want a real duration under 10s", rec.DurationMs)
 	}
 }
+
+// TestExecutor_ExecuteMarksEveryTerminalStatusExactlyOnce 验证顶层 Execute 的统一退出路径
+// 每次调用恰好把已结束计数 +1：正常完成、执行失败、取消与执行者不存在的路径都计入；
+// 落库失败不影响计数（已结束表示执行已结束，不要求记录保存成功）。
+func TestExecutor_ExecuteMarksEveryTerminalStatusExactlyOnce(t *testing.T) {
+	fx := newExecutorFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: []", "groot"),
+		"bad":         agentMD("bad 的用途", "m-bad", "agents: []", "bad 的提示词"),
+	})
+	fx.setModel("m-groot", answerModel("ok"))
+	fx.setModel("m-bad", failingModel{err: errors.New("boom")})
+
+	rt := fx.exec.runtimeState
+
+	run := func(name string, task *Task, ctx context.Context) {
+		t.Helper()
+		before := rt.CompletedChatCount()
+		w := &recordingWriter{}
+		fx.exec.Execute(ctx, execSessionID, task, w)
+		if got := rt.CompletedChatCount(); got != before+1 {
+			t.Errorf("%s: CompletedChatCount = %d, want %d (exactly one mark per Execute)", name, got, before+1)
+		}
+	}
+
+	// 正常完成
+	run("completed", newTask("chat-completed", ""), context.Background())
+	// 执行失败
+	run("failed", newTask("chat-failed", "bad"), context.Background())
+	// 执行者不存在
+	run("unknown-agent", newTask("chat-unknown", "nope"), context.Background())
+	// 请求已取消
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	run("cancelled", newTask("chat-cancelled", ""), cancelledCtx)
+
+	// 已知 Agent 执行成功后，记录因会话不存在而保存失败，也恰好计一次。
+	// 使用已知 Agent 确保测试到达持久化边界，而不是在 Agent 查找时提前失败。
+	fx2 := newAgentFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: []", "groot"),
+	})
+	fx2.models["m-groot"] = answerModel("ok")
+	e2 := NewExecutor(newRealMemoryManager(t), fx2.reg, rt, setting.New(config.Bootstrap{}, nil), logger.NewNop())
+	before := rt.CompletedChatCount()
+	e2.Execute(context.Background(), "sess_not_exists", newTask("chat-save-fail", ""), NopEventWriter())
+	if got := rt.CompletedChatCount(); got != before+1 {
+		t.Errorf("save failure: CompletedChatCount = %d, want %d", got, before+1)
+	}
+
+	// NewExecutor 传 nil runtime 时也能执行且不 panic
+	e3 := NewExecutor(newRealMemoryManager(t), fx2.reg, nil, setting.New(config.Bootstrap{}, nil), logger.NewNop())
+	e3.Execute(context.Background(), execSessionID, newTask("chat-nil-rt", "nope"), NopEventWriter())
+	if got := rt.CompletedChatCount(); got != before+1 {
+		t.Errorf("nil-runtime executor must not touch the shared runtime counter: got %d, want %d", got, before+1)
+	}
+}

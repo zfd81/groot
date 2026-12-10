@@ -92,6 +92,11 @@ type Executor struct {
 
 // NewExecutor creates a new task executor
 func NewExecutor(memMgr *memory.Manager, registry *AgentRegistry, runtime *RuntimeState, settings *setting.Settings, log *logger.Logger) *Executor {
+	// runtime 为 nil 时补一个空状态：Execute 的已结束计数与委派作用域始终有可用依赖，
+	// 调用方无需做空值特判；该独立实例不影响其他执行器持有的 RuntimeState。
+	if runtime == nil {
+		runtime = NewRuntimeState()
+	}
 	return &Executor{
 		memoryManager: memMgr,
 		registry:      registry,
@@ -128,6 +133,13 @@ func delegationLimits(cfg config.DelegationConfig) (maxDepth int, execTimeout ti
 // events 为事件写出目标（SSE / 聚合 / 丢弃）；传 nil 时按 NopEventWriter 处理。
 // task.StartTime 为零值时取当前时间并回写到 task。
 func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Task, events EventWriter) {
+	// 已结束计数：顶层执行的统一退出路径，每次调用恰好 +1，无论正常完成、失败还是取消。
+	// 它表示执行已结束，不要求客户端成功接收完整响应，也不要求对话记录保存成功。
+	// 子 Agent 委派与工具调用不经过本方法，不会重复计数。
+	if e.runtimeState != nil {
+		defer e.runtimeState.MarkChatCompleted()
+	}
+
 	if events == nil {
 		events = NopEventWriter()
 	}

@@ -282,7 +282,7 @@ export interface ClusterResp {
   self: string
 }
 
-export type MonitoringStatus = 'fresh' | 'stale' | 'unavailable'
+export type MonitoringStatus = 'fresh' | 'unavailable'
 
 export interface MonitoringHostMetrics {
   status: MonitoringStatus
@@ -300,6 +300,10 @@ export interface MonitoringInstanceMetrics {
   sampled_at: number
   process_rss_bytes: number | null
   memory_percent: number | null
+  // 处理中对话数；查询失败或计数未知时为 null
+  active_chats: number | null
+  // 已结束对话数（含成功、失败、取消）；查询失败或计数未知时为 null
+  completed_chats: number | null
 }
 
 export interface MonitoringInstance {
