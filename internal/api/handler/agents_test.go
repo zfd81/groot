@@ -287,6 +287,7 @@ type agentsListBody struct {
 	Agents []struct {
 		Name        string          `json:"name"`
 		Description string          `json:"description"`
+		Model       json.RawMessage `json:"model"`
 		Skills      json.RawMessage `json:"skills"`
 		Agents      json.RawMessage `json:"agents"`
 	} `json:"agents"`
@@ -388,4 +389,27 @@ func TestAgentsDefinition_UnknownReturns404(t *testing.T) {
 
 	rc := defRequest(NewAgentsHandler(nil, logger.NewNop()), "any-agent")
 	assertEnvelopeError(t, rc, 404, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
+}
+
+// TestAgents_ReturnsConfiguredModel 验证 /agents 返回的每个 AgentInfo 携带该 Agent
+// 自己定义的 model 字段；未配置 model 的 Agent 返回空字符串，字段始终存在（零值不省略）。
+func TestAgents_ReturnsConfiguredModel(t *testing.T) {
+	reg := newTestRegistryFromFiles(t, 1, map[string]string{
+		"groot":       "---\ndescription: 主 Agent\n---\n",
+		"interpreter": "---\ndescription: 翻译\nmodel: translator-model\n---\n",
+	})
+	body := serveAgentsList(t, NewAgentsHandler(reg, logger.NewNop()))
+
+	got := make(map[string]json.RawMessage, len(body.Agents))
+	for _, a := range body.Agents {
+		got[a.Name] = a.Model
+	}
+	// 比较原始 JSON，而非反序列化后的 string：未配置的 Agent 也必须保留 model 键，
+	// 防止以后误加 omitempty 时此测试仍然通过。
+	if v := string(got["groot"]); v != `""` {
+		t.Errorf("groot model = %s, want explicit empty JSON string", v)
+	}
+	if v := string(got["interpreter"]); v != `"translator-model"` {
+		t.Errorf("interpreter model = %s, want %q", v, "translator-model")
+	}
 }

@@ -364,7 +364,7 @@ http://localhost:8080/ui/
 |------|------|
 | 通用 | 界面语言（中文/English）、外观主题（浅色/深色/跟随系统）、运行环境信息（工作目录、数据库类型、日志目录） |
 | 模型 | 模型管理（创建、编辑、删除、启用/禁用、测试连接、设置默认对话 / ASR / 视觉 / TTS 模型），见 [3.4 创建模型](#34-创建模型) |
-| Agents | 以卡片展示全部 Agent（`groot` 在首位），每个卡片显示可委派名单，并可查看定义文件（`agent.md`）、Skills 列表和 MCP 工具 |
+| Agents | 以卡片展示全部 Agent（`groot` 在首位），每个卡片显示所配置的模型（未配置时显示默认对话模型，两者均未配置时显示「未配置」）与可委派名单，并可查看定义文件（`agent.md`）、Skills 列表和 MCP 工具 |
 | API Keys | API Key 管理（创建、查看、复制、删除），见 [3.5 第一次调用](#35-第一次调用) |
 | 集群管理 | 查看集群成员列表（地址、角色、进程 PID、心跳时间，Leader 排首位，当前实例标「本机」）并可重启指定实例；SQLite 单机多实例与 MySQL/PostgreSQL 集群均适用 |
 | 修改密码 | 修改登录密码 |
@@ -1223,7 +1223,7 @@ curl -X POST http://localhost:8080/chat/completions \
 - 模型下拉框首项为「跟随 Agent」，是默认选中项，其后是可用的对话模型。选中「跟随 Agent」时请求不带 `model`，模型由 [5.3.3](#533-模型选择) 的优先级决定（执行者 `agent.md` 的 `model`，其次系统默认对话模型）；选中具体模型时请求带该模型名，作为请求显式指定的模型。已选的具体模型不再属于对话模型时（被禁用、删除或改为语音模型），选择回到「跟随 Agent」。
 - `call_agent` 调用显示为「调用 Agent」步骤。被委派执行的思考与工具调用显示在同一个平铺的步骤列表中，按事件的 `chat_id` 归属到各自的执行并标注执行者的 Agent 名，同一个 Agent 被多次或并行委派时各次执行的步骤互不混淆。被委派执行的正文作为「调用 Agent」步骤的结果显示，不进入回复正文。
 
-**设置 → Agents：** 以卡片展示全部 Agent，`groot` 在首位。每张卡片显示用途说明与当前可委派名单，并可查看定义文件（`agent.md`）、Skills 列表和 MCP 工具。
+**设置 → Agents：** 以卡片展示全部 Agent，`groot` 在首位。每张卡片显示用途说明、所配置的模型（未配置时显示默认对话模型，两者均未配置时显示「未配置」）与当前可委派名单，并可查看定义文件（`agent.md`）、Skills 列表和 MCP 工具。
 
 **文件面板：**
 
@@ -1250,7 +1250,7 @@ curl -X POST http://localhost:8080/chat/completions \
 | `GET /chat/status/{sid}` | 对话运行期间 `progress.delegated_agents` 列出当前正在运行的被委派 Agent |
 | `GET /chat/{sid}/{cid}` | 按 `chat_id` 读取任意一条执行记录（顶层或被委派） |
 | `GET /chat/{sid}/{cid}/executions` | 返回一次请求的整棵委派树与 token 合计 |
-| `GET /web/agents` | Web 登录会话可用。列出全部可用 Agent，`groot` 在首位，其余按名称排序；每项含 `name`、`description`、`skills`、`agents`。`agents` 是该 Agent 作为顶层执行者时的可委派名单，没有可委派对象时为 `[]`。`groot` 未写 `description` 时返回固定文案「默认 Agent」 |
+| `GET /web/agents` | Web 登录会话可用。列出全部可用 Agent，`groot` 在首位，其余按名称排序；每项含 `name`、`description`、`model`、`skills`、`agents`。`model` 是该 Agent 自身配置的模型名称，未配置时为空字符串。`agents` 是该 Agent 作为顶层执行者时的可委派名单，没有可委派对象时为 `[]`。`groot` 未写 `description` 时返回固定文案「默认 Agent」 |
 | `GET /web/tools`、`GET /web/skills` | Web 登录会话可用。请求头 `X-Agent-Name` 指定 Agent，省略时取 `groot`，未加载的名字返回 400 `unknown_agent`。该 Agent 有可委派对象时，`/web/tools` 的输出含 `_builtin` 分组，其中是 `call_agent` |
 | `GET /web/agents/{name}/definition` | Web 登录会话可用。返回该 Agent 的 `agent.md` 原文，`file` 字段恒为 `agent.md` |
 
@@ -1259,10 +1259,10 @@ curl -X POST http://localhost:8080/chat/completions \
 ```json
 {
   "agents": [
-    { "name": "groot", "description": "默认 Agent", "skills": [], "agents": ["booking", "planner", "weather"] },
-    { "name": "booking", "description": "预订机票与酒店", "skills": [], "agents": [] },
-    { "name": "planner", "description": "出行规划", "skills": [], "agents": ["booking", "weather"] },
-    { "name": "weather", "description": "查询天气信息", "skills": [], "agents": [] }
+    { "name": "groot", "description": "默认 Agent", "model": "", "skills": [], "agents": ["booking", "planner", "weather"] },
+    { "name": "booking", "description": "预订机票与酒店", "model": "gpt-4o", "skills": [], "agents": [] },
+    { "name": "planner", "description": "出行规划", "model": "", "skills": [], "agents": ["booking", "weather"] },
+    { "name": "weather", "description": "查询天气信息", "model": "weather-model", "skills": [], "agents": [] }
   ]
 }
 ```

@@ -284,6 +284,7 @@ export default {
     noTools: 'This agent has no MCP tools',
     noAgents: 'No agents',
     agentLabel: 'Agent',
+    modelNotConfigured: 'Not configured',
     agentDelegates: 'Can delegate to: {names}',
     agentDelegatesNone: 'Can delegate to: none',
     viewAgentDef: 'View definition',

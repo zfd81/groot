@@ -284,6 +284,7 @@ export default {
     noTools: '该 Agent 无 MCP 工具',
     noAgents: '暂无 Agent',
     agentLabel: 'Agent',
+    modelNotConfigured: '未配置',
     agentDelegates: '可委派：{names}',
     agentDelegatesNone: '可委派：无',
     viewAgentDef: '查看定义',

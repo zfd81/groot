@@ -42,8 +42,9 @@ func NewAgentsHandler(reg *agent.AgentRegistry, log *logger.Logger) *AgentsHandl
 	return &AgentsHandler{registry: reg, log: log}
 }
 
-// Serve 输出 200 JSON：{"agents":[{name,description,skills:[{name,description}],agents:[name]}]}
+// Serve 输出 200 JSON：{"agents":[{name,description,model,skills:[{name,description}],agents:[name]}]}
 // 顺序为注册表的顺序：groot 在首位，其余按名称升序。agents 是该 Agent 可委派的名单。
+// model 为该 Agent 定义中配置的 model 字段原值，未配置时为空字符串（字段始终输出）。
 // skills 列表读取失败时降级为空数组（不返 5xx）。
 func (h *AgentsHandler) Serve(ctx context.Context, rc *app.RequestContext) {
 	resp := types.AgentsResponse{Agents: []types.AgentInfo{}}
@@ -66,6 +67,7 @@ func (h *AgentsHandler) Serve(ctx context.Context, rc *app.RequestContext) {
 			resp.Agents = append(resp.Agents, types.AgentInfo{
 				Name:        e.Name,
 				Description: description,
+				Model:       def.Model,
 				Skills:      h.listAgentSkills(ctx, e.Name, e.SkillBK),
 				Agents:      agents,
 			})

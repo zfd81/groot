@@ -243,9 +243,11 @@ type ErrorResponse struct {
 
 // AgentInfo 列出 Agent 接口的单条信息（GET /web/agents 响应元素）。
 // 每个 Agent 携带其 skills 列表摘要；skills 仅包含 name/description，详情走 GET /web/skills。
+// Model 为该 Agent 在 agent.md frontmatter 中配置的 model 字段原值，未配置时为空字符串。
 type AgentInfo struct {
 	Name        string      `json:"name"`
 	Description string      `json:"description"`
+	Model       string      `json:"model"`
 	Skills      []SkillInfo `json:"skills"`
 	Agents      []string    `json:"agents"` // 当前可委派名单，空时为 []
 }

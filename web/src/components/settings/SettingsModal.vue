@@ -10,6 +10,7 @@ import { useMetaStore } from '../../stores/meta'
 import { useAuthStore } from '../../stores/auth'
 import { api, ApiError } from '../../api/client'
 import type { ToolsResp, AgentsResp, AgentInfo, AgentDefinitionResp, HealthResp } from '../../api/types'
+import { agentModelText as agentModelDisplayText } from './agentModel'
 // ElMessageBox 不在 unplugin 自动导入范围内，需显式引入（含样式）
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { type VoiceSettings } from '../../api/voice'
@@ -41,7 +42,7 @@ const { mode } = storeToRefs(theme)
 const langStore = useLanguageStore()
 const { locale } = storeToRefs(langStore)
 const meta = useMetaStore()
-const { models } = storeToRefs(meta)
+const { models, defaultModel } = storeToRefs(meta)
 
 const section = ref<string>('general')
 const menuOptions = computed(() => [
@@ -352,6 +353,11 @@ watch(
     }
   }
 )
+
+// Agent 未配置模型时展示默认对话模型；两者都为空时显示本地化占位文案。
+function agentModelText(a: AgentInfo): string {
+  return agentModelDisplayText(a, defaultModel.value, t('settings.modelNotConfigured'))
+}
 
 // Agent 卡片上的委派名单（/web/agents 的 agents 字段）：
 // 后端已把「省略 agents 字段」解析为全部其他 Agent，[] 表示不委派。
@@ -883,7 +889,9 @@ async function openAgentTools(a: AgentInfo) {
                   </el-tag>
                 </div>
                 <div class="agent-card-desc">{{ a.description }}</div>
-                <div class="agent-card-id mono">{{ a.name }}</div>
+                <div class="agent-card-model mono" :title="agentModelText(a)">
+                  {{ agentModelText(a) }}
+                </div>
                 <div class="agent-card-delegates" :title="agentDelegatesText(a)">
                   {{ agentDelegatesText(a) }}
                 </div>
@@ -1304,11 +1312,12 @@ async function openAgentTools(a: AgentInfo) {
   overflow: hidden;
 }
 
-.agent-card-id {
+.agent-card-model {
   margin-top: 10px;
   opacity: 0.45;
-  /* 与标题一致：长 Agent 名在卡片内换行，不撑破卡片 */
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-card-delegates {

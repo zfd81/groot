@@ -225,6 +225,7 @@ export type ToolsResp = Record<string, ToolsGroup>
 export interface AgentInfo {
   name: string
   description: string
+  model: string
   skills: SkillInfo[]
   // 可委派的 Agent 名单：后端已解析，[] 表示不委派
   agents: string[]

@@ -801,6 +801,7 @@
 | 测试函数 | 测试内容 |
 |---------|---------|
 | TestAgents_ListsGrootFirstWithDelegates | `/web/agents` groot 在首位，每项带解析后的 `agents` |
+| TestAgents_ReturnsConfiguredModel | `/web/agents` 返回各 Agent 定义的 `model`；未配置时为空字符串 |
 | TestAgents_EmptyDelegatesIsEmptyArray | 不委派的 Agent 的 `agents` 为空数组而不是 null |
 | TestAgentsHandler_NilRegistryReturnsEmptyList | 注册表为空时返回空列表 |
 | TestAgentsDefinition_ReadsAgentMd | 定义查看接口读取 `agents/<name>/agent.md` |
@@ -932,6 +933,18 @@
 | 14 | NULL RSS instance availability depends only on status and preserves sample presentation | RSS 未知仍保留 fresh/stale、采样时间和过期提示，只有状态为 unavailable 才隐藏样本 |
 | 15 | workspace controls render exactly one real icon with the panel in its required position | 实际编译并 SSR 渲染 ChatView、真实 PanelIcon 与 FilePanel：关闭时顶部为日志 → 监控 → 工作空间且全页一个工作空间图标；展开时顶部仅日志 → 监控，全页仅 FilePanel 保留一个工作空间收起图标 |
 | 16 | monitoring dialog height follows only the viewport and scrolls overflowing content | 高度仅随视口变化，桌面上下 50px、窄屏上下 16px，与内容多少无关；主体可收缩并纵向滚动 |
+
+
+#### 1.21.2 Agent 卡片模型展示测试（4 项）
+
+设计文档 `docs/superpowers/specs/2026-12-10-agent-card-model-display-design.md`。`web/src/components/settings/agentModel.test.ts` 沿用现有可执行 TypeScript 测试方式，不引入新测试框架；通过现有 esbuild 加 `--loader:.vue=text` 打包后使用 Node 执行，`npm --prefix web run build` 负责 Vue 与 TypeScript 类型检查。
+
+| 测试源码中的用例 | 验证点 |
+|-----------------|-------|
+| configured model takes precedence over the default model | Agent 显式配置的模型优先于默认对话模型 |
+| default model is used when the agent model is empty | Agent 未配置模型时显示默认对话模型 |
+| localized not-configured text is used when both models are empty | Agent 模型与默认对话模型均为空时显示本地化“未配置”文案 |
+| agent card uses the shared model text with ellipsis and no repeated name row | 卡片原重复名称位置显示模型；文本与 `title` 共用回落逻辑；长名称单行省略，不再显示重复的 Agent 名称 |
 
 ---
 
