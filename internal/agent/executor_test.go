@@ -21,6 +21,7 @@ import (
 	"github.com/zfd81/groot/internal/memory"
 	"github.com/zfd81/groot/internal/repo"
 	"github.com/zfd81/groot/internal/repo/memorydb"
+	"github.com/zfd81/groot/internal/repo/settingdb"
 	"github.com/zfd81/groot/internal/setting"
 )
 
@@ -860,6 +861,52 @@ func TestExecutor_CancelledBeforeExecuteWritesDoneOnce(t *testing.T) {
 	if got := w.kinds(); !reflect.DeepEqual(got, []string{"done"}) {
 		t.Errorf("events = %q, want only done", got)
 	}
+}
+
+// cancelErrorModel 在首次调用时返回 context.Canceled，但请求 ctx 仍然存活：
+// 模拟链内出现取消（例如子步骤超时），引擎据此报告 Cancelled。
+type cancelErrorModel struct{}
+
+func (m *cancelErrorModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	return nil, context.Canceled
+}
+
+func (m *cancelErrorModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return nil, context.Canceled
+}
+
+func (m *cancelErrorModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+// 引擎报告 Cancelled 而请求 ctx 仍存活：按取消收尾，不落 completed 空结果、不写 error 事件。
+// 关闭模型重试让链内的 context.Canceled 原样到达引擎（adk 的重试包装只保留字符串，会丢失错误链）。
+func TestExecutor_EngineCancelledPersistsCancelled(t *testing.T) {
+	fx := newExecutorFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: []", "groot"),
+	})
+	fx.setModel("m-groot", &cancelErrorModel{})
+
+	sqlxDB, dialect, err := db.Open(nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("打开数据库失败: %v", err)
+	}
+	t.Cleanup(func() { sqlxDB.Close() })
+	settings := setting.New(config.Bootstrap{}, settingdb.New(sqlxDB, dialect))
+	rt, err := settings.Runtime(context.Background())
+	if err != nil {
+		t.Fatalf("读取运行时配置失败: %v", err)
+	}
+	rt.React.ErrorRetry = 0
+	if err := settings.SetRuntime(context.Background(), rt); err != nil {
+		t.Fatalf("保存运行时配置失败: %v", err)
+	}
+	fx.exec = NewExecutor(fx.mem, fx.reg, NewRuntimeState(), settings, logger.NewNop())
+
+	task := newTask("chat-1", "")
+	w := fx.run(t, task)
+
+	assertCancelledOnce(t, fx, task, w)
 }
 
 // 上层超时与取消同样记为 cancelled。

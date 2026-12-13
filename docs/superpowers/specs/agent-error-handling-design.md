@@ -126,8 +126,10 @@ MCP 工具由 `internal/mcp` 基于 mcp-go 客户端构造为 eino 的 `Invokabl
 工具调用
   ├─ ctx 已取消 → 返回 ctx error（交给引擎按取消/终止处理）
   ├─ 该 MCP 本次运行已熔断 → 直接返回 tool_unavailable 结果
+  ├─ 入参不是合法 JSON → 直接返回 tool_arguments_invalid（不计入熔断，不访问 Server）
   ├─ 在单次调用超时内执行 CallTool
   │    ├─ 协议错误且表明工具不存在 → 返回 tool_not_found（不计入熔断）
+  │    ├─ 协议错误表明参数不合法（INVALID_PARAMS）→ 返回 tool_arguments_invalid（不计入熔断）
   │    ├─ 其他传输错误 / 超时 → 记一次失败 → 返回 tool_timeout 或 tool_unavailable
   │    ├─ result.IsError → 返回 tool_execution_error（不计入熔断）
   │    └─ 成功 → 清零连续失败 → 返回原始结果
@@ -162,7 +164,7 @@ MCP 工具由 `internal/mcp` 基于 mcp-go 客户端构造为 eino 的 `Invokabl
 #### 1.3.5 未知工具与参数错误
 
 - eino ToolsNode 配置 `UnknownToolsHandler`：模型调用不存在的工具名时，返回可用工具名清单与纠正提示，不返回 error。
-- 参数校验放在工具自身：`call_agent` 在 `InvokableRun` 内解析入参，解析失败返回 `tool_arguments_invalid` 信封；MCP 工具的入参由 Server 校验，失败按 `isError` 或协议错误落入 1.3.4 的流程；Skill 工具沿用未知名称纠正。
+- 参数校验放在工具自身：`call_agent` 在 `InvokableRun` 内解析入参，解析失败返回 `tool_arguments_invalid` 信封；MCP 工具在客户端先校验入参 JSON 的合法性，并把 Server 返回的参数不合法协议错误（`INVALID_PARAMS`）一并映射为 `tool_arguments_invalid`，两者都不计入熔断；其余 Server 侧校验失败按 `isError` 或协议错误落入 1.3.4 的流程；Skill 工具沿用未知名称纠正。
 - eino 的 `ToolArgumentsHandler` 只改写参数串，返回 error 会终止整个 ToolsNode，无法生成工具结果，因此参数纠错不经过该钩子。
 - 例外：`ctx` 已取消时一律返回 ctx error，让引擎按取消处理，不再尝试生成纠正结果。
 
@@ -217,7 +219,9 @@ MCP 工具由 `internal/mcp` 基于 mcp-go 客户端构造为 eino 的 `Invokabl
 | INFO | 工具调用成功、MCP 加载与发现结果 |
 | DEBUG | 错误详情与原始内容（按需开启） |
 
-结构化字段至少包含：`session_id`、`chat_id`、`agent_name`、`tool_name`、`mcp_name`、`code`、`attempt`、`duration_ms`。错误码与处置矩阵一一对应，便于统计"哪类错误最多"。
+结构化字段至少包含：`session_id`、`chat_id`、`agent_name`、`tool_name`、`mcp_name`、`code`、`duration_ms`。错误码与处置矩阵一一对应，便于统计"哪类错误最多"。
+
+重试次数（`attempt`）不属于 Groot 自身日志的字段：重试计数在 LLM 客户端层维护，Groot 的工具调用不做自动重试，MCP 调用日志不输出该字段。需要重试观测时以 LLM 客户端层的日志为准。
 
 #### 1.3.9 边界与约束
 

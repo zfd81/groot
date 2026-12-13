@@ -933,6 +933,9 @@ MCP（Model Context Protocol）Server 为 Agent 提供外部工具。每个 MCP 
 | `description` | 否 | 展示用描述，出现在 `GET /web/tools` 的分组标题和 `GET /web/health` 中；它不是工具描述，工具描述始终来自 MCP Server |
 | `isActive` | 否 | 是否启用。省略或为 `false` 时该 MCP 不连接、不发现工具，也不会出现在 `GET /web/health` 中；要启用必须显式写 `true` |
 | `tools` | 否 | 工具放行清单，每项至少含 `name`。省略或空数组表示放行 Server 报告的全部工具，详见 [5.2.4 工具发现与可用范围](#524-工具发现与可用范围) |
+| `timeout_seconds` | 否 | 单次工具调用超时（秒），缺省 60。超时只结束本次调用，不取消整个请求，并按传输失败计入熔断 |
+| `error_policy` | 否 | `report`（缺省）：工具错误作为结果回传，回合继续；`abort`：该 MCP 的工具错误终止本轮。语义详见 [5.2.5 MCP 工具错误处理](#525-mcp-工具错误处理) |
+| `max_consecutive_failures` | 否 | 同一 MCP 连续传输失败达到该值后熔断，缺省 2；显式写 `0` 表示不熔断 |
 
 JSON 解析失败或缺少 `name` 的配置文件会被跳过，启动日志记录一条 ERROR，其余配置不受影响。
 
@@ -1013,7 +1016,32 @@ Groot 启动时逐个连接 `isActive` 为 `true` 的 MCP：初始化握手与�
 
 未放行的工具不会被注册：模型在工具列表中看不到、也无法调用，`GET /web/tools` 不会列出，`GET /web/health` 的 `tools_count` 也只统计放行后的数量。该字段按 Agent、按 MCP 分别生效。
 
-#### 5.2.5 配置核对
+#### 5.2.5 MCP 工具错误处理
+
+MCP 工具调用失败不会中断整个对话。失败以工具结果返回给模型与前端：`error` 为 `true`，`content` 为统一错误信封，模型据此决定换参数、换工具或直接向用户说明，本轮对话继续。
+
+```json
+{
+  "type": "groot_tool_error",
+  "code": "tool_execution_error",
+  "message": "读取文件失败：permission denied",
+  "detail": "原始错误或工具返回内容（超过 4096 字符时截断）"
+}
+```
+
+| `code` | 含义 | 计入熔断 |
+|--------|------|----------|
+| `tool_execution_error` | Server 正常响应但工具执行失败（`isError: true`） | 否 |
+| `tool_timeout` | 超过 `timeout_seconds` 仍未返回 | 是 |
+| `tool_unavailable` | 连接断开、进程退出、协议错误，或该 MCP 在本次请求中已熔断 | 是 |
+| `tool_not_found` | Server 不再提供该工具；信封同时给出当前可调用的工具名清单 | 否 |
+| `tool_arguments_invalid` | 工具入参不是合法 JSON，或 Server 以参数不合法（JSON-RPC `INVALID_PARAMS`）拒绝；模型修正参数后可重试 | 否 |
+
+熔断按「一次请求 × 一个 MCP」生效：同一 MCP 连续传输失败达到 `max_consecutive_failures` 后，本次请求内对该 MCP 的后续调用直接返回 `tool_unavailable`，不再访问 Server；任意一次成功清零计数。熔断状态不跨请求、不持久化。工具调用不会自动重试——工具可能带副作用，是否重试由模型根据错误内容决定。
+
+`error_policy: abort` 用于「工具失败后继续会产生不可信结果」的关键依赖（如扣款、下单、写入类工具）：该 MCP 的工具错误与传输错误改为终止本轮，错误码与错误内容仍写入 `error` 事件和日志，不会静默。该策略按 MCP 生效，同一 MCP 下的全部工具共享；不提供「完全忽略错误」的选项。
+
+#### 5.2.6 配置核对
 
 启动加载完成后，可以通过 `GET /web/health` 的 `mcp_servers` 项与 `GET /web/tools` 核对配置是否按预期生效。需要注意 `GET /web/health` 只报告默认 Agent `groot`；核对其他 Agent 时，用 `X-Agent-Name` 请求 `GET /web/tools`。非默认 Agent 的 `missing_tools` 只能从启动日志查看（WARN），`/web/health` 只覆盖 `groot`。核对要点如下：
 
@@ -1756,11 +1784,11 @@ String sessionId = raw == null ? null : raw.convert(String.class);
 | `session_id` | 扩展字段，本轮对应的会话 ID |
 | `choices[0].message.content` | 顶层执行者输出的正文；被委派执行的正文不包含在内 |
 | `choices[0].message.reasoning_content` | 扩展字段，顶层执行者的思考过程；模型未产出时省略 |
-| `choices[0].message.error` | 扩展字段，执行失败时给出 `{"message":"..."}` |
+| `choices[0].message.error` | 扩展字段，执行失败时给出 `{"message":"...","code":"..."}`；`code` 为终止类错误码（`llm_unavailable`、`context_length_exceeded`、`max_iterations_exceeded`、`agent_unavailable`、`execution_error`），取消时不带 |
 | `choices[0].finish_reason` | 结束原因，如 `stop`、`length`、`tool_calls`；执行失败时为 `"error"` |
 | `usage` | 整棵委派树（顶层执行与全部被委派执行）的 token 用量合计 |
 
-Agent 执行失败时 HTTP 状态码仍为 `200`，`finish_reason` 为 `"error"`，错误详情在 `message.error` 中给出。本轮未产出任何正文时，`content` 为「任务执行完成，但未获得明确结果」。
+Agent 执行失败时 HTTP 状态码仍为 `200`，`finish_reason` 为 `"error"`，错误详情与错误码在 `message.error` 中给出。非流式响应没有工具结果通道，工具级失败由模型在最终回答中说明。本轮未产出任何正文时，`content` 为「任务执行完成，但未获得明确结果」。
 
 **流式响应（`stream` 为 `true`）：**
 
@@ -1839,7 +1867,7 @@ choices[0].finish_reason 非 null      → finish 事件
 | `message` | `role:"assistant"`, `content` | `null` | 可见 | **正文区逐字追加渲染** |
 | `tool_calls` | `role:"assistant"`, `tool_calls[]` | `null` | 可见 | 「正在调用 xxx」提示；skill 调用为 `function.name == "skill"`，Agent 委派为 `function.name == "call_agent"` |
 | `finish` | `{}`（被委派执行的事件含 `agent_name`、`chat_id`、`parent_chat_id`） | 上游模型返回的 OpenAI 结束原因，原样透传；常见为 `"stop"` / `"tool_calls"` / `"length"` / `"content_filter"` | 可见 | 阶段结束标记，位于 `choices[0].finish_reason`；一次对话可出现多次（每轮 ReAct 一次），不展示 |
-| `tool_result` | `role:"tool"`, `tool_call_id`, `tool_name`, `content`, `error` | `null` | 可见（Groot 扩展；`delta.content` 有值，按 `role:"tool"` 排除） | **工具调用结果区（调用详情面板）**，不放入正文；`error` 为 `true` 表示这是一次被拦下或失败的委派（`call_agent` 以工具结果返回的失败，见 [5.3.2](#532-执行者与委派)），本轮对话继续；其余情况为 `false`（MCP 工具失败走 `error` 事件） |
+| `tool_result` | `role:"tool"`, `tool_call_id`, `tool_name`, `content`, `error` | `null` | 可见（Groot 扩展；`delta.content` 有值，按 `role:"tool"` 排除） | **工具调用结果区（调用详情面板）**，不放入正文；`error` 为 `true` 表示这是一次以工具结果返回的失败（MCP 工具错误信封、`call_agent` 的委派失败、未知工具纠正等），本轮对话继续，详见 [5.2.5](#525-mcp-工具错误处理)；其余情况为 `false` |
 | `usage` | —（`choices` 为 `[]`，顶层 `usage` 对象） | — | 可见（OpenAI `include_usage` 标准形状） | 本次请求整棵委派树的 token 用量合计；一次对话最多一条，紧邻 `[DONE]` 之前；执行出错或被取消时只要已经消耗 token 同样下发；仅在请求带 `stream_options.include_usage: true` 时下发，未开启时不出现 |
 | `error` | —（无 `choices`，顶层为 `error` 对象） | — | 可见 | **终结性**：致命错误（LLM 连接失败、Agent 执行失败即 `NodeRunError`（含 `failed to stream tool call ...`）、Agent 执行 panic、执行者装配失败等），之后不再有 `choices` 事件，流以 `[DONE]` 结束（已消耗 token 且开启 `include_usage` 时中间有一条 usage 事件），收到即视为对话结束；此时该对话以 `failed` 状态持久化 |
 | `done` | — | — | 可见 | `data: [DONE]`，对话流结束 |
@@ -1850,7 +1878,7 @@ choices[0].finish_reason 非 null      → finish 事件
 - `tool_result` 事件 —— **不应出现在正文区**，放入独立的调用详情面板（含 tool_name、error、content）
 - `thinking` 事件 —— 放入思考过程折叠区，用户可选展开
 - `finish` 事件 —— 只用于判断 `stop` / `tool_calls`，不展示
-- `error` 事件 —— 只用于无法继续执行的致命错误，且具备终结性：任何 `NodeRunError`（含 MCP 工具调用失败与未识别错误）都不可恢复——Groot 下发一条 `error` 事件并以 `[DONE]` 结束流，同时将该对话记录为 `failed`
+- `error` 事件 —— 只用于无法继续执行的致命错误，且具备终结性：任何执行级致命错误（LLM 连接失败、上下文超限、最大步数耗尽、Agent 装配或执行失败、未识别的执行错误等）都不可恢复——Groot 下发一条 `error` 事件并以 `[DONE]` 结束流，同时将该对话记录为 `failed`；工具级失败已降级为 `tool_result`（`error: true`），不再以 `error` 事件呈现
 - 带 `chat_id` 的事件来自被委派的执行 —— 其 `message` 正文属于该次委派的输出，不属于本次对话的最终回答；最终回答只由不带 `chat_id` 的 `message` 事件拼接而成
 
 #### 使用标准 OpenAI 客户端拼接正文
@@ -1989,7 +2017,7 @@ for chunk in stream:
 
 | finish_reason | 含义 | 后续事件 |
 |--------------|------|---------|
-| `tool_calls` | LLM 决定调用工具 | 下一个事件通常为 `tool_result`；工具执行失败时为 `error` + `[DONE]` |
+| `tool_calls` | LLM 决定调用工具 | 下一个事件通常为 `tool_result`；工具执行失败同样以 `tool_result`（`error: true`）呈现，仅执行级致命错误才为 `error` + `[DONE]` |
 | `stop` | 当前回答正常完成 | 可能继续下一轮 tool_calls，最终 `[DONE]` |
 | `length` | 达到最大 token 限制 | 当前回答截断，可能继续或 `[DONE]` |
 | `content_filter` | 内容被安全过滤 | 当前回答中断 |
@@ -2019,22 +2047,22 @@ for chunk in stream:
 }
 ```
 
-`tool_result` 的 `error` 字段恒为 `false`，仅用于工具正常返回的执行结果。任何工具执行失败（含 MCP 工具调用失败及其它 `NodeRunError`）都属于终结性错误，不经 `tool_result` 下发，而是由 Groot 下发一条 `error` 事件、紧跟 `[DONE]`，并将该对话记录为 `failed`。
+`tool_result` 的 `error` 字段在工具正常返回且结果不是错误信封时为 `false`；工具失败时为 `true`，`content` 携带错误信封（`type` 为 `groot_tool_error`，见 [5.2.5](#525-mcp-工具错误处理)），本轮对话继续。参数不合法、工具名不存在、MCP 工具错误、委派失败都属于此类。只有执行级致命错误（LLM 连接失败、上下文超限、最大步数耗尽且无法继续、Agent 装配或执行失败等）才不经 `tool_result`，而是由 Groot 下发一条 `error` 事件、紧跟 `[DONE]`，并将该对话记录为 `failed`。
 
 **error：**
 
 ```json
 {
   "error": {
-    "message": "LLM 服务连接失败: ...",
+    "message": "模型服务暂时不可用，请稍后重试",
     "type": "api_error",
     "param": null,
-    "code": null
+    "code": "llm_unavailable"
   }
 }
 ```
 
-错误事件不含 `choices`。错误事件是**终结性**的：之后没有任何 `choices` 事件，流以 `data: [DONE]` 结束，客户端收到 `error` 即可视为本次对话结束。出错前已经消耗 token 且请求带 `stream_options.include_usage: true` 时，error 事件与 `[DONE]` 之间有一条 usage 事件。执行被取消且已经消耗 token 时没有 error 事件，usage 事件同样位于 `[DONE]` 之前。
+错误事件不含 `choices`。错误事件是**终结性**的：之后没有任何 `choices` 事件，流以 `data: [DONE]` 结束，客户端收到 `error` 即可视为本次对话结束。`error.code` 为终止类错误码：`llm_unavailable`、`context_length_exceeded`、`max_iterations_exceeded`、`agent_unavailable`、`execution_error`；启用 `error_policy: abort` 的 MCP 沿用该次工具错误的码（如 `tool_timeout`）。执行被取消时不写 error 事件，该项为空。出错前已经消耗 token 且请求带 `stream_options.include_usage: true` 时，error 事件与 `[DONE]` 之间有一条 usage 事件。执行被取消且已经消耗 token 时没有 error 事件，usage 事件同样位于 `[DONE]` 之前。
 
 **被委派执行的事件：**
 
@@ -2132,8 +2160,8 @@ data: [DONE]
 // 第一步：把 chunk 摊平成扁平事件对象
 function flattenChunk(chunk) {
   if (chunk.error) {
-    // 顶层 error → 终结性错误事件
-    return { event: "error", message: chunk.error.message };
+    // 顶层 error → 终结性错误事件；code 为终止类错误码，可用于分支提示
+    return { event: "error", message: chunk.error.message, code: chunk.error.code };
   }
   const choice = chunk.choices[0];
   // delta 字段 + finish_reason 合并为一个扁平对象

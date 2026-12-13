@@ -963,6 +963,90 @@
 
 ---
 
+### 1.22 Agent 运行时错误处理测试
+
+设计文档 `docs/superpowers/specs/agent-error-handling-design.md`。
+
+#### 1.22.1 工具错误信封（`internal/toolerr/toolerr_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestNew_JSONRoundTrip | 信封类型固定为 `groot_tool_error`，code/message/detail 经 JSON 往返一致 |
+| TestNew_TruncatesDetail | detail 超过 4096 字符时按 rune 截断并追加「…（已截断）」标注，中文不被切坏 |
+| TestParse_RejectsForeignJSON | 普通 JSON、缺少 type/code 的 JSON 均不识别为信封 |
+
+#### 1.22.2 请求级熔断与配置（`internal/mcp/breaker_test.go`、`internal/mcp/config_test.go`、`internal/mcp/manager_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestRequestState_BreakerLifecycle | 连续失败达到阈值后打开，打开后 `IsOpen` 为真 |
+| TestRequestState_SuccessResetsConsecutive | 一次成功清零连续失败计数 |
+| TestRequestState_ZeroThresholdNeverOpens | 阈值为 0 时不熔断 |
+| TestRequestState_ScopedByContextAndMCP | 熔断状态按请求上下文与 MCP 名隔离 |
+| TestRequestState_NilSafe | 无状态与 nil 接收者安全 |
+| TestMCPConfig_Defaults | `timeout_seconds` 缺省 60、`error_policy` 缺省 `report`、`max_consecutive_failures` 缺省 2 |
+| TestMCPConfig_ExplicitZeroDisablesBreaker | 显式 0 关闭熔断，区别于缺省 2 |
+| TestMCPConfig_Validate | 非法超时、策略与负阈值被拒绝 |
+| TestManager_InvalidErrorPolicyIsolation | 非法 `error_policy` 只记录该 MCP 的发现错误，不影响其他 MCP |
+
+#### 1.22.3 MCP 工具适配层（`internal/mcp/tool_test.go`、`manager_e2e_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestMCPTool_Success | 成功调用原样返回结果 JSON |
+| TestMCPTool_IsErrorEnvelope | `result.IsError` 映射为 `tool_execution_error` 信封，不计入熔断 |
+| TestMCPTool_TransportError | 其他传输错误映射为 `tool_unavailable` |
+| TestMCPTool_Timeout | 单次调用超时返回 `tool_timeout`，不拖死请求 |
+| TestMCPTool_RequestCanceled | 请求已取消时返回 ctx error，不产生信封 |
+| TestMCPTool_ToolNotFound | 协议错误表明工具不存在时返回 `tool_not_found` 并附可用工具清单，不计入熔断 |
+| TestMCPTool_MalformedArguments | 入参不是合法 JSON 时返回 `tool_arguments_invalid` 信封，不访问 Server，不计入熔断（阈值 1 时熔断仍关闭） |
+| TestMCPTool_InvalidParamsArguments | Server 以 `mcp.ErrInvalidParams` 拒绝参数时同样返回 `tool_arguments_invalid`，不计入熔断 |
+| TestMCPTool_BreakerOpensAndShortCircuits | 达到阈值后后续调用直接返回 `tool_unavailable`，不再访问 Server |
+| TestMCPTool_AbortPolicy | `error_policy=abort` 时返回 `*AbortError`（携带 code 与工具名；测试断言 code），不产生结果 |
+| TestMCPTool_LogsStructuredFields | 失败日志级别 ERROR，字段含 `session_id`、`chat_id`（空串）、`mcp_name`、`tool_name`、`code`、`duration_ms`；会话 logger 由 ctx 注入 |
+| TestIsToolNotFound | `ErrMethodNotFound`、含 not found/unknown tool 的 `ErrInvalidParams` 判为工具不存在；单独 `ErrInvalidParams` 不算 |
+| TestManager_AllowlistFiltersAvailableTools | 配置白名单时，`tool_not_found` 提示携带的可用工具清单只含放行的工具 |
+| TestManager_Load_StdioInvokeThroughOwnAdapter | stdio 端到端：自有适配层可真实调用工具 |
+
+#### 1.22.4 终止分类与引擎（`internal/agent/run_error_test.go`、`engine_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestClassifyTermination | 类型判定优先：取消、abort、单步超时、最大步数、Agent/模型不可用、上下文超限、LLM 不可用、其余兜底 `execution_error` |
+| TestClassifyTermination_Cancelled | 请求 ctx 已取消或错误链含 `context.Canceled` 时返回 nil，按取消处理 |
+| TestIsMaxIterations | 任意层级包装的 `ErrExceedMaxIterations` 均识别 |
+| TestEngine_MCPEnvelopeMarksStepFailed | 工具结果命中错误信封时步骤记为 `failed`，工具结果 `error=true` |
+| TestEngine_ForeignJSONToolResultIsNotFailed | 非信封 JSON 工具结果不误判为失败 |
+| TestEngine_EnvelopeLogCarriesCodeAndToolName | 错误信封日志为 WARN，携带 `code`、`tool_name`、`chat_id` |
+| TestEngine_AbortErrorTerminatesWithCode | abort 错误终止本轮，日志携带 `code`、`chat_id`、`agent_name`、`tool_name`，未结束步骤置为失败 |
+
+#### 1.22.5 执行器与委派（`internal/agent/executor_test.go`、`delegation_test.go`、`agent_build_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestExecutor_ErrorEventCarriesCode | 终止类错误通过 error 事件下发对应 code 与面向用户文案 |
+| TestExecutor_MaxIterationsKeepsPartialContent | 最大步数耗尽时失败轮次保留已产出正文 |
+| TestExecutor_EngineCancelledPersistsCancelled | 请求 ctx 仍存活但引擎报告 Cancelled 时落 `cancelled`，不写 error 事件、不落空 completed |
+| TestDelegation_InvalidJSONReturnsToolResult | `call_agent` 入参不是合法 JSON 时返回 `tool_arguments_invalid` 工具结果，父执行继续 |
+| TestDelegation_ChildMaxIterationsReturnsPartial | 子执行最大步数耗尽转为 `delegation_*` 工具结果，父执行继续 |
+| TestDelegation_ChildMaxIterationsKeepsPartialContent | 子执行部分正文以「未完成」标注随工具结果返回 |
+| TestNewUnknownToolsHandler_ReturnsAvailableList | 未知工具纠正以 `tool_not_found` 信封返回，message 保留纠正文案与可用工具清单，detail 为原始工具名 |
+| TestNewUnknownToolsHandler_CanceledContextReturnsErr | ctx 已取消时优先返回 ctx error |
+
+#### 1.22.6 接口与日志字段（`internal/api/handler/chat_test.go`、`internal/agent/sse_test.go`）
+
+| 测试函数 | 测试内容 |
+|---------|---------|
+| TestChatHandler_NonStreamErrorHasCode | 非流式失败时 `message.error` 同时带面向用户文案与错误码 `execution_error` |
+| TestChatHandler_StreamErrorAfterHeader | 流已开始后失败仍以 error 事件（含 code）与 `[DONE]` 结束 |
+| TestChatHandler_NonStreamPanicReturnsGenericError | 执行器 panic 时客户端只看到通用失败文案与 `execution_error`，panic 细节不进入响应 |
+| TestSSEWriter_WriteErrorCode | SSE error 事件的 `error.code` 与 `error.message` 按入参下发 |
+| TestSSEWriter_ErrorUsesAPIErrorAndEnvelope | error 事件沿用 OpenAI 兼容信封结构 |
+
+开启字段断言的两处日志：`TestMCPTool_LogsStructuredFields`（MCP 调用日志）与 `TestEngine_EnvelopeLogCarriesCodeAndToolName`（工具错误信封日志）。
+
+---
+
 ## 二、系统测试（Python）
 
 位于 `tests/python/` 目录，使用 pytest 框架。

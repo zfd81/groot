@@ -14,6 +14,7 @@ import (
 
 	"github.com/zfd81/groot/internal/config"
 	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/toolerr"
 )
 
 // defaultAgentDescription 是定义未给出 description 时 eino Agent 的描述，仅为可读。
@@ -208,6 +209,7 @@ func newUnknownToolsHandler(tools []tool.BaseTool, log *logger.Logger) func(ctx 
 		if names := toolNames(ctx, tools); len(names) > 0 {
 			available = strings.Join(names, "、")
 		}
-		return fmt.Sprintf("未知工具 %q。当前可用工具：%s。请从可用工具中选择，或直接回答用户，不要重复调用不存在的工具。", name, available), nil
+		msg := fmt.Sprintf("未知工具 %q。当前可用工具：%s。请从可用工具中选择，或直接回答用户，不要重复调用不存在的工具。", name, available)
+		return toolerr.New(toolerr.CodeToolNotFound, msg, name).JSON(), nil
 	}
 }

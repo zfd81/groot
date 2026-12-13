@@ -93,6 +93,8 @@ type fakeChatExecutor struct {
 	status    agent.TaskStatus
 	// resolvedModel 非空时写回 task.ResolvedModel，模拟执行器回写实际使用的模型
 	resolvedModel string
+	// panicValue 非 nil 时执行器直接 panic，模拟内部异常
+	panicValue any
 }
 
 func (f *fakeChatExecutor) Execute(_ context.Context, sessionID string, task *agent.Task, events agent.EventWriter) {
@@ -102,7 +104,12 @@ func (f *fakeChatExecutor) Execute(_ context.Context, sessionID string, task *ag
 	f.task = task
 	messages, finish, usage, errMsg, errCode, status := f.messages, f.finish, f.usage, f.errMsg, f.errCode, f.status
 	resolvedModel := f.resolvedModel
+	panicValue := f.panicValue
 	f.mu.Unlock()
+
+	if panicValue != nil {
+		panic(panicValue)
+	}
 
 	if resolvedModel != "" {
 		task.ResolvedModel = resolvedModel
@@ -301,6 +308,49 @@ func TestChatHandler_NonStreamCompletionShape(t *testing.T) {
 	}
 	if task == nil || task.ModelName != "" || task.Round != 1 {
 		t.Errorf("task 组装不符合预期: %+v", task)
+	}
+}
+
+// TestChatHandler_NonStreamPanicReturnsGenericError 验证执行器 panic 时客户端只看到
+// 通用失败文案与 execution_error，panic 值不进入响应。
+func TestChatHandler_NonStreamPanicReturnsGenericError(t *testing.T) {
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+	env.exec.panicValue = "secret internal detail"
+
+	rc := newChatPostContext(simpleChatBody(""))
+	setIdentity(rc, "web", "", "")
+
+	env.h.Handle(context.Background(), rc)
+
+	if got := rc.Response.StatusCode(); got != 200 {
+		t.Fatalf("期望 200，实际 %d", got)
+	}
+	body := rc.Response.Body()
+	if strings.Contains(string(body), "secret internal detail") {
+		t.Fatalf("响应泄露了 panic 细节: %s", body)
+	}
+	var resp struct {
+		Choices []struct {
+			Message struct {
+				Error *struct {
+					Message string `json:"message"`
+					Code    string `json:"code"`
+				} `json:"error"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("响应体不是合法 JSON: %v, body=%s", err, body)
+	}
+	if len(resp.Choices) != 1 || resp.Choices[0].Message.Error == nil {
+		t.Fatalf("失败响应缺少 message.error: %s", body)
+	}
+	e := resp.Choices[0].Message.Error
+	if e.Message != "执行失败，请稍后重试或联系管理员" {
+		t.Errorf("message.error.message = %q", e.Message)
+	}
+	if e.Code != "execution_error" {
+		t.Errorf("message.error.code = %q, want execution_error", e.Code)
 	}
 }
 

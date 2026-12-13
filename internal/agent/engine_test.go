@@ -649,16 +649,36 @@ func TestEngine_AbortErrorTerminatesWithCode(t *testing.T) {
 	m := newScriptedModel(func(call int, _ []*schema.Message) *schema.Message {
 		return toolCallMsg("call-pay", "read_file", `{"path":"a.txt"}`)
 	})
-	abort := &mcp.AbortError{Code: toolerr.CodeToolExecutionError, Message: "扣款失败"}
+	abort := &mcp.AbortError{Code: toolerr.CodeToolExecutionError, Message: "扣款失败", ToolName: "read_file"}
 	tree := NewExecutionTree(fxRootID, MainAgentName, "go", time.Now())
 	ag, err := newPremiseAgent(context.Background(), fxRootID, m, engineTestTool{name: "read_file", err: abort})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, res, runErr := runEngine(t, tree, ag, logger.NewNop())
+	log, logs := logger.NewObserved()
+	_, res, runErr := runEngine(t, tree, ag, log)
 	if runErr == nil || res != nil {
 		t.Fatalf("Run = %+v, %v, want an error and no result", res, runErr)
+	}
+
+	// abort 日志带完整定位字段：code、chat_id、agent_name、tool_name。
+	entries := logs.FilterMessage("工具以 abort 策略终止本轮").All()
+	if len(entries) != 1 {
+		t.Fatalf("%d abort log entries, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if fields["code"] != toolerr.CodeToolExecutionError {
+		t.Errorf("code = %v, want %q", fields["code"], toolerr.CodeToolExecutionError)
+	}
+	if fields["chat_id"] != fxRootID {
+		t.Errorf("chat_id = %v, want %q", fields["chat_id"], fxRootID)
+	}
+	if fields["agent_name"] != MainAgentName {
+		t.Errorf("agent_name = %v, want %q", fields["agent_name"], MainAgentName)
+	}
+	if fields["tool_name"] != "read_file" {
+		t.Errorf("tool_name = %v, want read_file", fields["tool_name"])
 	}
 	var re *RunError
 	if !errors.As(runErr, &re) {

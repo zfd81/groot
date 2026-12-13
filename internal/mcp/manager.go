@@ -341,7 +341,7 @@ func (m *Manager) Load(path string) error {
 
 // listTools 列出 MCP Server 提供的工具，并按配置白名单过滤。
 // 返回的 eino 工具与 ToolDefinition 一一对应、下标相同；
-// 每个工具携带该 MCP 全部发现的工具名，供「工具不存在」错误提示使用。
+// 每个工具携带放行清单过滤后的可调用工具名，供「工具不存在」错误提示使用。
 func (m *Manager) listTools(ctx context.Context, cli client.MCPClient, cfg *MCPConfig, headers http.Header) ([]tool.BaseTool, []ToolDefinition, error) {
 	result, err := cli.ListTools(ctx, mcp.ListToolsRequest{Header: headers})
 	if err != nil {
@@ -356,20 +356,17 @@ func (m *Manager) listTools(ctx context.Context, cli client.MCPClient, cfg *MCPC
 		}
 	}
 
-	available := make([]string, 0, len(result.Tools))
-	for _, t := range result.Tools {
-		available = append(available, t.Name)
-	}
-	sort.Strings(available)
-
 	tools := make([]tool.BaseTool, 0, len(result.Tools))
 	defs := make([]ToolDefinition, 0, len(result.Tools))
+	// 可用工具清单只包含放行的工具：tool_not_found 的提示不得泄露被配置排除的工具。
+	available := make([]string, 0, len(result.Tools))
 	for _, t := range result.Tools {
 		if allow != nil {
 			if _, ok := allow[t.Name]; !ok {
 				continue
 			}
 		}
+		available = append(available, t.Name)
 
 		schemaJSON, err := json.Marshal(t.InputSchema)
 		if err != nil {
@@ -398,6 +395,7 @@ func (m *Manager) listTools(ctx context.Context, cli client.MCPClient, cfg *MCPC
 			InputSchema: defSchema,
 		})
 	}
+	sort.Strings(available)
 
 	return tools, defs, nil
 }

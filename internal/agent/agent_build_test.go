@@ -22,6 +22,7 @@ import (
 	"github.com/zfd81/groot/internal/llm"
 	"github.com/zfd81/groot/internal/logger"
 	"github.com/zfd81/groot/internal/memory"
+	"github.com/zfd81/groot/internal/toolerr"
 )
 
 // fxRootID 是夹具中顶层执行的 chat_id。
@@ -603,10 +604,20 @@ func TestNewUnknownToolsHandler_ReturnsAvailableList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler 返回 error: %v", err)
 	}
+	env, ok := toolerr.Parse(got)
+	if !ok {
+		t.Fatalf("返回串不是错误信封: %q", got)
+	}
+	if env.Code != toolerr.CodeToolNotFound {
+		t.Errorf("code = %q, want %q", env.Code, toolerr.CodeToolNotFound)
+	}
 	for _, want := range []string{"missing_tool", "read_file", "search"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("返回串缺少 %q: %q", want, got)
+		if !strings.Contains(env.Message, want) {
+			t.Errorf("信封 message 缺少 %q: %q", want, env.Message)
 		}
+	}
+	if env.Detail != "missing_tool" {
+		t.Errorf("detail = %q, want missing_tool", env.Detail)
 	}
 }
 

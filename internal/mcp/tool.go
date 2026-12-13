@@ -26,9 +26,10 @@ type toolCaller interface {
 // AbortError 表示在 error_policy=abort 的 MCP 上发生了工具级或传输级错误。
 // 工具以返回 error 的方式终止本轮执行；Code 对应工具错误信封的错误码。
 type AbortError struct {
-	Code    string
-	Message string
-	Detail  string
+	Code     string
+	Message  string
+	Detail   string
+	ToolName string
 }
 
 // Error 返回面向用户的错误信息。
@@ -92,7 +93,7 @@ func (t *mcpTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ..
 	state := RequestStateFrom(ctx)
 	if state.IsOpen(t.mcpName) {
 		msg := fmt.Sprintf("该 MCP 本次请求已不可用，不要再调用该工具（MCP：%s，工具：%s）", t.mcpName, t.info.Name)
-		return t.fail(toolerr.CodeToolUnavailable, msg, "", levelError, start, nil)
+		return t.fail(ctx, toolerr.CodeToolUnavailable, msg, "", levelError, start, nil)
 	}
 
 	args := strings.TrimSpace(argumentsInJSON)
@@ -100,7 +101,13 @@ func (t *mcpTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ..
 		args = "{}"
 	}
 
-	// 3. 在单次调用超时内执行。
+	// 3. 入参不是合法 JSON：模型可自行纠正，不访问 Server，也不计入熔断。
+	if !json.Valid([]byte(args)) {
+		msg := fmt.Sprintf("工具 %s 的入参不是合法 JSON，请修正参数格式后重试（MCP：%s）。", t.info.Name, t.mcpName)
+		return t.fail(ctx, toolerr.CodeToolArgumentsInvalid, msg, args, levelWarn, start, nil)
+	}
+
+	// 4. 在单次调用超时内执行。
 	callCtx, cancel := context.WithTimeout(ctx, t.timeout)
 	defer cancel()
 
@@ -112,11 +119,11 @@ func (t *mcpTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ..
 		Header: t.headers,
 	})
 	if err != nil {
-		// 4a. 请求上下文已结束：取消或上游超时，不产生信封。
+		// 5a. 请求上下文已结束：取消或上游超时，不产生信封。
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
 		}
-		// 4b. 协议错误表明工具不存在：附可用工具清单，不计入熔断。
+		// 5b. 协议错误表明工具不存在：附可用工具清单，不计入熔断。
 		if isToolNotFound(err) {
 			msg := fmt.Sprintf("工具 %s 不存在：MCP %s 未提供该工具，请从可用工具中选择。", t.info.Name, t.mcpName)
 			if len(t.available) > 0 {
@@ -124,20 +131,25 @@ func (t *mcpTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ..
 			} else {
 				msg += "当前没有可用的工具。"
 			}
-			return t.fail(toolerr.CodeToolNotFound, msg, err.Error(), levelWarn, start, err)
+			return t.fail(ctx, toolerr.CodeToolNotFound, msg, err.Error(), levelWarn, start, err)
 		}
-		// 4c. 本次调用超时：计入熔断。
+		// 5c. Server 以 INVALID_PARAMS 拒绝入参：是模型的参数错误，可纠正，不计入熔断。
+		if errors.Is(err, mcp.ErrInvalidParams) {
+			msg := fmt.Sprintf("工具 %s 的参数不合法：MCP %s 拒绝了本次入参，请调整参数后重试。", t.info.Name, t.mcpName)
+			return t.fail(ctx, toolerr.CodeToolArgumentsInvalid, msg, err.Error(), levelWarn, start, err)
+		}
+		// 5d. 本次调用超时：计入熔断。
 		state.MarkFailure(t.mcpName, t.threshold)
 		if callCtx.Err() != nil {
 			msg := fmt.Sprintf("调用工具 %s 超时（MCP %s 本次不可用），可稍后重试或改用其他工具。", t.info.Name, t.mcpName)
-			return t.fail(toolerr.CodeToolTimeout, msg, err.Error(), levelError, start, err)
+			return t.fail(ctx, toolerr.CodeToolTimeout, msg, err.Error(), levelError, start, err)
 		}
-		// 4d. 其他传输错误：计入熔断。
+		// 5e. 其他传输错误：计入熔断。
 		msg := fmt.Sprintf("调用工具 %s 失败：MCP %s 本次不可用，请改用其他工具或稍后重试。", t.info.Name, t.mcpName)
-		return t.fail(toolerr.CodeToolUnavailable, msg, err.Error(), levelError, start, err)
+		return t.fail(ctx, toolerr.CodeToolUnavailable, msg, err.Error(), levelError, start, err)
 	}
 
-	// 5. Server 正常响应：清零连续失败计数。
+	// 6. Server 正常响应：清零连续失败计数。
 	state.MarkSuccess(t.mcpName)
 
 	if result.IsError {
@@ -146,25 +158,25 @@ func (t *mcpTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ..
 		if msg == "" {
 			msg = fmt.Sprintf("工具 %s 执行失败", t.info.Name)
 		}
-		return t.fail(toolerr.CodeToolExecutionError, msg, string(detail), levelWarn, start, nil)
+		return t.fail(ctx, toolerr.CodeToolExecutionError, msg, string(detail), levelWarn, start, nil)
 	}
 
-	// 6. 成功：原样返回结果 JSON。
+	// 7. 成功：原样返回结果 JSON。
 	data, err := json.Marshal(result)
 	if err != nil {
 		msg := fmt.Sprintf("工具 %s 的结果无法序列化：%v", t.info.Name, err)
-		return t.fail(toolerr.CodeToolUnavailable, msg, err.Error(), levelError, start, err)
+		return t.fail(ctx, toolerr.CodeToolUnavailable, msg, err.Error(), levelError, start, err)
 	}
-	t.logCall(levelInfo, "", start, nil)
+	t.logCall(ctx, levelInfo, "", start, nil)
 	return string(data), nil
 }
 
 // fail 记录日志并构造错误信封；abort 策略下改为返回 *AbortError。
-func (t *mcpTool) fail(code, message, detail string, level logLevel, start time.Time, err error) (string, error) {
+func (t *mcpTool) fail(ctx context.Context, code, message, detail string, level logLevel, start time.Time, err error) (string, error) {
 	env := toolerr.New(code, message, detail)
-	t.logCall(level, code, start, err)
+	t.logCall(ctx, level, code, start, err)
 	if t.policy == ErrorPolicyAbort {
-		return "", &AbortError{Code: env.Code, Message: env.Message, Detail: env.Detail}
+		return "", &AbortError{Code: env.Code, Message: env.Message, Detail: env.Detail, ToolName: t.info.Name}
 	}
 	return env.JSON(), nil
 }
@@ -177,13 +189,19 @@ const (
 	levelError
 )
 
-// logCall 输出结构化调用日志。字段固定为 mcp_name、tool_name、code、
-// duration_ms；不记录任何请求头，避免泄露认证信息。
-func (t *mcpTool) logCall(level logLevel, code string, start time.Time, err error) {
-	if t.log == nil {
+// logCall 输出结构化调用日志。使用执行器注入 ctx 的会话 logger（携带
+// session_id），字段为 chat_id、mcp_name、tool_name、code、duration_ms。
+// 适配层从 ctx 取不到对话 ID，chat_id 记为空串；不记录任何请求头，避免泄露认证信息。
+func (t *mcpTool) logCall(ctx context.Context, level logLevel, code string, start time.Time, err error) {
+	log := logger.FromContext(ctx)
+	if log == nil {
+		log = t.log
+	}
+	if log == nil {
 		return
 	}
 	fields := []zap.Field{
+		zap.String("chat_id", ""),
 		zap.String("mcp_name", t.mcpName),
 		zap.String("tool_name", t.info.Name),
 		zap.String("code", code),
@@ -194,11 +212,11 @@ func (t *mcpTool) logCall(level logLevel, code string, start time.Time, err erro
 	}
 	switch level {
 	case levelError:
-		t.log.Error("MCP 工具调用失败", fields...)
+		log.Error("MCP 工具调用失败", fields...)
 	case levelWarn:
-		t.log.Warn("MCP 工具调用失败", fields...)
+		log.Warn("MCP 工具调用失败", fields...)
 	default:
-		t.log.Info("MCP 工具调用成功", fields...)
+		log.Info("MCP 工具调用成功", fields...)
 	}
 }
 

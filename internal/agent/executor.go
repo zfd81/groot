@@ -182,17 +182,19 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 	// 保证每条路径上 [DONE] 恰好一次、有用量时 usage 恰好一次且在它之前。
 	var runErr error
 	streamClosed := false
+	cancelled := false
 	if !found {
 		sessionLog.Error("Agent 不可用", zap.String("agent_name", task.AgentName))
 		runErr = &RunError{Code: CodeAgentUnavailable, Message: msgAgentUnavailable}
 	} else {
-		streamClosed, runErr = e.run(ctx, sessionID, task, entry, tree, rt, events, sessionLog)
+		streamClosed, cancelled, runErr = e.run(ctx, sessionID, task, entry, tree, rt, events, sessionLog)
 	}
 
 	root := tree.RootChatID()
 	switch {
-	case ctx.Err() != nil:
-		// 请求断开、用户停止与上层超时都记为取消；此时出现的错误是取消的结果，不写 error 事件
+	case ctx.Err() != nil || cancelled:
+		// 请求断开、用户停止与上层超时都记为取消；引擎在请求 ctx 仍存活时报告
+		// Cancelled（错误链里出现 context.Canceled）同样按取消收尾，不写 error 事件。
 		task.Status = StatusCancelled
 		tree.Finish(root, "", string(StatusCancelled), nil, time.Now())
 	case runErr != nil:
@@ -257,7 +259,7 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 // run 装配执行者并运行到结束。装配成功后把实际模型同步给事件输出与 task。
 // streamClosed 报告 Engine 是否已写出流的结尾（usage 与 [DONE]）：它只在返回 nil error 时写出。
 func (e *Executor) run(ctx context.Context, sessionID string, task *Task, entry *AgentEntry, tree *ExecutionTree,
-	rt setting.RuntimeSettings, events EventWriter, log *logger.Logger) (streamClosed bool, err error) {
+	rt setting.RuntimeSettings, events EventWriter, log *logger.Logger) (streamClosed bool, cancelled bool, err error) {
 	maxDepth, execTimeout := delegationLimits(rt.Delegation)
 	var extraPrompt []string
 	if task.Prompt != "" {
@@ -283,16 +285,17 @@ func (e *Executor) run(ctx context.Context, sessionID string, task *Task, entry 
 		},
 	})
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	events.SetModel(resolvedModel)
 	task.ResolvedModel = resolvedModel
 
 	msgs := buildMessageList(task.Instruction, historyFor(task), task.MultiModalContents)
-	if _, err := NewEngine(EngineConfig{Log: log, Tree: tree}).Run(ctx, ag, msgs, newProgressCallback(ctx, events)); err != nil {
-		return false, err
+	res, err := NewEngine(EngineConfig{Log: log, Tree: tree}).Run(ctx, ag, msgs, newProgressCallback(ctx, events))
+	if err != nil {
+		return false, false, err
 	}
-	return true, nil
+	return true, res.Cancelled, nil
 }
 
 // historyFor 组装传给引擎的历史消息：服务端会话历史在前，调用方在 messages 中

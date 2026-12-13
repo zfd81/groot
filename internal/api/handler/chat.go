@@ -255,7 +255,7 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 					sessionLog.Error(fmt.Sprintf("Agent 执行异常(panic): %v", r))
 					task.Status = agent.StatusFailed
 					// panic 也必须以 error 事件到达客户端，再紧跟 [DONE]，否则表现为静默空回复
-					events.WriteError(agent.EventSource{}, agent.CodeExecutionError, fmt.Sprintf("Agent 执行异常: %v", r))
+					events.WriteError(agent.EventSource{}, agent.CodeExecutionError, "执行失败，请稍后重试或联系管理员")
 					events.WriteDone()
 				}
 			}()
@@ -277,8 +277,10 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 		defer func() {
 			if r := recover(); r != nil {
 				task.Status = agent.StatusFailed
-				// panic 同样要落到响应的 message.error，否则调用方只能看到空回复
-				agg.WriteError(agent.EventSource{}, agent.CodeExecutionError, fmt.Sprintf("Agent 执行异常: %v", r))
+				// panic 同样要落到响应的 message.error，否则调用方只能看到空回复；
+				// 原始 panic 值只进服务端日志，不向客户端暴露内部细节。
+				sessionLog.Error(fmt.Sprintf("Agent 执行异常(panic): %v", r))
+				agg.WriteError(agent.EventSource{}, agent.CodeExecutionError, "执行失败，请稍后重试或联系管理员")
 			}
 		}()
 		h.agentExecutor.Execute(active.Context(), sessionID, task, agg)

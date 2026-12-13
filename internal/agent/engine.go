@@ -146,9 +146,15 @@ eventLoop:
 				var abortErr *mcp.AbortError
 				if errors.As(event.Err, &abortErr) {
 					e.tree.FailOpenSteps(event.AgentName, abortErr.Code, abortErr.Message)
+					agentName := ""
+					if info, ok := e.tree.Info(event.AgentName); ok {
+						agentName = info.AgentName
+					}
 					e.log.Error("工具以 abort 策略终止本轮",
 						zap.String("code", abortErr.Code),
-						zap.String("chat_id", event.AgentName))
+						zap.String("chat_id", event.AgentName),
+						zap.String("agent_name", agentName),
+						zap.String("tool_name", abortErr.ToolName))
 				}
 				runErr := classifyTermination(ctx, event.Err)
 				if runErr == nil {

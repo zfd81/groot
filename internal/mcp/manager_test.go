@@ -804,3 +804,18 @@ func TestManager_InvalidErrorPolicyIsolation(t *testing.T) {
 		t.Fatalf("discovery error = %q, want error_policy", got)
 	}
 }
+
+// 配置白名单时，tool_not_found 提示携带的可用工具清单同样只含放行的工具。
+func TestManager_AllowlistFiltersAvailableTools(t *testing.T) {
+	m := loadManager(t, writeStdioConfig(t, true, `,"tools":[{"name":"read_file"}]`))
+
+	tools := m.GetTools()
+	if len(tools) != 1 {
+		t.Fatalf("eino 工具数 = %d, want 1", len(tools))
+	}
+	mt, ok := tools[0].(*mcpTool)
+	if !ok {
+		t.Fatalf("工具类型 = %T, want *mcpTool", tools[0])
+	}
+	assertNames(t, "available", mt.available, []string{"read_file"})
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 	"github.com/mark3labs/mcp-go/mcp"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
 	"github.com/zfd81/groot/internal/logger"
@@ -39,9 +40,14 @@ func invoke(t *testing.T, cli toolCaller, cfg *MCPConfig, available []string) (s
 
 func invokeContext(t *testing.T, ctx context.Context, cli toolCaller, cfg *MCPConfig, available []string) (string, error) {
 	t.Helper()
+	return invokeArgs(t, ctx, cli, cfg, available, `{}`)
+}
+
+func invokeArgs(t *testing.T, ctx context.Context, cli toolCaller, cfg *MCPConfig, available []string, args string) (string, error) {
+	t.Helper()
 	info := &schema.ToolInfo{Name: "t", Desc: "test tool"}
 	mt := newMCPTool("t", cli, cfg, info, nil, available, logger.NewNop())
-	return mt.InvokableRun(ctx, `{}`)
+	return mt.InvokableRun(ctx, args)
 }
 
 func TestMCPTool_Success(t *testing.T) {
@@ -177,6 +183,58 @@ func TestMCPTool_ToolNotFound(t *testing.T) {
 	}
 }
 
+// 模型给出非法 JSON 入参：返回可纠正的 tool_arguments_invalid 信封，不访问 Server，也不计入熔断。
+func TestMCPTool_MalformedArguments(t *testing.T) {
+	fake := &fakeCaller{fn: func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		t.Fatal("malformed arguments must not reach CallTool")
+		return nil, nil
+	}}
+	ctx := WithRequestState(context.Background())
+	raw := `{"path":`
+	out, err := invokeArgs(t, ctx, fake, testConfig(60, "", intPtr(1)), nil, raw)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	env, ok := toolerr.Parse(out)
+	if !ok {
+		t.Fatalf("not an envelope: %q", out)
+	}
+	if env.Code != toolerr.CodeToolArgumentsInvalid {
+		t.Fatalf("code = %q, want %q", env.Code, toolerr.CodeToolArgumentsInvalid)
+	}
+	if env.Detail != raw {
+		t.Fatalf("detail = %q, want raw args %q", env.Detail, raw)
+	}
+	if fake.calls != 0 {
+		t.Fatalf("calls = %d, want 0", fake.calls)
+	}
+	if RequestStateFrom(ctx).IsOpen("fake") {
+		t.Fatal("invalid arguments must not trip the breaker")
+	}
+}
+
+// Server 以 JSON-RPC INVALID_PARAMS 拒绝参数（非工具不存在）：同样返回可纠正信封，不计入熔断。
+func TestMCPTool_InvalidParamsArguments(t *testing.T) {
+	fake := &fakeCaller{fn: func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return nil, mcp.ErrInvalidParams
+	}}
+	ctx := WithRequestState(context.Background())
+	out, err := invokeContext(t, ctx, fake, testConfig(60, "", intPtr(1)), nil)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	env, ok := toolerr.Parse(out)
+	if !ok {
+		t.Fatalf("not an envelope: %q", out)
+	}
+	if env.Code != toolerr.CodeToolArgumentsInvalid {
+		t.Fatalf("code = %q, want %q", env.Code, toolerr.CodeToolArgumentsInvalid)
+	}
+	if RequestStateFrom(ctx).IsOpen("fake") {
+		t.Fatal("invalid params must not trip the breaker")
+	}
+}
+
 func TestMCPTool_BreakerOpensAndShortCircuits(t *testing.T) {
 	fake := &fakeCaller{fn: func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return nil, errors.New("connection refused")
@@ -234,7 +292,8 @@ func TestMCPTool_AbortPolicy(t *testing.T) {
 	}
 }
 
-// 失败调用写入结构化日志：mcp_name、tool_name、code、duration_ms，级别为 ERROR。
+// 失败调用写入结构化日志：session_id、chat_id、mcp_name、tool_name、code、duration_ms，级别为 ERROR。
+// 会话 logger 由执行器注入 ctx，适配层从 ctx 取用。
 func TestMCPTool_LogsStructuredFields(t *testing.T) {
 	fake := &fakeCaller{fn: func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return nil, errors.New("connection refused")
@@ -242,7 +301,8 @@ func TestMCPTool_LogsStructuredFields(t *testing.T) {
 	log, logs := logger.NewObserved()
 	info := &schema.ToolInfo{Name: "t", Desc: "test tool"}
 	mt := newMCPTool("t", fake, testConfig(60, "", nil), info, nil, nil, log)
-	if _, err := mt.InvokableRun(context.Background(), `{}`); err != nil {
+	ctx := logger.NewContext(context.Background(), log.With(zap.String("session_id", "sess_test")))
+	if _, err := mt.InvokableRun(ctx, `{}`); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 
@@ -255,6 +315,12 @@ func TestMCPTool_LogsStructuredFields(t *testing.T) {
 		t.Errorf("level = %v, want ERROR", entry.Level)
 	}
 	fields := entry.ContextMap()
+	if fields["session_id"] != "sess_test" {
+		t.Errorf("session_id = %v, want sess_test", fields["session_id"])
+	}
+	if got, ok := fields["chat_id"]; !ok || got != "" {
+		t.Errorf("chat_id = %v (present=%v), want empty string", got, ok)
+	}
 	if fields["mcp_name"] != "fake" {
 		t.Errorf("mcp_name = %v, want fake", fields["mcp_name"])
 	}
