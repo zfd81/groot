@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
+	"go.uber.org/zap"
 
 	"github.com/zfd81/groot/internal/config"
 	"github.com/zfd81/groot/internal/logger"
@@ -119,7 +120,10 @@ func (e *AgentEntry) Build(ctx context.Context, req BuildRequest) (adk.Agent, st
 		Model:         chatModel,
 		MaxIterations: rr.maxIterations,
 		ToolsConfig: adk.ToolsConfig{
-			ToolsNodeConfig: compose.ToolsNodeConfig{Tools: tools},
+			ToolsNodeConfig: compose.ToolsNodeConfig{
+				Tools:               tools,
+				UnknownToolsHandler: newUnknownToolsHandler(tools, scope.Log),
+			},
 			// 持有 call_agent 的执行把委派对象的事件向上透出
 			EmitInternalEvents: len(delegates) > 0,
 		},
@@ -166,5 +170,44 @@ func deriveReactRuntime(cfg config.ReactConfig) reactRuntime {
 		maxIterations: maxIter,
 		retryConfig:   retryCfg,
 		stepTimeout:   time.Duration(cfg.StepTimeout) * time.Second,
+	}
+}
+
+// toolNames 按出现顺序收集工具名，跳过 Info 报错与空名的工具，并去重。
+func toolNames(ctx context.Context, tools []tool.BaseTool) []string {
+	names := make([]string, 0, len(tools))
+	seen := make(map[string]struct{}, len(tools))
+	for _, t := range tools {
+		info, err := t.Info(ctx)
+		if err != nil || info == nil || info.Name == "" {
+			continue
+		}
+		if _, ok := seen[info.Name]; ok {
+			continue
+		}
+		seen[info.Name] = struct{}{}
+		names = append(names, info.Name)
+	}
+	return names
+}
+
+// newUnknownToolsHandler 返回 compose.ToolsNodeConfig 的 UnknownToolsHandler：
+// 模型调用不存在的工具时，把可用工具清单与纠正提示作为工具结果回给模型，
+// 而不是中断工具节点。ctx 已取消时返回 ctx error。
+func newUnknownToolsHandler(tools []tool.BaseTool, log *logger.Logger) func(ctx context.Context, name, input string) (string, error) {
+	return func(ctx context.Context, name, _ string) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if log != nil {
+			log.Warn("模型调用了不存在的工具",
+				zap.String("tool_name", name),
+				zap.String("code", "tool_not_found"))
+		}
+		available := "（无）"
+		if names := toolNames(ctx, tools); len(names) > 0 {
+			available = strings.Join(names, "、")
+		}
+		return fmt.Sprintf("未知工具 %q。当前可用工具：%s。请从可用工具中选择，或直接回答用户，不要重复调用不存在的工具。", name, available), nil
 	}
 }

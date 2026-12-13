@@ -9,10 +9,14 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/adk"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/mcp"
 	"github.com/zfd81/groot/internal/memory"
+	"github.com/zfd81/groot/internal/toolerr"
 )
 
 // recordedEvent 是 recordingWriter 记下的一次事件写出。
@@ -20,6 +24,7 @@ type recordedEvent struct {
 	kind       string // thinking / message / tool_calls / finish / tool_result / error / usage / done
 	src        EventSource
 	content    string
+	code       string
 	toolCalls  []ToolCall
 	toolCallID string
 	toolName   string
@@ -69,8 +74,8 @@ func (w *recordingWriter) WriteToolResult(src EventSource, toolCallID, toolName,
 	return w.add(recordedEvent{kind: "tool_result", src: src, toolCallID: toolCallID, toolName: toolName, content: content, isError: isError})
 }
 
-func (w *recordingWriter) WriteError(src EventSource, message string) error {
-	return w.add(recordedEvent{kind: "error", src: src, content: message})
+func (w *recordingWriter) WriteError(src EventSource, code, message string) error {
+	return w.add(recordedEvent{kind: "error", src: src, content: message, code: code})
 }
 
 func (w *recordingWriter) WriteUsage(usage TokenUsage) error {
@@ -408,15 +413,15 @@ func TestEngine_UnknownEventNameIsSkipped(t *testing.T) {
 	}
 }
 
-// 事件带错误时本轮终止：Run 返回 error，不下发 usage 与 [DONE]，由 Executor 统一写出。
+// 事件带错误时本轮终止：Run 返回 *RunError，不下发 usage 与 [DONE]，由 Executor 统一写出。
 func TestEngine_NodeRunErrorAbortsRound(t *testing.T) {
 	cases := []struct {
-		name       string
-		modelErr   string
-		wantPrefix string
+		name     string
+		modelErr string
+		wantCode string
 	}{
-		{"节点执行错误", "boom", "Agent 执行失败"},
-		{"连接类错误", "dial tcp 10.0.0.1:443: connection refused", "LLM 服务连接失败"},
+		{"节点执行错误", "boom", CodeExecutionError},
+		{"连接类错误", "dial tcp 10.0.0.1:443: connection refused", CodeLLMUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -429,8 +434,12 @@ func TestEngine_NodeRunErrorAbortsRound(t *testing.T) {
 			if err == nil || res != nil {
 				t.Fatalf("Run = %+v, %v, want an error and no result", res, err)
 			}
-			if !strings.HasPrefix(err.Error(), tc.wantPrefix) || !strings.Contains(err.Error(), tc.modelErr) {
-				t.Errorf("error = %q, want prefix %q carrying %q", err, tc.wantPrefix, tc.modelErr)
+			var re *RunError
+			if !errors.As(err, &re) {
+				t.Fatalf("error = %T %v, want *RunError", err, err)
+			}
+			if re.Code != tc.wantCode {
+				t.Errorf("RunError.Code = %q, want %q", re.Code, tc.wantCode)
 			}
 			if kinds := w.kinds(); len(kinds) != 0 {
 				t.Errorf("events = %q, want none", kinds)
@@ -491,48 +500,187 @@ func TestStripThinkingTags(t *testing.T) {
 	}
 }
 
-// TestClassifyRunError 验证事件循环的错误分类纯函数，优先级与原 if-chain 顺序一致：
-// mcp/command_not_allowed → 连接类 → NodeRunError → 其他。
-func TestClassifyRunError(t *testing.T) {
-	cases := []struct {
-		in   string
-		want runErrorKind
-	}{
-		{"mcp tool failed", runErrMCP},
-		{"command_not_allowed: rm", runErrMCP},
-		{"dial tcp 1.2.3.4: connection refused", runErrFatalConn},
-		{"no such host", runErrFatalConn},
-		{"request timeout", runErrFatalConn},
-		{"NodeRunError: something broke", runErrAgentFailed},
-		{"unknown garbage", runErrIgnored},
-		{"", runErrIgnored},
-		{"mcp NodeRunError", runErrMCP},                     // mcp 优先于 NodeRunError
-		{"mcp dial tcp connection refused", runErrMCP},      // mcp 优先于连接类
-		{"NodeRunError: dial tcp timeout", runErrFatalConn}, // 连接类优先于 NodeRunError
+// engineTestTool 是引擎测试用的固定工具：返回预设结果或错误。
+type engineTestTool struct {
+	name   string
+	output string
+	err    error
+}
+
+func (t engineTestTool) Info(context.Context) (*schema.ToolInfo, error) {
+	return &schema.ToolInfo{
+		Name: t.name,
+		Desc: "test tool",
+		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
+			"path": {Desc: "path", Type: schema.String},
+		}),
+	}, nil
+}
+
+func (t engineTestTool) InvokableRun(context.Context, string, ...tool.Option) (string, error) {
+	return t.output, t.err
+}
+
+// runRootAgent 以 fxRootID 为执行名装配带工具的 Agent 并跑完一轮。
+// 返回记录器、RunResult、Run 的错误与执行树记录。
+func runRootAgent(t *testing.T, ag adk.Agent) (*recordingWriter, *RunResult, error, *memory.ChatRecord) {
+	t.Helper()
+	tree := NewExecutionTree(fxRootID, MainAgentName, "go", time.Now())
+	w, res, err := runEngine(t, tree, ag, logger.NewNop())
+	// 模拟 Executor 在 Engine 正常返回后写入节点终态
+	if err == nil {
+		tree.Finish(fxRootID, "", string(StatusCompleted), nil, time.Now())
 	}
-	for _, c := range cases {
-		t.Run(c.in, func(t *testing.T) {
-			if got := classifyRunError(c.in); got != c.want {
-				t.Errorf("classifyRunError(%q) = %v, want %v", c.in, got, c.want)
-			}
-		})
+	root, _ := tree.Records("sess", 1, "", "", time.Now())
+	return w, res, err, root
+}
+
+// 工具结果内容是合法错误信封时，该步骤记为 failed 并写入 error code，
+// tool_result 以 isError 写出；整轮仍正常完成。
+func TestEngine_MCPEnvelopeMarksStepFailed(t *testing.T) {
+	m := newScriptedModel(func(call int, _ []*schema.Message) *schema.Message {
+		if call == 0 {
+			return toolCallMsg("call-read", "read_file", `{"path":"a.txt"}`)
+		}
+		return textMsg("answer")
+	})
+	toolOut := toolerr.New(toolerr.CodeToolExecutionError, "读取失败", "detail 不进步骤").JSON()
+	ag, err := newPremiseAgent(context.Background(), fxRootID, m, engineTestTool{name: "read_file", output: toolOut})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, res, runErr, root := runRootAgent(t, ag)
+	if runErr != nil || res == nil || res.Cancelled {
+		t.Fatalf("Run = %+v, %v, want a completed run", res, runErr)
+	}
+
+	results := w.ofKind("tool_result")
+	if len(results) != 1 || results[0].toolCallID != "call-read" || !results[0].isError {
+		t.Fatalf("tool results = %+v, want one isError result for call-read", results)
+	}
+
+	if root.Status != string(StatusCompleted) {
+		t.Errorf("round status = %q, want completed", root.Status)
+	}
+	if len(root.Steps) != 1 {
+		t.Fatalf("%d steps, want 1: %+v", len(root.Steps), root.Steps)
+	}
+	s := root.Steps[0]
+	if s.StepID != "call-read" || s.Status != string(StatusFailed) {
+		t.Errorf("step = %+v, want failed call-read", s)
+	}
+	if s.Error == nil || s.Error.Code != toolerr.CodeToolExecutionError || s.Error.Message != "读取失败" {
+		t.Errorf("step error = %+v, want tool_execution_error / 读取失败", s.Error)
 	}
 }
 
-func TestActionForRunError(t *testing.T) {
-	cases := []struct {
-		kind runErrorKind
-		want runErrorAction
-	}{
-		{runErrFatalConn, runErrorAbortLLMConn},
-		{runErrMCP, runErrorAbortAgent},
-		{runErrAgentFailed, runErrorAbortAgent},
-		{runErrIgnored, runErrorAbortAgent},
-	}
-	for _, c := range cases {
-		if got := actionForRunError(c.kind); got != c.want {
-			t.Errorf("actionForRunError(%v) = %v, want %v", c.kind, got, c.want)
+// 非信封 JSON 的工具结果只是普通内容，步骤保持 completed，tool_result 不带 isError。
+func TestEngine_ForeignJSONToolResultIsNotFailed(t *testing.T) {
+	m := newScriptedModel(func(call int, _ []*schema.Message) *schema.Message {
+		if call == 0 {
+			return toolCallMsg("call-read", "read_file", `{"path":"a.txt"}`)
 		}
+		return textMsg("answer")
+	})
+	ag, err := newPremiseAgent(context.Background(), fxRootID, m,
+		engineTestTool{name: "read_file", output: `{"type":"other","code":"x"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, res, runErr, root := runRootAgent(t, ag)
+	if runErr != nil || res == nil || res.Cancelled {
+		t.Fatalf("Run = %+v, %v, want a completed run", res, runErr)
+	}
+
+	for _, ev := range w.ofKind("tool_result") {
+		if ev.isError {
+			t.Errorf("tool result %+v carries isError, want false", ev)
+		}
+	}
+	if len(root.Steps) != 1 || root.Steps[0].Status != string(StatusCompleted) || root.Steps[0].Error != nil {
+		t.Errorf("steps = %+v, want one completed step without error", root.Steps)
+	}
+}
+
+// 识别到错误信封时写 WARN 级别的结构化日志，携带 code 与 tool_name。
+func TestEngine_EnvelopeLogCarriesCodeAndToolName(t *testing.T) {
+	m := newScriptedModel(func(call int, _ []*schema.Message) *schema.Message {
+		if call == 0 {
+			return toolCallMsg("call-read", "read_file", `{"path":"a.txt"}`)
+		}
+		return textMsg("answer")
+	})
+	toolOut := toolerr.New(toolerr.CodeToolExecutionError, "读取失败", "").JSON()
+	ag, err := newPremiseAgent(context.Background(), fxRootID, m, engineTestTool{name: "read_file", output: toolOut})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := NewExecutionTree(fxRootID, MainAgentName, "go", time.Now())
+	log, logs := logger.NewObserved()
+	if _, _, runErr := runEngine(t, tree, ag, log); runErr != nil {
+		t.Fatalf("Run error = %v, want nil", runErr)
+	}
+
+	entries := logs.FilterMessage("工具返回错误信封").All()
+	if len(entries) != 1 {
+		t.Fatalf("%d log entries, want 1", len(entries))
+	}
+	entry := entries[0]
+	if entry.Level != zapcore.WarnLevel {
+		t.Errorf("level = %v, want WARN", entry.Level)
+	}
+	fields := entry.ContextMap()
+	if fields["code"] != toolerr.CodeToolExecutionError {
+		t.Errorf("code = %v, want %q", fields["code"], toolerr.CodeToolExecutionError)
+	}
+	if fields["tool_name"] != "read_file" {
+		t.Errorf("tool_name = %v, want read_file", fields["tool_name"])
+	}
+	if fields["chat_id"] != fxRootID {
+		t.Errorf("chat_id = %v, want %q", fields["chat_id"], fxRootID)
+	}
+}
+
+// 工具按 abort 策略返回 *mcp.AbortError 时，Run 返回携带该码与文案的 *RunError，
+// 且未结束的步骤被置为 failed。
+func TestEngine_AbortErrorTerminatesWithCode(t *testing.T) {
+	m := newScriptedModel(func(call int, _ []*schema.Message) *schema.Message {
+		return toolCallMsg("call-pay", "read_file", `{"path":"a.txt"}`)
+	})
+	abort := &mcp.AbortError{Code: toolerr.CodeToolExecutionError, Message: "扣款失败"}
+	tree := NewExecutionTree(fxRootID, MainAgentName, "go", time.Now())
+	ag, err := newPremiseAgent(context.Background(), fxRootID, m, engineTestTool{name: "read_file", err: abort})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, res, runErr := runEngine(t, tree, ag, logger.NewNop())
+	if runErr == nil || res != nil {
+		t.Fatalf("Run = %+v, %v, want an error and no result", res, runErr)
+	}
+	var re *RunError
+	if !errors.As(runErr, &re) {
+		t.Fatalf("error = %T %v, want *RunError", runErr, runErr)
+	}
+	if re.Code != toolerr.CodeToolExecutionError || re.Message != "扣款失败" {
+		t.Errorf("RunError = %+v, want code tool_execution_error and message 扣款失败", re)
+	}
+
+	root, _ := tree.Records("sess", 1, "", "", time.Now())
+	if len(root.Steps) != 1 {
+		t.Fatalf("%d steps, want 1: %+v", len(root.Steps), root.Steps)
+	}
+	s := root.Steps[0]
+	if s.StepID != "call-pay" || s.Status != string(StatusFailed) {
+		t.Errorf("step = %+v, want failed call-pay", s)
+	}
+	if s.Error == nil || s.Error.Code != toolerr.CodeToolExecutionError || s.Error.Message != "扣款失败" {
+		t.Errorf("step error = %+v, want tool_execution_error / 扣款失败", s.Error)
+	}
+	if s.EndTime.IsZero() {
+		t.Error("step EndTime not set")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zfd81/groot/internal/logger"
@@ -783,5 +784,23 @@ func TestManager_UnregisterClearsMissingTools(t *testing.T) {
 
 	if _, ok := mgr.missingTools["fs"]; ok {
 		t.Fatal("missingTools entry should be removed on unregister")
+	}
+}
+
+// TestManager_InvalidErrorPolicyIsolation 验证非法的 error_policy 与其它加载失败
+// 一样被隔离：Load 返回 nil，错误通过健康检查（GetError）暴露。
+func TestManager_InvalidErrorPolicyIsolation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bad.json")
+	cfg := `{"name":"bad","type":"stdio","command":"/nonexistent","isActive":true,"error_policy":"ignore"}`
+	if err := os.WriteFile(path, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(logger.NewNop())
+	if err := m.Load(path); err != nil {
+		t.Fatalf("Load returned error, want isolation: %v", err)
+	}
+	if got := m.GetError("bad"); !strings.Contains(got, "error_policy") {
+		t.Fatalf("discovery error = %q, want error_policy", got)
 	}
 }

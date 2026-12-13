@@ -15,6 +15,7 @@ type Aggregator struct {
 	finishReason     string
 	usage            TokenUsage
 	errMsg           string
+	errCode          string
 }
 
 // 编译期确认 Aggregator 实现了 EventWriter。
@@ -30,6 +31,7 @@ type Result struct {
 	FinishReason     string
 	Usage            TokenUsage
 	Error            string
+	ErrorCode        string
 }
 
 // Result 在锁内拷贝聚合状态后返回值类型快照，调用方可安全读取。
@@ -43,6 +45,7 @@ func (a *Aggregator) Result() Result {
 		FinishReason:     a.finishReason,
 		Usage:            a.usage,
 		Error:            a.errMsg,
+		ErrorCode:        a.errCode,
 	}
 }
 
@@ -91,11 +94,12 @@ func (a *Aggregator) WriteToolResult(EventSource, string, string, string, bool) 
 	return nil
 }
 
-// WriteError 记录错误信息（后到者覆盖），不区分来源。
-func (a *Aggregator) WriteError(_ EventSource, message string) error {
+// WriteError 记录错误信息与错误码（后到者覆盖），不区分来源。
+func (a *Aggregator) WriteError(_ EventSource, code, message string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.errMsg = message
+	a.errCode = code
 	return nil
 }
 

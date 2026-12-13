@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,13 +12,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/eino-contrib/jsonschema"
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	"go.uber.org/zap"
 
-	mcpp "github.com/cloudwego/eino-ext/components/tool/mcp"
 	"github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/schema"
 
 	"github.com/zfd81/groot/internal/logger"
 )
@@ -269,7 +271,9 @@ func (m *Manager) LoadAll(dir string) error {
 	return nil
 }
 
-// Load parses a single MCP config file, creates client, and discovers tools via eino-ext
+// Load parses a single MCP config file, creates client, and discovers tools
+// through the own adapter. Any failure is isolated to this MCP: it is recorded
+// through Register and exposed by the health check, Load itself returns nil.
 func (m *Manager) Load(path string) error {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -283,6 +287,11 @@ func (m *Manager) Load(path string) error {
 
 	if config.Name == "" {
 		return fmt.Errorf("missing required field: name")
+	}
+
+	if err := config.Validate(); err != nil {
+		m.Register(&config, nil, err.Error())
+		return nil
 	}
 
 	if !config.IsActive {
@@ -300,21 +309,12 @@ func (m *Manager) Load(path string) error {
 		return nil
 	}
 
-	// Build mcpp.Config; if tools are pre-defined, use ToolNameList to filter
-	mcppConf := &mcpp.Config{
-		Cli:           cli,
-		CustomHeaders: expandHeaders(config.Headers),
-	}
-	if len(config.Tools) > 0 {
-		toolNames := make([]string, len(config.Tools))
-		for i, t := range config.Tools {
-			toolNames[i] = t.Name
-		}
-		mcppConf.ToolNameList = toolNames
+	headers := http.Header{}
+	for k, v := range expandHeaders(config.Headers) {
+		headers.Set(k, v)
 	}
 
-	// Discover tools via eino-ext GetTools
-	einoTools, err := mcpp.GetTools(ctx, mcppConf)
+	einoTools, toolDefs, err := m.listTools(ctx, cli, &config, headers)
 	if err != nil {
 		// 发现失败时客户端不会存进 m.clients，Manager.Close 无从关闭它。
 		// 直接关掉，避免（尤其 SSE）留下永不释放的连接与 goroutine。
@@ -326,27 +326,6 @@ func (m *Manager) Load(path string) error {
 		return nil
 	}
 
-	// Extract tool metadata from eino tools
-	toolDefs := make([]ToolDefinition, 0, len(einoTools))
-	for _, t := range einoTools {
-		info, _ := t.Info(ctx)
-		if info != nil {
-			td := ToolDefinition{
-				Name:        info.Name,
-				Description: info.Desc,
-			}
-			if info.ParamsOneOf != nil {
-				if js, e := info.ParamsOneOf.ToJSONSchema(); e == nil && js != nil {
-					data, _ := json.Marshal(js)
-					var schema map[string]interface{}
-					json.Unmarshal(data, &schema)
-					td.InputSchema = schema
-				}
-			}
-			toolDefs = append(toolDefs, td)
-		}
-	}
-
 	// Store everything: common via registerLocked, then clients+einoTools
 	m.mu.Lock()
 	m.registerLocked(&config, toolDefs, "")
@@ -356,8 +335,71 @@ func (m *Manager) Load(path string) error {
 	}
 	m.mu.Unlock()
 
-	m.logger.Info("MCP loaded via eino-ext", zap.String("name", config.Name), zap.Int("tools", len(einoTools)))
+	m.logger.Info("MCP loaded", zap.String("name", config.Name), zap.Int("tools", len(einoTools)))
 	return nil
+}
+
+// listTools 列出 MCP Server 提供的工具，并按配置白名单过滤。
+// 返回的 eino 工具与 ToolDefinition 一一对应、下标相同；
+// 每个工具携带该 MCP 全部发现的工具名，供「工具不存在」错误提示使用。
+func (m *Manager) listTools(ctx context.Context, cli client.MCPClient, cfg *MCPConfig, headers http.Header) ([]tool.BaseTool, []ToolDefinition, error) {
+	result, err := cli.ListTools(ctx, mcp.ListToolsRequest{Header: headers})
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to list MCP tools: %w", err)
+	}
+
+	var allow map[string]struct{}
+	if len(cfg.Tools) > 0 {
+		allow = make(map[string]struct{}, len(cfg.Tools))
+		for _, t := range cfg.Tools {
+			allow[t.Name] = struct{}{}
+		}
+	}
+
+	available := make([]string, 0, len(result.Tools))
+	for _, t := range result.Tools {
+		available = append(available, t.Name)
+	}
+	sort.Strings(available)
+
+	tools := make([]tool.BaseTool, 0, len(result.Tools))
+	defs := make([]ToolDefinition, 0, len(result.Tools))
+	for _, t := range result.Tools {
+		if allow != nil {
+			if _, ok := allow[t.Name]; !ok {
+				continue
+			}
+		}
+
+		schemaJSON, err := json.Marshal(t.InputSchema)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to marshal input schema of tool %s: %w", t.Name, err)
+		}
+		inputSchema := &jsonschema.Schema{}
+		if err := json.Unmarshal(schemaJSON, inputSchema); err != nil {
+			return nil, nil, fmt.Errorf("failed to parse input schema of tool %s: %w", t.Name, err)
+		}
+
+		info := &schema.ToolInfo{
+			Name:        t.Name,
+			Desc:        t.Description,
+			ParamsOneOf: schema.NewParamsOneOfByJSONSchema(inputSchema),
+		}
+
+		var defSchema map[string]interface{}
+		if err := json.Unmarshal(schemaJSON, &defSchema); err != nil {
+			return nil, nil, fmt.Errorf("failed to convert input schema of tool %s: %w", t.Name, err)
+		}
+
+		tools = append(tools, newMCPTool(t.Name, cli, cfg, info, headers, available, m.logger))
+		defs = append(defs, ToolDefinition{
+			Name:        t.Name,
+			Description: t.Description,
+			InputSchema: defSchema,
+		})
+	}
+
+	return tools, defs, nil
 }
 
 // createAndInitClient creates a mcp-go client and performs initialization handshake

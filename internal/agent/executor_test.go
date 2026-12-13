@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/zfd81/groot/internal/db"
 	"github.com/zfd81/groot/internal/logger"
 	"github.com/zfd81/groot/internal/memory"
+	"github.com/zfd81/groot/internal/repo"
 	"github.com/zfd81/groot/internal/repo/memorydb"
 	"github.com/zfd81/groot/internal/setting"
 )
@@ -337,8 +339,8 @@ func TestExecutor_AgentRemovedAfterStartupStillExecutes(t *testing.T) {
 	}
 }
 
-// 模型配置不可用等装配错误走既有的"执行失败"路径。
-func TestExecutor_BuildFailurePersistsExecutionError(t *testing.T) {
+// 模型不存在等装配错误经终止判定归为 agent_unavailable，用户文案不暴露内部错误。
+func TestExecutor_BuildFailurePersistsAgentUnavailable(t *testing.T) {
 	fx := newExecutorFixture(t, 0, map[string]string{
 		MainAgentName: agentMD("", "m-missing", "agents: []", "groot"),
 	})
@@ -350,14 +352,23 @@ func TestExecutor_BuildFailurePersistsExecutionError(t *testing.T) {
 		t.Errorf("events = %q, want error then done", got)
 	}
 	rec := fx.record(t, "chat-1")
-	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != "execution_error" {
-		t.Fatalf("record status/error = %q/%+v, want failed with execution_error", rec.Status, rec.Error)
+	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != CodeAgentUnavailable {
+		t.Fatalf("record status/error = %q/%+v, want failed with %q", rec.Status, rec.Error, CodeAgentUnavailable)
 	}
-	if !strings.Contains(rec.Error.Message, "模型配置不可用") {
-		t.Errorf("error message = %q, want the model resolution error", rec.Error.Message)
+	if rec.Error.Message != msgAgentUnavailable {
+		t.Errorf("error message = %q, want %q", rec.Error.Message, msgAgentUnavailable)
 	}
-	if task.Status != StatusFailed || task.Error == nil || task.Error.Code != "execution_error" {
-		t.Errorf("task status/error = %q/%+v, want failed with execution_error", task.Status, task.Error)
+	if strings.Contains(rec.Error.Message, "m-missing") || strings.Contains(rec.Error.Message, "模型配置不可用") {
+		t.Errorf("error message = %q, leaks internal details", rec.Error.Message)
+	}
+	if task.Status != StatusFailed || task.Error == nil || task.Error.Code != CodeAgentUnavailable {
+		t.Errorf("task status/error = %q/%+v, want failed with %q", task.Status, task.Error, CodeAgentUnavailable)
+	}
+	if task.Error.Message != msgAgentUnavailable {
+		t.Errorf("task error message = %q, want %q", task.Error.Message, msgAgentUnavailable)
+	}
+	if errs := w.ofKind("error"); len(errs) != 1 || errs[0].code != CodeAgentUnavailable || errs[0].content != msgAgentUnavailable {
+		t.Errorf("error events = %+v, want exactly one with code %q and message %q", errs, CodeAgentUnavailable, msgAgentUnavailable)
 	}
 }
 
@@ -374,8 +385,8 @@ func TestExecutor_RunFailurePersistsExecutionError(t *testing.T) {
 	if got := w.kinds(); !reflect.DeepEqual(got, []string{"error", "done"}) {
 		t.Errorf("events = %q, want error then done", got)
 	}
-	if msg := w.ofKind("error")[0].content; !strings.HasPrefix(msg, "Agent 执行失败") || !strings.Contains(msg, "boom") {
-		t.Errorf("error event = %q", msg)
+	if msg := w.ofKind("error")[0].content; msg != msgExecution {
+		t.Errorf("error event = %q, want %q", msg, msgExecution)
 	}
 	rec := fx.record(t, "chat-1")
 	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != "execution_error" || rec.Result != "" {
@@ -1145,5 +1156,142 @@ func TestExecutor_ExecuteMarksEveryTerminalStatusExactlyOnce(t *testing.T) {
 	e3.Execute(context.Background(), execSessionID, newTask("chat-nil-rt", "nope"), NopEventWriter())
 	if got := rt.CompletedChatCount(); got != before+1 {
 		t.Errorf("nil-runtime executor must not touch the shared runtime counter: got %d, want %d", got, before+1)
+	}
+}
+
+// staticSettingRepo 是只返回给定全局配置项的 SettingRepo，
+// 用于在测试中压低运行时参数（例如最大执行步数）。
+type staticSettingRepo map[string]string
+
+func (r staticSettingRepo) Get(_ context.Context, scope repo.Scope, scopeID, name string) (*repo.Setting, error) {
+	if v, ok := r[name]; ok {
+		return &repo.Setting{Scope: scope, ScopeID: scopeID, Name: name, Value: v}, nil
+	}
+	return nil, repo.ErrNotFound
+}
+
+func (r staticSettingRepo) ListByScope(_ context.Context, scope repo.Scope, _ string) ([]*repo.Setting, error) {
+	if scope != repo.ScopeGlobal {
+		return nil, nil
+	}
+	names := make([]string, 0, len(r))
+	for name := range r {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	items := make([]*repo.Setting, 0, len(names))
+	for _, name := range names {
+		items = append(items, &repo.Setting{Scope: scope, Name: name, Value: r[name]})
+	}
+	return items, nil
+}
+
+func (r staticSettingRepo) Upsert(context.Context, ...*repo.Setting) error { return nil }
+
+func (r staticSettingRepo) Delete(context.Context, repo.Scope, string, string) error { return nil }
+
+// newExecutorFixtureWithSettings 与 newExecutorFixture 相同，
+// 但执行器的运行时配置从给定的静态配置项读取。
+func newExecutorFixtureWithSettings(t *testing.T, defs map[string]string, vals map[string]string) *executorFixture {
+	t.Helper()
+	fx := newAgentFixture(t, 0, defs)
+	mem := newRealMemoryManager(t)
+	if err := mem.CreateSession(execSessionID, "", "", ""); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	return &executorFixture{
+		agentFixture: fx,
+		mem:          mem,
+		exec: NewExecutor(mem, fx.reg, NewRuntimeState(),
+			setting.New(config.Bootstrap{}, staticSettingRepo(vals)), logger.NewNop()),
+	}
+}
+
+// 最大步数耗尽：失败轮次保留该轮已产出的正文，错误码为 max_iterations_exceeded。
+func TestExecutor_MaxIterationsKeepsPartialContent(t *testing.T) {
+	fx := newExecutorFixtureWithSettings(t, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: [a]", "groot"),
+		"a":           agentMD("a 的用途", "m-a", "agents: []", "a"),
+	}, map[string]string{setting.KeyReactMaxIterations: "1"})
+	fx.setModel("m-groot", newScriptedModel(func(int, []*schema.Message) *schema.Message {
+		msg := toolCallMsg("tc_1", delegationToolName, `{"agent_name":"a","task":"子任务"}`)
+		msg.Content = "部分正文"
+		return msg
+	}))
+	fx.setModel("m-a", answerModel("子回答"))
+
+	task := newTask("chat-max-iter", "")
+	w := fx.run(t, task)
+
+	if task.Status != StatusFailed || task.Error == nil || task.Error.Code != CodeMaxIterationsExceeded {
+		t.Fatalf("task status/error = %q/%+v, want failed with %q", task.Status, task.Error, CodeMaxIterationsExceeded)
+	}
+	if !strings.Contains(task.Result, "部分正文") {
+		t.Errorf("task result = %q, want it to contain the partial content", task.Result)
+	}
+	rec := fx.record(t, task.ID)
+	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != CodeMaxIterationsExceeded {
+		t.Errorf("record status/error = %q/%+v, want failed with %q", rec.Status, rec.Error, CodeMaxIterationsExceeded)
+	}
+	if !strings.Contains(rec.Result, "部分正文") {
+		t.Errorf("record result = %q, want it to contain the partial content", rec.Result)
+	}
+	errs := w.ofKind("error")
+	if len(errs) != 1 || errs[0].code != CodeMaxIterationsExceeded {
+		t.Errorf("error events = %+v, want exactly one with code %q", errs, CodeMaxIterationsExceeded)
+	}
+}
+
+// 模型服务不可用：错误码为 llm_unavailable，失败轮次不写 result。
+func TestExecutor_LLMUnavailableLeavesResultEmpty(t *testing.T) {
+	fx := newExecutorFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: []", "groot"),
+	})
+	fx.setModel("m-groot", failingModel{err: errors.New("connection refused")})
+
+	task := newTask("chat-llm-down", "")
+	w := fx.run(t, task)
+
+	if task.Status != StatusFailed || task.Error == nil || task.Error.Code != CodeLLMUnavailable {
+		t.Fatalf("task status/error = %q/%+v, want failed with %q", task.Status, task.Error, CodeLLMUnavailable)
+	}
+	if task.Result != "" {
+		t.Errorf("task result = %q, want empty", task.Result)
+	}
+	rec := fx.record(t, task.ID)
+	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != CodeLLMUnavailable {
+		t.Errorf("record status/error = %q/%+v, want failed with %q", rec.Status, rec.Error, CodeLLMUnavailable)
+	}
+	if rec.Result != "" {
+		t.Errorf("record result = %q, want empty", rec.Result)
+	}
+	errs := w.ofKind("error")
+	if len(errs) != 1 || errs[0].code != CodeLLMUnavailable || errs[0].content != msgLLMUnavailable {
+		t.Errorf("error events = %+v, want exactly one with code %q and message %q", errs, CodeLLMUnavailable, msgLLMUnavailable)
+	}
+}
+
+// error 事件携带的错误码与 task.Error.Code 一致。
+func TestExecutor_ErrorEventCarriesCode(t *testing.T) {
+	fx := newExecutorFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: []", "groot"),
+	})
+	fx.setModel("m-groot", failingModel{err: errors.New("boom")})
+
+	task := newTask("chat-err-event", "")
+	w := fx.run(t, task)
+
+	if task.Error == nil {
+		t.Fatal("task error is nil, want a failed task")
+	}
+	errs := w.ofKind("error")
+	if len(errs) != 1 {
+		t.Fatalf("%d error events, want 1", len(errs))
+	}
+	if errs[0].code != task.Error.Code {
+		t.Errorf("error event code = %q, task error code = %q, want them equal", errs[0].code, task.Error.Code)
+	}
+	if errs[0].content != task.Error.Message {
+		t.Errorf("error event message = %q, task error message = %q, want them equal", errs[0].content, task.Error.Message)
 	}
 }

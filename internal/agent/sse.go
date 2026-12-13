@@ -199,11 +199,11 @@ func (s *SSEWriter) WriteUsage(u TokenUsage) error {
 }
 
 // WriteError writes an OpenAI 风格的 error 事件（无 choices），data 负载为
-// errbody 错误信封 {"error":{"message":...,"type":"api_error","param":null,"code":null}}。
-// 信封内不携带事件来源。
-func (s *SSEWriter) WriteError(_ EventSource, message string) error {
+// errbody 错误信封 {"error":{"message":...,"type":"api_error","param":null,"code":...}}。
+// code 写入 error.code，空串序列化为 null。信封内不携带事件来源。
+func (s *SSEWriter) WriteError(_ EventSource, code, message string) error {
 	// Bytes() 已是完整信封 JSON，作为 data 负载原样写出，不再二次编码
-	return s.WriteData(json.RawMessage(errbody.New(message, errbody.TypeAPI, "", "").Bytes()))
+	return s.WriteData(json.RawMessage(errbody.New(message, errbody.TypeAPI, "", code).Bytes()))
 }
 
 // WriteDone writes [DONE] marker and flushes.

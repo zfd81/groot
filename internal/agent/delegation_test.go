@@ -16,6 +16,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zfd81/groot/internal/config"
+	"github.com/zfd81/groot/internal/toolerr"
 )
 
 // blockingModel 阻塞到 ctx 结束后返回 ctx 的错误；首次被调用时关闭 started。
@@ -299,15 +300,15 @@ func TestDelegation_BuildFailure(t *testing.T) {
 	if got != want {
 		t.Errorf("result:\n got: %s\nwant: %s", got, want)
 	}
-	assertStaged(t, fx, "delegation_unavailable", "模型配置不可用: missing")
+	assertStaged(t, fx, "delegation_unavailable", msgAgentUnavailable)
 
 	children := fx.children()
 	if len(children) != 1 {
 		t.Fatalf("%d child nodes, want 1", len(children))
 	}
 	rec := children[0]
-	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != "execution_error" || rec.Error.Message != "模型配置不可用: missing" {
-		t.Errorf("child status = %q, error = %+v, want failed with execution_error", rec.Status, rec.Error)
+	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != CodeAgentUnavailable || rec.Error.Message != msgAgentUnavailable {
+		t.Errorf("child status = %q, error = %+v, want failed with %q", rec.Status, rec.Error, CodeAgentUnavailable)
 	}
 	if got := availableSlots(t, fx.reg); got != 2 {
 		t.Errorf("available slots = %d, want 2", got)
@@ -327,17 +328,16 @@ func TestDelegation_RunFailure(t *testing.T) {
 		t.Fatalf("%d child nodes, want 1", len(children))
 	}
 	rec := children[0]
-	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != "execution_error" {
-		t.Fatalf("child status = %q, error = %+v, want failed with execution_error", rec.Status, rec.Error)
+	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != CodeExecutionError || rec.Error.Message != msgExecution {
+		t.Fatalf("child status = %q, error = %+v, want failed with %q", rec.Status, rec.Error, CodeExecutionError)
 	}
-	if !strings.Contains(rec.Error.Message, "boom") {
-		t.Errorf("child error message %q does not carry the model error", rec.Error.Message)
+	if !strings.Contains(got, "boom") {
+		t.Errorf("result %q does not carry the raw model error", got)
 	}
-	want := `Agent "a" 执行失败：` + rec.Error.Message + `。你可以简化 task 后重试、换用其他 Agent，或直接完成任务。`
-	if got != want {
-		t.Errorf("result:\n got: %s\nwant: %s", got, want)
+	if !strings.HasPrefix(got, `Agent "a" 执行失败：`) || !strings.HasSuffix(got, `你可以简化 task 后重试、换用其他 Agent，或直接完成任务。`) {
+		t.Errorf("result %q is not a delegation_failed result", got)
 	}
-	assertStaged(t, fx, "delegation_failed", rec.Error.Message)
+	assertStaged(t, fx, "delegation_failed", msgExecution)
 	if got := availableSlots(t, fx.reg); got != 2 {
 		t.Errorf("available slots = %d, want 2", got)
 	}
@@ -361,14 +361,13 @@ func TestDelegation_Timeout(t *testing.T) {
 		t.Fatalf("%d child nodes, want 1", len(children))
 	}
 	rec := children[0]
-	if rec.Status != "failed" || rec.Error == nil || !strings.Contains(rec.Error.Message, "deadline exceeded") {
-		t.Fatalf("child status = %q, error = %+v, want failed with a deadline error", rec.Status, rec.Error)
+	if rec.Status != "failed" || rec.Error == nil || rec.Error.Code != CodeLLMUnavailable || rec.Error.Message != msgLLMTimeout {
+		t.Fatalf("child status = %q, error = %+v, want failed with %q", rec.Status, rec.Error, CodeLLMUnavailable)
 	}
-	want := `Agent "a" 执行失败：` + rec.Error.Message + `。你可以简化 task 后重试、换用其他 Agent，或直接完成任务。`
-	if got != want {
-		t.Errorf("result:\n got: %s\nwant: %s", got, want)
+	if !strings.HasPrefix(got, `Agent "a" 执行失败：`) || !strings.Contains(got, "deadline exceeded") {
+		t.Errorf("result %q is not a delegation_failed result carrying the raw error", got)
 	}
-	assertStaged(t, fx, "delegation_failed", rec.Error.Message)
+	assertStaged(t, fx, "delegation_failed", msgLLMTimeout)
 	if got := availableSlots(t, fx.reg); got != 2 {
 		t.Errorf("available slots = %d, want 2", got)
 	}
@@ -397,19 +396,132 @@ func TestDelegation_TimeoutStartsAfterSlotAcquired(t *testing.T) {
 	}
 }
 
-func TestDelegation_InvalidJSONReturnsError(t *testing.T) {
+// call_agent 入参不是合法 JSON：以 tool_arguments_invalid 信封作为工具结果返回，
+// 发起方步骤登记为失败，模型拿到信封后可以修正重试。
+func TestDelegation_InvalidJSONReturnsToolResult(t *testing.T) {
 	fx := newAgentFixture(t, 0, map[string]string{"a": simpleAgentMD("a")})
+	// 直接调用时工具调用 ID 为空串；先登记步骤，FinishStep 才会走到暂存失败。
+	fx.tree.AppendStep(fxRootID, StepRecord{StepID: "", Type: "tool", Name: delegationToolName, Status: StatusRunning})
 
 	got, err := fx.grootTool().InvokableRun(context.Background(), `{"agent_name": "a", `)
-	if err == nil {
-		t.Fatalf("InvokableRun returned result %q with nil error, want an error", got)
+	if err != nil {
+		t.Fatalf("InvokableRun error = %v, want nil", err)
+	}
+	env, ok := toolerr.Parse(got)
+	if !ok {
+		t.Fatalf("result %q is not a tool error envelope", got)
+	}
+	if env.Code != toolerr.CodeToolArgumentsInvalid {
+		t.Errorf("envelope code = %q, want %q", env.Code, toolerr.CodeToolArgumentsInvalid)
+	}
+	if env.Message == "" || !strings.Contains(env.Message, "JSON") {
+		t.Errorf("envelope message = %q, want a correction hint", env.Message)
+	}
+	if env.Detail == "" {
+		t.Error("envelope detail is empty, want the JSON parse error")
+	}
+	assertStaged(t, fx, toolerr.CodeToolArgumentsInvalid, "call_agent 入参不是合法 JSON")
+	if !fx.tree.FinishStep(fxRootID, "") {
+		t.Error("FinishStep reported the call_agent step as not failed")
 	}
 	if n := len(fx.children()); n != 0 {
 		t.Errorf("%d child nodes registered, want 0", n)
 	}
-	if _, ok := fx.stagedFailure(fxRootID, ""); ok {
-		t.Error("a failure was staged for invalid JSON")
+}
+
+// 子执行步数耗尽：工具结果带「未完成」标注，子节点以 max_iterations_exceeded
+// 落库，父执行拿到普通工具结果继续。
+func TestDelegation_ChildMaxIterationsReturnsPartial(t *testing.T) {
+	fx := newAgentFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: [a]", "groot"),
+		"a":           agentMD("a 的用途", "m-a", "agents: [b]", "a"),
+		"b":           simpleAgentMD("b"),
+	})
+	// 每轮都调用一个不可委派的名字：工具结果可纠正，模型不肯收手，直到步数耗尽。
+	fx.setModel("m-a", newScriptedModel(func(int, []*schema.Message) *schema.Message {
+		return delegateCall("loop", "nope", "task")
+	}))
+	chain := []string{MainAgentName}
+	tool := newDelegationTool(fx.scope, fxRootID, "m-groot-real", chain,
+		fx.reg.Delegates(MainAgentName, chain), config.ReactConfig{MaxIterations: 1})
+
+	got, err := tool.InvokableRun(context.Background(), delegationArgs("a", "task"))
+	if err != nil {
+		t.Fatalf("InvokableRun error = %v, want nil", err)
 	}
+	if !strings.Contains(got, "未完成") {
+		t.Errorf("result %q does not carry the unfinished notice", got)
+	}
+	children := fx.children()
+	if len(children) != 1 {
+		t.Fatalf("%d child nodes, want 1", len(children))
+	}
+	rec := children[0]
+	if rec.Status != "failed" || rec.Error == nil ||
+		rec.Error.Code != CodeMaxIterationsExceeded || rec.Error.Message != msgMaxIterations {
+		t.Fatalf("child status = %q, error = %+v, want failed with %q", rec.Status, rec.Error, CodeMaxIterationsExceeded)
+	}
+	assertStaged(t, fx, CodeMaxIterationsExceeded, msgMaxIterations)
+}
+
+// 子执行已产出正文时，步数耗尽的工具结果在「未完成」标注下附带该正文，
+// 子记录的结果同样保留这部分正文。
+func TestDelegation_ChildMaxIterationsKeepsPartialContent(t *testing.T) {
+	fx := newAgentFixture(t, 0, map[string]string{
+		MainAgentName: agentMD("", "m-groot", "agents: [a]", "groot"),
+		"a":           agentMD("a 的用途", "m-a", "agents: [b]", "a"),
+		"b":           simpleAgentMD("b"),
+	})
+	fx.setModel("m-a", newScriptedModel(func(int, []*schema.Message) *schema.Message {
+		return delegateCall("loop", "nope", "task")
+	}))
+	chain := []string{MainAgentName}
+	tool := newDelegationTool(fx.scope, fxRootID, "m-groot-real", chain,
+		fx.reg.Delegates(MainAgentName, chain), config.ReactConfig{MaxIterations: 1})
+
+	const childID = "20261203120000001_abcd"
+	fx.tree.AddChild(fxRootID, childID, "a", "task", time.Now())
+	fx.tree.AppendContent(childID, "部分正文")
+
+	got, err := tool.runChild(context.Background(), childID, delegationArgument{AgentName: "a", Task: "task"}, nil)
+	if err != nil {
+		t.Fatalf("runChild error = %v, want nil", err)
+	}
+	if !strings.Contains(got, "⚠️ 该次执行未完成，已产出但未完成的内容：\n部分正文") {
+		t.Errorf("result %q does not append the partial content", got)
+	}
+	children := fx.children()
+	if len(children) != 1 {
+		t.Fatalf("%d child nodes, want 1", len(children))
+	}
+	if rec := children[0]; rec.Status != "failed" || rec.Result != "部分正文" {
+		t.Errorf("child status/result = %q/%q, want failed/部分正文", rec.Status, rec.Result)
+	}
+}
+
+// 子执行模型故障：父执行继续，工具结果为 delegation_failed 文案，
+// 子节点以面向用户的 llm_unavailable 落库。
+func TestDelegation_ChildLLMFailureReturnsDelegationFailed(t *testing.T) {
+	fx := newAgentFixture(t, 0, map[string]string{"a": simpleAgentMD("a")})
+	fx.setModel("m-a", failingModel{err: errors.New("connection refused")})
+
+	got, err := fx.grootTool().InvokableRun(context.Background(), delegationArgs("a", "task"))
+	if err != nil {
+		t.Fatalf("InvokableRun error = %v, want nil", err)
+	}
+	if !strings.HasPrefix(got, `Agent "a" 执行失败：`) || !strings.Contains(got, "connection refused") {
+		t.Errorf("result %q is not a delegation_failed result carrying the raw error", got)
+	}
+	children := fx.children()
+	if len(children) != 1 {
+		t.Fatalf("%d child nodes, want 1", len(children))
+	}
+	rec := children[0]
+	if rec.Status != "failed" || rec.Error == nil ||
+		rec.Error.Code != CodeLLMUnavailable || rec.Error.Message != msgLLMUnavailable {
+		t.Fatalf("child status = %q, error = %+v, want failed with %q", rec.Status, rec.Error, CodeLLMUnavailable)
+	}
+	assertStaged(t, fx, "delegation_failed", msgLLMUnavailable)
 }
 
 func TestDelegation_CallerCancelledReleasesSlots(t *testing.T) {

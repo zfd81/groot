@@ -14,7 +14,7 @@ type EventWriter interface {
 	WriteToolCalls(src EventSource, toolCalls []ToolCall) error
 	WriteFinish(src EventSource, reason string) error
 	WriteToolResult(src EventSource, toolCallID, toolName, content string, isError bool) error
-	WriteError(src EventSource, message string) error
+	WriteError(src EventSource, code, message string) error
 	WriteUsage(usage TokenUsage) error
 	WriteDone() error
 }
@@ -40,7 +40,7 @@ func (nopEventWriter) WriteFinish(EventSource, string) error { return nil }
 
 func (nopEventWriter) WriteToolResult(EventSource, string, string, string, bool) error { return nil }
 
-func (nopEventWriter) WriteError(EventSource, string) error { return nil }
+func (nopEventWriter) WriteError(EventSource, string, string) error { return nil }
 
 func (nopEventWriter) WriteUsage(TokenUsage) error { return nil }
 

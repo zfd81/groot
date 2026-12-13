@@ -89,6 +89,7 @@ type fakeChatExecutor struct {
 	finish    string
 	usage     *agent.TokenUsage
 	errMsg    string
+	errCode   string
 	status    agent.TaskStatus
 	// resolvedModel 非空时写回 task.ResolvedModel，模拟执行器回写实际使用的模型
 	resolvedModel string
@@ -99,7 +100,7 @@ func (f *fakeChatExecutor) Execute(_ context.Context, sessionID string, task *ag
 	f.calls++
 	f.sessionID = sessionID
 	f.task = task
-	messages, finish, usage, errMsg, status := f.messages, f.finish, f.usage, f.errMsg, f.status
+	messages, finish, usage, errMsg, errCode, status := f.messages, f.finish, f.usage, f.errMsg, f.errCode, f.status
 	resolvedModel := f.resolvedModel
 	f.mu.Unlock()
 
@@ -117,7 +118,7 @@ func (f *fakeChatExecutor) Execute(_ context.Context, sessionID string, task *ag
 		_ = events.WriteUsage(*usage)
 	}
 	if errMsg != "" {
-		_ = events.WriteError(agent.EventSource{}, errMsg)
+		_ = events.WriteError(agent.EventSource{}, errCode, errMsg)
 	}
 	if status != "" {
 		task.Status = status
@@ -283,6 +284,9 @@ func TestChatHandler_NonStreamCompletionShape(t *testing.T) {
 	if c.FinishReason != "stop" {
 		t.Errorf("finish_reason = %q, 期望 stop", c.FinishReason)
 	}
+	if c.Message.Error != nil {
+		t.Errorf("成功响应不应包含 error 字段: %+v", c.Message.Error)
+	}
 	if resp.Usage.PromptTokens != 11 || resp.Usage.CompletionTokens != 7 || resp.Usage.TotalTokens != 18 {
 		t.Errorf("usage = %+v, 期望 11/7/18", resp.Usage)
 	}
@@ -297,6 +301,51 @@ func TestChatHandler_NonStreamCompletionShape(t *testing.T) {
 	}
 	if task == nil || task.ModelName != "" || task.Round != 1 {
 		t.Errorf("task 组装不符合预期: %+v", task)
+	}
+}
+
+// TestChatHandler_NonStreamErrorHasCode 验证非流式失败时 choices[0].message.error
+// 同时携带错误文案与错误码。
+func TestChatHandler_NonStreamErrorHasCode(t *testing.T) {
+	env := newChatEnv(t, newTestRegistry(t, 1, nil), false)
+	env.exec.errMsg = "模型调用失败"
+	env.exec.errCode = agent.CodeExecutionError
+	env.exec.status = agent.StatusFailed
+
+	rc := newChatPostContext(simpleChatBody(""))
+	setIdentity(rc, "web", "", "")
+
+	env.h.Handle(context.Background(), rc)
+
+	if got := rc.Response.StatusCode(); got != 200 {
+		t.Fatalf("期望 200，实际 %d body=%s", got, rc.Response.Body())
+	}
+	var resp struct {
+		Choices []struct {
+			Message struct {
+				Error *struct {
+					Message string `json:"message"`
+					Code    string `json:"code"`
+				} `json:"error"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
+		t.Fatalf("响应体不是合法 JSON: %v, body=%s", err, rc.Response.Body())
+	}
+	if len(resp.Choices) != 1 || resp.Choices[0].Message.Error == nil {
+		t.Fatalf("失败响应缺少 message.error: %s", rc.Response.Body())
+	}
+	e := resp.Choices[0].Message.Error
+	if e.Message != "模型调用失败" {
+		t.Errorf("message.error.message = %q, 期望 模型调用失败", e.Message)
+	}
+	if e.Code != "execution_error" {
+		t.Errorf("message.error.code = %q, 期望 execution_error", e.Code)
+	}
+	if resp.Choices[0].FinishReason != "error" {
+		t.Errorf("finish_reason = %q, 期望 error", resp.Choices[0].FinishReason)
 	}
 }
 

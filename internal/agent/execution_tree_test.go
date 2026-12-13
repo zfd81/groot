@@ -243,6 +243,40 @@ func TestExecutionTree_UsagePerNodeAndTotal(t *testing.T) {
 	}
 }
 
+func TestExecutionTree_FailOpenSteps(t *testing.T) {
+	tree := NewExecutionTree("root", "groot", "hi", treeT0)
+	start := treeT0.Add(time.Second)
+	end := treeT0.Add(2 * time.Second)
+	tree.AppendStep("root", StepRecord{StepID: "s1", Type: "tool", Name: "read_file", StartTime: &start, Status: StatusRunning})
+	tree.AppendStep("root", StepRecord{StepID: "s2", Type: "tool", Name: "write_file", StartTime: &start, Status: StatusRunning})
+	tree.AppendStep("root", StepRecord{StepID: "s3", Type: "tool", Name: "done_tool", StartTime: &start, EndTime: &end, Status: StatusCompleted})
+
+	tree.FailOpenSteps("root", "tool_timeout", "工具超时")
+
+	root, _ := tree.Records("s", 1, "", "", treeT0.Add(time.Minute))
+	if len(root.Steps) != 3 {
+		t.Fatalf("steps = %d, want 3", len(root.Steps))
+	}
+	for _, s := range root.Steps[:2] {
+		if s.Status != string(StatusFailed) {
+			t.Errorf("%s: status = %q, want failed", s.StepID, s.Status)
+		}
+		if s.Error == nil || s.Error.Code != "tool_timeout" || s.Error.Message != "工具超时" {
+			t.Errorf("%s: error = %+v, want tool_timeout / 工具超时", s.StepID, s.Error)
+		}
+		if s.EndTime.IsZero() {
+			t.Errorf("%s: EndTime not set", s.StepID)
+		}
+	}
+	done := root.Steps[2]
+	if done.Status != string(StatusCompleted) || done.Error != nil || !done.EndTime.Equal(end) {
+		t.Errorf("completed step changed: %+v", done)
+	}
+
+	// 未知节点是空操作
+	tree.FailOpenSteps("ghost", "x", "y")
+}
+
 func TestExecutionTree_StagedFailureMarksStepFailed(t *testing.T) {
 	start := treeT0.Add(time.Second)
 	cases := []struct {

@@ -173,7 +173,7 @@ func TestSSEWriter_ToolResultInDelta(t *testing.T) {
 func TestSSEWriter_ErrorEnvelope(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteError(EventSource{}, "boom"); err != nil {
+	if err := w.WriteError(EventSource{}, "", "boom"); err != nil {
 		t.Fatal(err)
 	}
 	chunk := decodeChunk(t, buf.String())
@@ -196,7 +196,7 @@ func TestSSEWriter_ErrorEnvelope(t *testing.T) {
 
 	// 来源参数保留形状，但信封内不携带 agent_name
 	buf.Reset()
-	if err := w.WriteError(delegatedSrc, "boom"); err != nil {
+	if err := w.WriteError(delegatedSrc, "", "boom"); err != nil {
 		t.Fatal(err)
 	}
 	raw := buf.String()
@@ -375,7 +375,7 @@ func TestSSEWriter_WriteUsageModelFollowsSetModel(t *testing.T) {
 func TestSSEWriter_ErrorHasNoUsage(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "m", 0, false)
-	if err := w.WriteError(EventSource{}, "boom"); err != nil {
+	if err := w.WriteError(EventSource{}, "", "boom"); err != nil {
 		t.Fatal(err)
 	}
 	chunk := decodeChunk(t, buf.String())
@@ -434,13 +434,40 @@ func TestSSEWriter_UsageOnlyWhenIncludeUsage(t *testing.T) {
 func TestSSEWriter_ErrorUsesAPIErrorAndEnvelope(t *testing.T) {
 	buf := &bufFlusher{}
 	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
-	if err := w.WriteError(EventSource{}, "boom"); err != nil {
+	if err := w.WriteError(EventSource{}, "", "boom"); err != nil {
 		t.Fatal(err)
 	}
 	raw := buf.String()
 	want := `data: {"error":{"message":"boom","type":"api_error","param":null,"code":null}}` + "\n\n"
 	if raw != want {
 		t.Errorf("WriteError output = %q, want %q", raw, want)
+	}
+}
+
+// TestSSEWriter_WriteErrorCode 错误码写入信封：非空 code 原样序列化，空 code 保持 null。
+func TestSSEWriter_WriteErrorCode(t *testing.T) {
+	buf := &bufFlusher{}
+	w := NewSSEWriter(buf, "sess", "chat", 1, "qwen-max", 1760947200, false)
+	if err := w.WriteError(EventSource{}, "llm_unavailable", "模型服务暂时不可用"); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.String()
+	for _, want := range []string{
+		`"code":"llm_unavailable"`,
+		`"type":"api_error"`,
+		`"message":"模型服务暂时不可用"`,
+	} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("error envelope missing %s: %s", want, raw)
+		}
+	}
+
+	buf.Reset()
+	if err := w.WriteError(EventSource{}, "", "boom"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"code":null`) {
+		t.Errorf("empty code should serialize to null: %s", buf.String())
 	}
 }
 

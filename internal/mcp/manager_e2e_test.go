@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -304,5 +305,26 @@ func TestManager_Load_RemoteTransportsAllowlist(t *testing.T) {
 				t.Fatal("未放行的 write_file 不应被注册")
 			}
 		})
+	}
+}
+
+// TestManager_Load_StdioInvokeThroughOwnAdapter 验证自建适配器与真实 MCP Server
+// 互通：加载 stdio echo Server 后，取到的工具可以成功调用并返回非空结果。
+func TestManager_Load_StdioInvokeThroughOwnAdapter(t *testing.T) {
+	m := loadManager(t, writeStdioConfig(t, true, `,"tools":[{"name":"read_file"}]`))
+
+	invokable := invokableTool(t, m, "read_file")
+	if invokable == nil {
+		t.Fatal("read_file 不在工具集中")
+	}
+	out, err := invokable.InvokableRun(context.Background(), "{}")
+	if err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	if out == "" {
+		t.Fatal("InvokableRun 返回空结果")
+	}
+	if !strings.Contains(out, "called read_file") {
+		t.Fatalf("结果 = %q, want 包含 called read_file", out)
 	}
 }

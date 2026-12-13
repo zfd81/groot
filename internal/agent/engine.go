@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -12,7 +13,9 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/mcp"
 	"github.com/zfd81/groot/internal/memory"
+	"github.com/zfd81/groot/internal/toolerr"
 )
 
 // ProgressCallback 是事件循环写出事件的回调集合。
@@ -23,7 +26,7 @@ type ProgressCallback struct {
 	WriteToolCalls  func(src EventSource, toolCalls []ToolCall) error
 	WriteFinish     func(src EventSource, reason string) error
 	WriteToolResult func(src EventSource, toolCallID, toolName, content string, isError bool) error
-	WriteError      func(src EventSource, message string) error
+	WriteError      func(src EventSource, code, message string) error
 	// WriteUsage 下发整棵执行树汇总的 token 用量。
 	// 仅在合计 Total > 0 时调用一次，位于 WriteDone 之前；失败与取消的执行只要已消耗 token 同样调用。
 	WriteUsage func(usage TokenUsage) error
@@ -59,60 +62,6 @@ func newProgressCallback(ctx context.Context, events EventWriter) *ProgressCallb
 		WriteUsage: events.WriteUsage,
 		WriteDone:  events.WriteDone,
 	}
-}
-
-// runErrorKind 是事件循环中 event.Err 的分类结果。
-type runErrorKind int
-
-const (
-	// runErrIgnored 其他未识别错误：本轮同样按 Agent 执行失败终止。
-	runErrIgnored runErrorKind = iota
-	// runErrMCP MCP 工具执行错误（含 command_not_allowed）：eino 图已终止，本轮终结。
-	runErrMCP
-	// runErrFatalConn LLM 服务连接类错误：返回 error 终止 Run，由 Executor 写出 error 事件。
-	runErrFatalConn
-	// runErrAgentFailed 其他 NodeRunError：eino 图已终止，本轮不能继续。
-	runErrAgentFailed
-)
-
-// runErrorAction 是事件循环对运行错误的处理方式。
-type runErrorAction int
-
-const (
-	// runErrorAbortLLMConn 终止本轮，按 LLM 连接失败上报。
-	runErrorAbortLLMConn runErrorAction = iota
-	// runErrorAbortAgent 终止本轮，按 Agent 执行失败上报。
-	runErrorAbortAgent
-)
-
-// classifyRunError 按错误文本把 event.Err 归类，纯函数。
-// 优先级固定为：mcp/command_not_allowed → 连接类 → NodeRunError → 其他。
-// 分类只决定失败前缀：连接类为 "LLM 服务连接失败"，其余均为 "Agent 执行失败"。
-// 所有 event.Err 都终结本轮，引擎以 error 返回值上抛，由 Executor 统一负责写出
-// 唯一的 error 事件，随后是 usage（已消耗 token 时）与 [DONE]。
-func classifyRunError(errStr string) runErrorKind {
-	if strings.Contains(errStr, "mcp") || strings.Contains(errStr, "command_not_allowed") {
-		return runErrMCP
-	}
-	if strings.Contains(errStr, "connection refused") ||
-		strings.Contains(errStr, "dial tcp") ||
-		strings.Contains(errStr, "no such host") ||
-		strings.Contains(errStr, "timeout") {
-		return runErrFatalConn
-	}
-	if strings.Contains(errStr, "NodeRunError") {
-		return runErrAgentFailed
-	}
-	return runErrIgnored
-}
-
-// actionForRunError 把错误分类映射为事件循环动作。
-// 连接类错误按 LLM 服务连接失败上报，其余错误一律按 Agent 执行失败终结本轮。
-func actionForRunError(kind runErrorKind) runErrorAction {
-	if kind == runErrFatalConn {
-		return runErrorAbortLLMConn
-	}
-	return runErrorAbortAgent
 }
 
 // Engine 运行一个已装配的 Agent，把事件写给调用方，并把 token、步骤与正文
@@ -187,12 +136,27 @@ eventLoop:
 				break eventLoop
 			}
 			if event.Err != nil {
-				errStr := event.Err.Error()
-				e.log.Error("Agent event error: " + errStr)
-				if actionForRunError(classifyRunError(errStr)) == runErrorAbortLLMConn {
-					return nil, fmt.Errorf("LLM 服务连接失败: %w", event.Err)
+				e.log.Error("Agent event error: " + event.Err.Error())
+				// 请求已取消（断开、用户停止、上层超时）：错误是取消的结果，按取消结束，不写 error 事件。
+				if ctx.Err() != nil {
+					cancelled = true
+					break eventLoop
 				}
-				return nil, fmt.Errorf("Agent 执行失败: %w", event.Err)
+				// 工具按 error_policy=abort 终止：对应步骤不会收到结果事件，就地收尾。
+				var abortErr *mcp.AbortError
+				if errors.As(event.Err, &abortErr) {
+					e.tree.FailOpenSteps(event.AgentName, abortErr.Code, abortErr.Message)
+					e.log.Error("工具以 abort 策略终止本轮",
+						zap.String("code", abortErr.Code),
+						zap.String("chat_id", event.AgentName))
+				}
+				runErr := classifyTermination(ctx, event.Err)
+				if runErr == nil {
+					// 错误链本身已是取消结果：与 ctx 取消同等处理。
+					cancelled = true
+					break eventLoop
+				}
+				return nil, runErr
 			}
 			if event.Output == nil || event.Output.MessageOutput == nil {
 				continue
@@ -288,7 +252,8 @@ func (e *Engine) handleAssistantMessage(chatID string, src EventSource, msg *sch
 }
 
 // handleToolResult 处理工具结果事件：结束对应步骤并写出结果。
-// 步骤带有 call_agent 暂存的委派失败时，结果以 isError 写出。
+// 结果内容是错误信封时，先把信封的 code/message 登记为该步骤的失败；
+// 步骤带有 call_agent 暂存的委派失败时，结果同样以 isError 写出。
 func (e *Engine) handleToolResult(chatID string, src EventSource, out *adk.MessageVariant, cb *ProgressCallback) {
 	var toolCallID, output string
 	if out.Message != nil {
@@ -296,6 +261,15 @@ func (e *Engine) handleToolResult(chatID string, src EventSource, out *adk.Messa
 		output = out.Message.Content
 	}
 	e.log.Info(fmt.Sprintf("Tool result: toolName=%s, toolCallID=%s, outputLen=%d", out.ToolName, toolCallID, len(output)))
+
+	// 信封即工具结果内容：命中时步骤记为失败。detail 只用于日志排查，不进步骤错误。
+	if env, ok := toolerr.Parse(output); ok {
+		e.tree.StageFailure(chatID, toolCallID, env.Code, env.Message)
+		e.log.Warn("工具返回错误信封",
+			zap.String("code", env.Code),
+			zap.String("tool_name", out.ToolName),
+			zap.String("chat_id", chatID))
+	}
 
 	failed := e.tree.FinishStep(chatID, toolCallID)
 	if cb.WriteToolResult != nil {

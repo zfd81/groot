@@ -65,21 +65,29 @@ func TestAggregator_ReasoningAndFinish(t *testing.T) {
 	}
 }
 
-// WriteError 记录错误信息。
+// WriteError 记录错误信息与错误码。
 func TestAggregator_Error(t *testing.T) {
 	a := NewAggregator()
-	if err := a.WriteError(EventSource{}, "boom"); err != nil {
+	if err := a.WriteError(EventSource{}, "max_iterations_exceeded", "步数耗尽"); err != nil {
 		t.Fatalf("WriteError error = %v", err)
 	}
-	if got := a.Result().Error; got != "boom" {
-		t.Fatalf("Result().Error = %q, want boom", got)
+	res := a.Result()
+	if res.Error != "步数耗尽" {
+		t.Fatalf("Result().Error = %q, want 步数耗尽", res.Error)
+	}
+	if res.ErrorCode != "max_iterations_exceeded" {
+		t.Fatalf("Result().ErrorCode = %q, want max_iterations_exceeded", res.ErrorCode)
 	}
 	// 错误与用量不区分来源
-	if err := a.WriteError(subSrc, "sub boom"); err != nil {
+	if err := a.WriteError(subSrc, "llm_unavailable", "sub boom"); err != nil {
 		t.Fatalf("WriteError error = %v", err)
 	}
-	if got := a.Result().Error; got != "sub boom" {
-		t.Fatalf("Result().Error = %q, want the delegated error", got)
+	res = a.Result()
+	if res.Error != "sub boom" {
+		t.Fatalf("Result().Error = %q, want the delegated error", res.Error)
+	}
+	if res.ErrorCode != "llm_unavailable" {
+		t.Fatalf("Result().ErrorCode = %q, want llm_unavailable", res.ErrorCode)
 	}
 }
 
@@ -92,7 +100,7 @@ func TestNopEventWriter_NoPanic(t *testing.T) {
 		w.WriteToolCalls(EventSource{}, nil),
 		w.WriteFinish(EventSource{}, "stop"),
 		w.WriteToolResult(EventSource{}, "id", "name", "content", false),
-		w.WriteError(EventSource{}, "x"),
+		w.WriteError(EventSource{}, "", "x"),
 		w.WriteUsage(TokenUsage{}),
 		w.WriteDone(),
 	}

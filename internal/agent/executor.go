@@ -2,13 +2,14 @@ package agent
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"time"
 
 	"go.uber.org/zap"
 
 	"github.com/zfd81/groot/internal/config"
 	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/mcp"
 	"github.com/zfd81/groot/internal/memory"
 	"github.com/zfd81/groot/internal/setting"
 )
@@ -106,11 +107,8 @@ func NewExecutor(memMgr *memory.Manager, registry *AgentRegistry, runtime *Runti
 	}
 }
 
-// 顶层记录的错误码。
-const (
-	codeAgentUnavailable = "agent_unavailable"
-	codeExecutionError   = "execution_error"
-)
+// CodeExecutionError 是顶层执行失败（运行期错误）的错误码，对外导出供 API 层复用。
+const CodeExecutionError = "execution_error"
 
 // emptyResultText 是顶层执行者没有输出任何正文时的结果。
 const emptyResultText = "任务执行完成，但未获得明确结果"
@@ -162,6 +160,9 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 	}
 	ctx, cancel := context.WithCancel(logger.NewContext(parentCtx, sessionLog))
 	defer cancel()
+	// 请求级熔断状态随本次执行存活：同一请求内的 MCP 失败计数共享，
+	// 请求结束即丢弃，不跨请求、不跨用户。
+	ctx = mcp.WithRequestState(ctx)
 
 	// 解析执行者：空名或 groot 取 groot，其余取注册表中的同名条目
 	entry, _, found := e.registry.Get(task.AgentName)
@@ -181,10 +182,9 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 	// 保证每条路径上 [DONE] 恰好一次、有用量时 usage 恰好一次且在它之前。
 	var runErr error
 	streamClosed := false
-	failureCode := codeExecutionError
 	if !found {
-		runErr = fmt.Errorf("Agent 不可用: %s", task.AgentName)
-		failureCode = codeAgentUnavailable
+		sessionLog.Error("Agent 不可用", zap.String("agent_name", task.AgentName))
+		runErr = &RunError{Code: CodeAgentUnavailable, Message: msgAgentUnavailable}
 	} else {
 		streamClosed, runErr = e.run(ctx, sessionID, task, entry, tree, rt, events, sessionLog)
 	}
@@ -196,14 +196,33 @@ func (e *Executor) Execute(parentCtx context.Context, sessionID string, task *Ta
 		task.Status = StatusCancelled
 		tree.Finish(root, "", string(StatusCancelled), nil, time.Now())
 	case runErr != nil:
-		sessionLog.Error("Agent execution failed: " + runErr.Error())
+		var re *RunError
+		if !errors.As(runErr, &re) {
+			// 装配期等未归类的错误同样先经终止判定：模型缺失/禁用归为 agent_unavailable，
+			// 其余归为 execution_error。classifyTermination 对取消返回 nil，此时用兜底码。
+			if re = classifyTermination(ctx, runErr); re == nil {
+				re = &RunError{Code: CodeExecutionError, Message: msgExecution, Cause: runErr}
+			}
+		}
+		// 堆栈与原始错误进日志；事件与记录只带面向用户的文案
+		sessionLog.Error("Agent execution failed",
+			zap.String("code", re.Code),
+			zap.String("message", re.Message),
+			zap.NamedError("cause", re.Cause),
+		)
 		// 错误必须到达事件流：否则用户界面表现为静默空回复
-		if writeErr := events.WriteError(EventSource{}, runErr.Error()); writeErr != nil {
+		if writeErr := events.WriteError(EventSource{}, re.Code, re.Message); writeErr != nil {
 			sessionLog.Error("Failed to write SSE error: " + writeErr.Error())
 		}
 		task.Status = StatusFailed
-		task.Error = &TaskError{Code: failureCode, Message: runErr.Error()}
-		tree.Finish(root, "", string(StatusFailed), task.Error, time.Now())
+		task.Error = &TaskError{Code: re.Code, Message: re.Message}
+		// 最大步数耗尽时，该轮已产出的正文仍对用户有价值，随失败轮次落库
+		result := ""
+		if re.Code == CodeMaxIterationsExceeded {
+			result = tree.Content(root)
+		}
+		task.Result = result
+		tree.Finish(root, result, string(StatusFailed), task.Error, time.Now())
 	default:
 		// 只取顶层执行者自己的正文，被委派执行的输出不进入结果
 		result := tree.Content(root)

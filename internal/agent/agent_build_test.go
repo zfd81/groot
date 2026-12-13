@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,9 +15,11 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zfd81/groot/internal/config"
+	"github.com/zfd81/groot/internal/llm"
 	"github.com/zfd81/groot/internal/logger"
 	"github.com/zfd81/groot/internal/memory"
 )
@@ -91,12 +94,20 @@ func newAgentFixture(t *testing.T, maxConc int, defs map[string]string) *agentFi
 		fx.requested = append(fx.requested, name)
 		m, ok := fx.models[name]
 		if !ok {
-			return nil, "", fmt.Errorf("模型配置不可用: %s", name)
+			return nil, "", fmt.Errorf("模型配置不可用: %w", missingModelError(name))
 		}
 		return m, name + "-real", nil
 	})
 	return fx
 }
+
+// missingModelError 是测试用的「模型不存在」错误：文案只带名称，
+// 同时可被 errors.Is 识别为 llm.ErrModelNotFound，与生产解析错误一致。
+type missingModelError string
+
+func (e missingModelError) Error() string { return string(e) }
+
+func (e missingModelError) Is(target error) bool { return target == llm.ErrModelNotFound }
 
 // setModel 登记模型配置名对应的假模型。
 func (fx *agentFixture) setModel(name string, m model.BaseChatModel) {
@@ -568,5 +579,58 @@ func TestDeriveReactRuntime(t *testing.T) {
 	}
 	if z.stepTimeout != 0 {
 		t.Errorf("零值 stepTimeout = %v, want 0", z.stepTimeout)
+	}
+}
+
+// fakeTool 是只实现 Info 的假工具，用于工具名收集与未知工具纠正测试。
+type fakeTool struct {
+	name string
+	err  error
+}
+
+func (f fakeTool) Info(context.Context) (*schema.ToolInfo, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &schema.ToolInfo{Name: f.name}, nil
+}
+
+func TestNewUnknownToolsHandler_ReturnsAvailableList(t *testing.T) {
+	tools := []tool.BaseTool{fakeTool{name: "read_file"}, fakeTool{name: "search"}}
+	handler := newUnknownToolsHandler(tools, nil)
+
+	got, err := handler(context.Background(), "missing_tool", "{}")
+	if err != nil {
+		t.Fatalf("handler 返回 error: %v", err)
+	}
+	for _, want := range []string{"missing_tool", "read_file", "search"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("返回串缺少 %q: %q", want, got)
+		}
+	}
+}
+
+func TestNewUnknownToolsHandler_CanceledContextReturnsErr(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	handler := newUnknownToolsHandler([]tool.BaseTool{fakeTool{name: "read_file"}}, nil)
+	if _, err := handler(ctx, "missing_tool", "{}"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("期望 context.Canceled，得到 %v", err)
+	}
+}
+
+func TestToolNames_SkipsErroredInfo(t *testing.T) {
+	tools := []tool.BaseTool{
+		fakeTool{name: "read_file"},
+		fakeTool{err: errors.New("info 失败")},
+		fakeTool{name: ""},
+		fakeTool{name: "read_file"},
+	}
+
+	got := toolNames(context.Background(), tools)
+	want := []string{"read_file"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("toolNames = %v, want %v", got, want)
 	}
 }

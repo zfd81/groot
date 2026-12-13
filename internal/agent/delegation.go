@@ -17,6 +17,7 @@ import (
 
 	"github.com/zfd81/groot/internal/config"
 	"github.com/zfd81/groot/internal/memory"
+	"github.com/zfd81/groot/internal/toolerr"
 )
 
 // delegationToolName 是委派工具对模型暴露的名字。
@@ -144,12 +145,19 @@ func (t *delegationTool) stageFailure(ctx context.Context, agentName, code, mess
 	}
 }
 
-// InvokableRun 发起一次委派。模型可以纠正的失败（名称不可委派、task 超长、
-// 构建失败、执行失败或超时）以工具结果返回；发起方 ctx 已取消与入参非法 JSON 返回 error。
+// InvokableRun 发起一次委派。模型可以纠正的失败（入参非法 JSON、名称不可委派、
+// task 超长、构建失败、执行失败或超时）以工具结果返回；只有发起方 ctx 已取消返回 error。
 func (t *delegationTool) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
 	var input delegationArgument
 	if err := json.Unmarshal([]byte(argumentsInJSON), &input); err != nil {
-		return "", fmt.Errorf("failed to unmarshal call_agent input: %w", err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		const msg = "call_agent 入参不是合法 JSON"
+		t.stageFailure(ctx, "", toolerr.CodeToolArgumentsInvalid, msg)
+		return toolerr.New(toolerr.CodeToolArgumentsInvalid,
+			`call_agent 入参不是合法 JSON，应形如 {"agent_name":"...","task":"..."}。请修正后重试。`,
+			err.Error()).JSON(), nil
 	}
 
 	// 只认本次可委派名单里的确切名字；注册表的"空名取 groot"不适用于委派对象
@@ -212,41 +220,57 @@ func (t *delegationTool) runChild(ctx context.Context, childID string, input del
 	defer cancel()
 	execCtx = withSlot(execCtx, childSlot)
 
-	// fail 处理构建或执行出错：发起方已取消时没有可恢复的后续步骤，返回 error；
-	// 否则记为失败并以工具结果返回。
-	fail := func(runErr error, code, format string) (string, error) {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			tree.Finish(childID, "", string(StatusCancelled), nil, time.Now())
-			return "", ctxErr
-		}
-		tree.Finish(childID, "", string(StatusFailed),
-			&TaskError{Code: "execution_error", Message: runErr.Error()}, time.Now())
-		t.stageFailure(ctx, input.AgentName, code, runErr.Error())
-		return fmt.Sprintf(format, input.AgentName, runErr), nil
-	}
 	const (
 		unavailableFormat = "Agent %q 当前不可用：%v。请尝试其他 Agent，或直接完成任务。"
 		failedFormat      = "Agent %q 执行失败：%v。你可以简化 task 后重试、换用其他 Agent，或直接完成任务。"
 	)
+	// fail 处理构建或执行出错：发起方已取消时没有可恢复的后续步骤，返回 error；
+	// 否则记为失败并以工具结果返回。子节点与暂存失败写面向用户的分类文案；
+	// 工具结果保留原始错误，供模型判断如何纠正。partial 是子执行已产出的正文，
+	// 仅在步数耗尽时随「未完成」标注一并返回并落库。
+	fail := func(runErr error, partial, code, format string) (string, error) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			tree.Finish(childID, "", string(StatusCancelled), nil, time.Now())
+			return "", ctxErr
+		}
+		run := classifyTermination(ctx, runErr)
+		if run == nil {
+			run = &RunError{Code: CodeExecutionError, Message: msgExecution, Cause: runErr}
+		}
+		if isMaxIterations(runErr) {
+			tree.Finish(childID, partial, string(StatusFailed),
+				&TaskError{Code: CodeMaxIterationsExceeded, Message: run.Message}, time.Now())
+			t.stageFailure(ctx, input.AgentName, CodeMaxIterationsExceeded, run.Message)
+			result := fmt.Sprintf(failedFormat, input.AgentName, run)
+			if partial != "" {
+				result += "\n\n⚠️ 该次执行未完成，已产出但未完成的内容：\n" + partial
+			}
+			return result, nil
+		}
+		tree.Finish(childID, "", string(StatusFailed),
+			&TaskError{Code: run.Code, Message: run.Message}, time.Now())
+		t.stageFailure(ctx, input.AgentName, code, run.Message)
+		return fmt.Sprintf(format, input.AgentName, runErr), nil
+	}
 
 	agent, err := t.buildChild(execCtx, childID, input.AgentName)
 	if err != nil {
-		return fail(err, codeDelegationUnavailable, unavailableFormat)
+		return fail(err, "", codeDelegationUnavailable, unavailableFormat)
 	}
 	// AgentTool 以被包装 Agent 的名字（这里是执行 ID）为工具名，只在 call_agent 内部使用
 	agentTool, ok := adk.NewAgentTool(execCtx, agent).(tool.InvokableTool)
 	if !ok {
-		return fail(errors.New("agent tool does not implement InvokableTool"), codeDelegationUnavailable, unavailableFormat)
+		return fail(errors.New("agent tool does not implement InvokableTool"), "", codeDelegationUnavailable, unavailableFormat)
 	}
 	params, err := json.Marshal(map[string]string{"request": input.Task})
 	if err != nil {
-		return fail(err, codeDelegationFailed, failedFormat)
+		return fail(err, "", codeDelegationFailed, failedFormat)
 	}
 
 	// opts 原样传递：其中携带发起方的事件输出，子执行的事件由此逐层透出
 	result, err := agentTool.InvokableRun(execCtx, string(params), opts...)
 	if err != nil {
-		return fail(err, codeDelegationFailed, failedFormat)
+		return fail(err, tree.Content(childID), codeDelegationFailed, failedFormat)
 	}
 	result = truncateWithWarning(result, t.scope.MaxResultLen)
 	tree.Finish(childID, result, string(StatusCompleted), nil, time.Now())

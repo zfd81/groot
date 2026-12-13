@@ -187,6 +187,28 @@ func (t *ExecutionTree) StageFailure(chatID, toolCallID, code, message string) {
 	n.staged[toolCallID] = TaskError{Code: code, Message: message}
 }
 
+// FailOpenSteps 把节点上仍处于 running 且没有结束时间的步骤置为 failed，
+// 补上结束时间与该次终止的错误。工具按 abort 策略终止本轮时，其结果事件不会到达，
+// 用它收尾仍在运行的步骤；其他状态的步骤保持原样。节点不存在时是空操作。
+func (t *ExecutionTree) FailOpenSteps(chatID, code, message string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, ok := t.nodes[chatID]
+	if !ok {
+		return
+	}
+	now := time.Now()
+	for i := range n.steps {
+		s := &n.steps[i]
+		if s.Status != StatusRunning || s.EndTime != nil {
+			continue
+		}
+		s.Status = StatusFailed
+		s.EndTime = &now
+		s.Error = &TaskError{Code: code, Message: message}
+	}
+}
+
 // AppendContent 向节点的正文输出追加一段文本。
 func (t *ExecutionTree) AppendContent(chatID, s string) {
 	t.mu.Lock()

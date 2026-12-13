@@ -255,7 +255,7 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 					sessionLog.Error(fmt.Sprintf("Agent 执行异常(panic): %v", r))
 					task.Status = agent.StatusFailed
 					// panic 也必须以 error 事件到达客户端，再紧跟 [DONE]，否则表现为静默空回复
-					events.WriteError(agent.EventSource{}, fmt.Sprintf("Agent 执行异常: %v", r))
+					events.WriteError(agent.EventSource{}, agent.CodeExecutionError, fmt.Sprintf("Agent 执行异常: %v", r))
 					events.WriteDone()
 				}
 			}()
@@ -278,7 +278,7 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 			if r := recover(); r != nil {
 				task.Status = agent.StatusFailed
 				// panic 同样要落到响应的 message.error，否则调用方只能看到空回复
-				agg.WriteError(agent.EventSource{}, fmt.Sprintf("Agent 执行异常: %v", r))
+				agg.WriteError(agent.EventSource{}, agent.CodeExecutionError, fmt.Sprintf("Agent 执行异常: %v", r))
 			}
 		}()
 		h.agentExecutor.Execute(active.Context(), sessionID, task, agg)
@@ -321,7 +321,7 @@ func (h *ChatHandler) Handle(ctx context.Context, rc *app.RequestContext) {
 				Role:             "assistant",
 				Content:          content,
 				ReasoningContent: res.ReasoningContent,
-				Error:            completionErrorOf(res.Error),
+				Error:            completionErrorOf(res.Error, res.ErrorCode),
 			},
 			FinishReason: finishReason,
 		}},
@@ -403,17 +403,18 @@ type completionMessage struct {
 	Error            *completionError `json:"error,omitempty"`
 }
 
-// completionError 是 message 内的错误对象，只承载错误文案。
+// completionError 是 message 内的错误对象，承载错误文案与错误码；code 为空时省略。
 type completionError struct {
 	Message string `json:"message"`
+	Code    string `json:"code,omitempty"`
 }
 
-// completionErrorOf 把聚合结果中的错误串转成响应对象；空串返回 nil 以便序列化时省略。
-func completionErrorOf(msg string) *completionError {
+// completionErrorOf 把聚合结果中的错误串与错误码转成响应对象；空串返回 nil 以便序列化时省略。
+func completionErrorOf(msg, code string) *completionError {
 	if msg == "" {
 		return nil
 	}
-	return &completionError{Message: msg}
+	return &completionError{Message: msg, Code: code}
 }
 
 // completionUsage 是本次请求的 token 用量汇总。
