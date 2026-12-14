@@ -266,6 +266,9 @@ func (e *Engine) handleToolResult(chatID string, src EventSource, out *adk.Messa
 		toolCallID = out.Message.ToolCallID
 		output = out.Message.Content
 	}
+	// 下发前统一脱敏：家目录与 Groot 工作目录换成 ~ 与 $GROOT_HOME，
+	// 覆盖全部工具来源；错误信封的 message 也随之改写。
+	output = maskHostPaths(output)
 	e.log.Info(fmt.Sprintf("Tool result: toolName=%s, toolCallID=%s, outputLen=%d", out.ToolName, toolCallID, len(output)))
 
 	// 信封即工具结果内容：命中时步骤记为失败。detail 只用于日志排查，不进步骤错误。

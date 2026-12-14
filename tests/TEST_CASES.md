@@ -957,6 +957,29 @@
 | TestValidateNewPluginName | 新建插件检查格式、保留名与重名 |
 | TestPluginNameConflicts_ExceptSource | 重名检查排除当前插件自身，允许只改变 `-`/`_` 的改名 |
 
+#### 1.20.13 Skill 工具（`internal/agent/skill_middleware_test.go`）
+
+| 用例 | 覆盖点 |
+|------|--------|
+| TestBuildSkillMiddleware_NilBackend | backend 为 nil 时不构建中间件 |
+| TestBuildSkillMiddleware_EmptySkills | 无 Skill 时描述不出现 pdf/xlsx，未知名称返回可纠正结果 |
+| TestBuildSkillMiddleware_ListsSkills | 工具描述列出真实 Skill、参数枚举为名单、已知 Skill 返回正文 |
+| TestPortableSkillDir | 便携化规则：空目录、相对路径原样、家目录写作 `~`、Groot 工作目录写作 `$GROOT_HOME`、同前缀兄弟目录与父目录不误判、归不进去的绝对路径返回空串 |
+| TestSkillToolContent_KnownSkill | 已知 Skill 的结果为启动行 + `~` 开头的 Base directory + 空行 + 正文，不含宿主机绝对路径 |
+| TestSkillToolContent_OmitsBaseDir | 目录为空或无法便携化（含未知 Skill）时省略 Base directory 行，正文完整 |
+| TestBuildSkillMiddleware_BaseDirectoryIsPortable | 端到端调用 skill 工具，结果不含宿主机绝对路径且带 `~/...` 目录 |
+| TestBuildSkillMiddleware_DescriptionMentionsPortableRoots | 工具描述说明 `~` 与 `$GROOT_HOME` 前缀 |
+
+#### 1.20.14 工具结果宿主机路径脱敏（`internal/agent/hostpath_mask_test.go`、`engine_test.go`）
+
+| 用例 | 覆盖点 |
+|------|--------|
+| TestReplacePathRoot | 边界替换：家目录与 Groot 工作目录前缀、恰好是根、多次出现、引号/换行/反斜杠边界、同前缀兄弟用户与 `.bak` 路径不误伤、空根/斜杠根/相对根不处理、无命中保持原样、http(s) 链接内多次出现不拆断链接 |
+| TestMaskHostPaths | `GROOT_HOME` 未设置时落在家目录规则（`~/.groot/...`）；`GROOT_HOME` 在家目录外时写作 `$GROOT_HOME/...`；`file://` 链接仍脱敏；无路径文本、http(s) 链接内同名子串与同前缀兄弟路径保持原样 |
+| TestMaskHostPaths_NoAbsoluteRootLeft | 脱敏后的文本不再包含家目录与 Groot 工作目录的绝对前缀 |
+| TestEngine_ToolResultMasksHostPaths | 工具结果在写出前统一脱敏，事件内容不含 `/Users/...` 或 `GROOT_HOME` 绝对路径 |
+| TestEngine_ErrorEnvelopeMasksHostPaths | 错误信封的 `message` 同步脱敏，步骤错误信息呈现为 `~` 形式且 `isError` 保持不变 |
+
 ### 1.21 实例对话计数与按需实时监控自动化测试
 
 实现与测试位于 `internal/monitoring/`、`internal/api/handler/monitoring_local_test.go`、`internal/api/monitoring_integration_test.go`、`internal/api/router_test.go`、`internal/agent/`、`internal/api/handler/chat_test.go`、`internal/api/handler/session_test.go`、`internal/db/migrate_test.go` 与 `internal/repo/repofactory/factory_test.go`。以下为现有自动化测试的覆盖清单，不等同于真实多主机、浏览器或其他操作系统已实测。

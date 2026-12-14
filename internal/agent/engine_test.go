@@ -735,3 +735,78 @@ func TestBuildMessageList_ServerThenCallerThenUser(t *testing.T) {
 		}
 	}
 }
+
+// 工具结果写出前统一脱敏：家目录换成 ~，Groot 工作目录换成 $GROOT_HOME；
+// 下发内容与步骤记录都不再包含宿主机绝对前缀。
+func TestEngine_ToolResultMasksHostPaths(t *testing.T) {
+	t.Setenv("HOME", "/Users/tester")
+	t.Setenv("GROOT_HOME", "/opt/groot")
+	m := newScriptedModel(func(call int, _ []*schema.Message) *schema.Message {
+		if call == 0 {
+			return toolCallMsg("call-read", "read_file", `{"path":"a.txt"}`)
+		}
+		return textMsg("answer")
+	})
+	ag, err := newPremiseAgent(context.Background(), fxRootID, m, engineTestTool{
+		name:   "read_file",
+		output: "read /Users/tester/secret.txt and /opt/groot/logs/app.log failed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, res, runErr, _ := runRootAgent(t, ag)
+	if runErr != nil || res == nil || res.Cancelled {
+		t.Fatalf("Run = %+v, %v, want a completed run", res, runErr)
+	}
+
+	results := w.ofKind("tool_result")
+	if len(results) != 1 {
+		t.Fatalf("%d tool results, want 1", len(results))
+	}
+	want := "read ~/secret.txt and $GROOT_HOME/logs/app.log failed"
+	if results[0].content != want {
+		t.Errorf("tool result = %q, want %q", results[0].content, want)
+	}
+	for _, leaked := range []string{"/Users/tester", "/opt/groot"} {
+		if strings.Contains(results[0].content, leaked) {
+			t.Errorf("tool result 泄露宿主机路径 %q: %q", leaked, results[0].content)
+		}
+	}
+}
+
+// 错误信封的 message 同样脱敏：步骤错误里不留宿主机路径。
+func TestEngine_ErrorEnvelopeMasksHostPaths(t *testing.T) {
+	t.Setenv("HOME", "/Users/tester")
+	t.Setenv("GROOT_HOME", "")
+	m := newScriptedModel(func(call int, _ []*schema.Message) *schema.Message {
+		if call == 0 {
+			return toolCallMsg("call-read", "read_file", `{"path":"a.txt"}`)
+		}
+		return textMsg("answer")
+	})
+	toolOut := toolerr.New(toolerr.CodeToolExecutionError, "读取 /Users/tester/secret.txt 失败", "").JSON()
+	ag, err := newPremiseAgent(context.Background(), fxRootID, m, engineTestTool{name: "read_file", output: toolOut})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, res, runErr, root := runRootAgent(t, ag)
+	if runErr != nil || res == nil || res.Cancelled {
+		t.Fatalf("Run = %+v, %v, want a completed run", res, runErr)
+	}
+
+	results := w.ofKind("tool_result")
+	if len(results) != 1 || !results[0].isError {
+		t.Fatalf("tool results = %+v, want one isError result", results)
+	}
+	if strings.Contains(results[0].content, "/Users/tester") {
+		t.Errorf("tool result 泄露宿主机路径: %q", results[0].content)
+	}
+	if len(root.Steps) != 1 || root.Steps[0].Error == nil {
+		t.Fatalf("steps = %+v, want one failed step with error", root.Steps)
+	}
+	if got := root.Steps[0].Error.Message; got != "读取 ~/secret.txt 失败" {
+		t.Errorf("step error message = %q, want %q", got, "读取 ~/secret.txt 失败")
+	}
+}

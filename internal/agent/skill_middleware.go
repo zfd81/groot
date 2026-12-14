@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/cloudwego/eino/adk"
@@ -46,7 +48,84 @@ func BuildSkillMiddleware(ctx context.Context, backend einoskill.Backend) (adk.C
 			}
 			return defaults, nil
 		},
+		// 接管结果文本：Base directory 以 ~ 或 $GROOT_HOME 的便携形式给出，
+		// 宿主机绝对路径不进入模型上下文、SSE 事件与前端对话记录。
+		BuildContent: func(_ context.Context, skill einoskill.Skill, _ string) (string, error) {
+			return skillToolContent(skill), nil
+		},
 	})
+}
+
+// skillToolContent 生成 skill 工具的结果文本：启动行、便携化的 Base directory、
+// 空行、Skill 正文。目录为空或无法便携化时省略 Base directory 行，
+// 宁可少给模型一个路径，也不输出宿主机绝对路径。
+func skillToolContent(skill einoskill.Skill) string {
+	lines := []string{fmt.Sprintf("Launching skill: %s", skill.Name)}
+	if dir := portableSkillDir(skill.BaseDirectory, userHomeDir(), grootHomeDir()); dir != "" {
+		lines = append(lines, "Base directory for this skill: "+dir)
+	}
+	head := strings.Join(lines, "\n")
+	if skill.Content == "" {
+		return head
+	}
+	return head + "\n\n" + skill.Content
+}
+
+// portableSkillDir 把 skill 目录的宿主机绝对路径换成模型可用的便携写法：
+// 家目录下写作 ~/...，Groot 工作目录下写作 $GROOT_HOME/...。
+// 已是相对路径时原样返回；两类根都归不进去时返回空串。
+func portableSkillDir(dir, userHome, grootHome string) string {
+	if dir == "" {
+		return ""
+	}
+	if !filepath.IsAbs(dir) {
+		return filepath.ToSlash(dir)
+	}
+	if portable, ok := underRoot(dir, userHome, "~"); ok {
+		return portable
+	}
+	if portable, ok := underRoot(dir, grootHome, "$GROOT_HOME"); ok {
+		return portable
+	}
+	return ""
+}
+
+// underRoot 判断 dir 是否位于 root 之下，是则返回 prefix + 相对路径。
+// root 为空、以及 .. 越界（含同前缀的兄弟目录）都不算位于其下。
+func underRoot(dir, root, prefix string) (string, bool) {
+	if root == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(dir))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	if rel == "." {
+		return prefix, true
+	}
+	return prefix + "/" + filepath.ToSlash(rel), true
+}
+
+// userHomeDir 返回当前用户家目录；取不到时为空串。
+func userHomeDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return home
+}
+
+// grootHomeDir 返回 Groot 工作目录：GROOT_HOME 优先，未设置时取 ~/.groot，
+// 与 cmd.GetDefaultHome 的解析一致。
+func grootHomeDir() string {
+	if dir := os.Getenv("GROOT_HOME"); dir != "" {
+		return dir
+	}
+	home := userHomeDir()
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".groot")
 }
 
 // gracefulSkillBackend 把未知 Skill 变成带纠正提示的合成 Skill，
@@ -94,7 +173,7 @@ func skillToolDescription(skills []einoskill.FrontMatter) string {
 	for _, s := range skills {
 		fmt.Fprintf(&sb, "- %s: %s\n", s.Name, s.Description)
 	}
-	sb.WriteString("结果包含完整 Skill 指令；内容中的相对路径请按工具结果里的 Base directory 转为绝对路径后使用。\n")
+	sb.WriteString("结果包含完整 Skill 指令；内容中的相对路径请按工具结果里的 Base directory 转为绝对路径后使用。Base directory 可能以 ~（用户家目录）或 $GROOT_HOME（Groot 工作目录）开头，使用前按实际工具的要求展开。\n")
 	return sb.String()
 }
 
