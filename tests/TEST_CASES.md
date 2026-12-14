@@ -1719,10 +1719,10 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 
 ---
 
-## 三、Python 插件与 SDK 单元测试（pytest）
+## 三、Python SDK 单元测试（pytest）
 
 位于 `tests/plugins/`，属于单元测试，与 Go 测试同级。`tests/plugins/conftest.py` 自动把
-`internal/plugin/sdk` 与 `plugins/asr-router` 注入 `sys.path`，无需手动设置 `PYTHONPATH`。
+`internal/plugin/sdk` 注入 `sys.path`，无需手动设置 `PYTHONPATH`。
 运行：`tests/plugins/.venv/bin/pytest tests/plugins -v`（依赖见 `tests/plugins/requirements.txt`）。
 
 ### 3.1 SDK 测试（tests/plugins/sdk）
@@ -1733,15 +1733,6 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | `test_identity.py` | 六个 `X-Groot-*` 头映射到身份字段；缺头为空串；FastAPI 依赖注入 |
 | `test_launcher.py` | 入口契约加载；路由注册；令牌校验与 `/healthz` 放行；`/healthz` 返回各插件就绪状态；身份依赖；`APIError` 与校验错误信封；单个插件启动失败隔离；路由注册失败隔离为 503；逆序 `shutdown`；405 信封；就绪行与生命线；非 UTF-8 stdout 仍上报就绪行；握手令牌与清单；导入失败 503 占位路由；`--dev` 扫描跳过保留名 `healthz` |
 | `test_py39_compat.py` | AST 静态检查：SDK 所有用 `X \| None` 注解的模块都带 `from __future__ import annotations`（3.9 兼容） |
-
-### 3.2 asr-router 测试（tests/plugins/asr-router）
-
-| 测试文件 | 测试内容 |
-|---------|---------|
-| `test_audio.py` | 16kHz 解码；8kHz 重采样；时长下限/上限；超长音频凭文件头拒绝、不全量解码；50MB 上限；非法音频 `unsupported_type`；ffmpeg 命令带 `-t` 与 timeout；ffmpeg 超时转 400 信封 |
-| `test_labels.py` | `zh mandarin`、`en`、`zh yue`、未知标签、三字段取前二；语言为 `und` 时不带方言 |
-| `test_lid.py` | 模型目录环境变量与默认值；平台判定；缺模型报错；候选解析；特征提取在后端锁内执行；真实模型用例在无 MLX/无模型时 skip |
-| `test_main.py` | 检测成功/`und`/无候选；缺 `file`；后端未就绪 503；启动失败 503；身份透传；`shutdown` 释放后端；非音频扩展名在读取请求体前返回 400 `unsupported_type`；超限上传凭 `UploadFile.size` 在读取前返回 413 |
 
 ---
 
@@ -1893,15 +1884,15 @@ focused 日志为 `tests/temp/final-fix-focused-{monitoring,api}.log`，其余�
 |---------|-------------|-----------|
 | Go 单元测试 | 1481 个函数 | 155 |
 | Python 系统测试 | 405 个测试函数 | 33 |
-| Python 插件与 SDK 单元测试 | 51 个测试（pytest --collect-only，其中 1 个需 MLX 模型会 skip） | 7 |
+| Python SDK 单元测试 | 23 个测试（pytest，2026-12-14 运行通过） | 4 |
 
-**总计**: 约 1937 个测试点覆盖核心功能（另有 26 个可执行前端监控测试与 7 个 Agent 卡片测试；上述 Go/Python 计数不含这些 TypeScript 用例）。
+**总计**: 约 1909 个测试点覆盖核心功能（另有 26 个可执行前端监控测试与 7 个 Agent 卡片测试；上述 Go/Python 计数不含这些 TypeScript 用例）。
 
 统计方法：
 
 - Go：`grep -rhE '^func Test[A-Za-z0-9_]*\(' --include='*_test.go' internal cmd pkg | wc -l` 得函数数，`find internal cmd pkg -name '*_test.go' | wc -l` 得文件数（子测试不单独计数）。
 - Python 系统测试：`grep -rhE '^\s*(async )?def test_' tests/python --include='*.py' --exclude-dir=.venv --exclude-dir=venv | wc -l` 得测试函数数（参数化用例按一个函数计，因此与 `pytest --collect-only` 的结果可能不同），`ls tests/python/test_*.py | wc -l` 得文件数。
-- Python 插件与 SDK 单元测试：沿用此前 `pytest --collect-only` 的结果，本次未重新收集。
+- Python SDK 单元测试：`tests/plugins/.venv/bin/pytest tests/plugins -v` 得 23 个测试全部通过，`ls tests/plugins/sdk/test_*.py | wc -l` 得文件数 4。
 
 ---
 

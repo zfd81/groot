@@ -99,7 +99,7 @@ groot plugins init
 groot plugins init --py /usr/local/bin/python3.12
 ```
 
-解释器要求 Python 3.9+；具体业务依赖可能要求更高版本，例如 `asr-router` 的 MLX 依赖要求 3.10+。`groot plugins init` 自动生成目录与全注释配置模板，现有内容不覆盖。基础依赖安装失败也应以命令输出为准补装，不要认为返回成功就一定完成了全部依赖安装：
+解释器要求 Python 3.9+；具体业务依赖可能要求更高版本（例如 MLX 依赖要求 3.10+），以插件自己的 `requirements.txt` 为准。`groot plugins init` 自动生成目录与全注释配置模板，现有内容不覆盖。基础依赖安装失败也应以命令输出为准补装，不要认为返回成功就一定完成了全部依赖安装：
 
 ```bash
 "$PLUGINS_DIR/.venv/bin/python" -m pip install -r "$PLUGINS_DIR/requirements.txt"
@@ -797,7 +797,7 @@ permission:
   word-count: chat
 ```
 
-`asr-router` 官方映射为 `chat`。可用权限点为：`chat`、`status`、`detail`、`history`、`delete`、`session`、`all`。
+可用权限点为：`chat`、`status`、`detail`、`history`、`delete`、`session`、`all`。
 
 插件不应自行验签或查询 API Key。需要区分调用来源时使用 `identity.caller`。配置改动重启后生效。
 
@@ -1019,7 +1019,7 @@ async def handle(identity: GrootIdentity = Depends(groot_identity)) -> dict:
     return {"resource_dir": str(resource.resource_dir), "caller": identity.caller}
 ```
 
-真实项目可参考仓库自带的 [`asr-router`](../plugins/asr-router/app/main.py)：模型后端在 `startup` 中加载，文件格式在读取前检查，CPU 密集推理使用 `asyncio.to_thread` 避免阻塞事件循环：
+资源类插件的常见做法是：模型后端在 `startup` 中加载，文件格式在读取前检查，CPU 密集推理使用 `asyncio.to_thread` 避免阻塞事件循环：
 
 ```python
 import asyncio
@@ -1197,36 +1197,63 @@ PYTHONPATH="/absolute/path/to/groot/internal/plugin/sdk" \
 
 ## 十一、插件单元测试
 
-仓库内的插件源码放 `plugins/<插件名>/`，测试放 `tests/plugins/<插件名>/`；禁止把测试放进插件目录。运行命令统一为：
-
-```bash
-tests/plugins/.venv/bin/pytest tests/plugins -v
-```
-
-如果该环境尚未创建：
-
-```bash
-python3 -m venv tests/plugins/.venv
-tests/plugins/.venv/bin/pip install -r tests/plugins/requirements.txt
-```
-
-测试的 `conftest.py` 自动注入 SDK 和仓库插件路径，无须设置 `PYTHONPATH`。单测应替换真正的模型后端，不下载模型、不依赖 GPU。
-
-仓库开发时，把测试放在 `tests/plugins/word-count/test_main.py`。下面的完整示例使用仓库根目录定位测试插件和现有 SDK，不手动修改 `sys.path`：
-
-目录示意：
+测试与插件包 `app/` 平级，放在插件工程内，不放进插件包目录。典型布局：
 
 ```text
-groot/
-├── internal/plugin/sdk/groot_plugin_sdk/
-├── plugins/word-count/              # 正式插件源码位于 plugins/
-│   ├── app/__init__.py
-│   ├── app/main.py
-│   └── requirements.txt
-└── tests/plugins/word-count/test_main.py
+my-plugin/                         # 独立插件工程
+├── app/
+│   ├── __init__.py
+│   └── main.py
+├── tests/
+│   └── test_main.py
+├── conftest.py                    # 把 SDK 与工程根目录加入 sys.path
+├── requirements.txt
+└── requirements-dev.txt           # 测试依赖（pytest、httpx、fastapi 等）
 ```
 
-如果只测试已有的 `plugins/word-count/`，保留 `_PLUGIN_DIR = _REPO_ROOT / "plugins" / "word-count"` 即可。测试目标通过 `build_app` 注册，不需要启动真实 Groot 或 uvicorn。
+工程目录名可任意；插件名由 `{GROOT_HOME}/plugins/` 下的目录名决定，示例中为 `word-count`。
+
+测试依赖不写进插件的 `requirements.txt`（那份只列运行时业务依赖），放在工程的开发依赖文件里，例如 `requirements-dev.txt`：
+
+```text
+pytest
+httpx
+fastapi
+uvicorn[standard]
+python-multipart
+```
+
+环境准备与运行：
+
+在插件工程根目录执行：
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/pytest tests -v
+```
+
+SDK 来源二选一：Groot 至少启动过一次插件进程后，SDK 解压在 `{GROOT_HOME}/plugins/.sdk/<版本>/`；或在 Groot 源码树中直接使用 `internal/plugin/sdk`。工程的 `conftest.py` 把 SDK 目录与工程根目录加入 `sys.path`：
+
+```python
+"""把 SDK 与插件包加入 sys.path。"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parent
+# 也可指向 Groot 源码树的 internal/plugin/sdk
+_SDK_DIR = Path("/absolute/path/to/plugins/.sdk/1.0.0")
+
+for _path in (_SDK_DIR, _PROJECT_ROOT):
+    _value = str(_path)
+    if _value not in sys.path:
+        sys.path.insert(0, _value)
+```
+
+下面的最小单测通过 `build_app` 注册 `word-count`，不启动真实 Groot 或 uvicorn。插件目录以符号链接放进临时 plugins 根目录，测试之间互不污染：
 
 ```python
 """word-count 的最小单测示例；不启动真实 uvicorn。"""
@@ -1238,8 +1265,8 @@ from fastapi.testclient import TestClient
 
 from groot_plugin_sdk.launcher import build_app
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_PLUGIN_DIR = _REPO_ROOT / "plugins" / "word-count"
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_PLUGIN_DIR = _PROJECT_ROOT
 TOKEN = "test-token"
 
 
@@ -1252,8 +1279,11 @@ def client(tmp_path: Path):
     app, _results = build_app(plugins_root, ["word-count"], TOKEN)
     with TestClient(app) as test_client:
         yield test_client
+```
 
+其余测试函数：
 
+```python
 def test_handle_counts_words(client):
     response = client.post(
         "/word-count",
@@ -1297,12 +1327,10 @@ def test_empty_text_fails_fastapi_validation(client):
 运行该文件：
 
 ```bash
-tests/plugins/.venv/bin/pytest tests/plugins/word-count/test_main.py -v
+.venv/bin/pytest tests/test_main.py -v
 ```
 
-如果新增的测试目录不在现有 `tests/plugins/conftest.py` 的插件导入配置覆盖范围内，应更新那一个共享 conftest 来添加插件路径，SDK 的现有条目保留，禁止改成另一套测试模式。共享 pytest 环境已经声明 fastapi、uvicorn、httpx 等基础测试依赖。
-
-这是仓库内的正式测试位置，不是把测试放进 `{GROOT_HOME}/plugins`。仓库开发请遵循现有 `tests/plugins/conftest.py` 的导入规则，仿照 [`tests/plugins/asr-router/test_main.py`](../tests/plugins/asr-router/test_main.py)。
+单测应替换真正的模型后端，不下载模型、不依赖 GPU。
 
 ## 十二、客户端调用
 
@@ -1384,15 +1412,16 @@ with urlopen(request, timeout=30) as response:
 
 ### 12.3 文件调用
 
-以 `asr-router` 为例（需要额外安装模型、依赖，并满足 Apple Silicon macOS 等平台约束）：
+以 5.6 节的文件上传插件 `debug-upload` 为例：
 
 ```bash
-curl -sS -X POST "$GROOT_BASE_URL/plugins/asr-router" \
+curl -sS -X POST "$GROOT_BASE_URL/plugins/debug-upload" \
   -H "Authorization: Bearer $GROOT_API_KEY" \
-  -F "file=@sample.wav"
+  -F "files=@a.txt" \
+  -F "files=@b.txt"
 ```
 
-将 `sample.wav` 换为实际存在的文件路径。如果音频为 `mp3`、`m4a` 或 `webm`，还要准备系统 `ffmpeg` 可执行程序。
+将 `a.txt`、`b.txt` 换为实际存在的文件路径。
 
 ## 十三、配置参考
 
@@ -1402,7 +1431,6 @@ curl -sS -X POST "$GROOT_BASE_URL/plugins/asr-router" \
 startup_timeout: 180s
 request_timeout: 120s
 permission:
-  asr-router: chat
   word-count: chat
 ```
 
@@ -1496,7 +1524,7 @@ from .models import BusinessError
 - [ ] `plugin.yaml` 权限点与超时按需配置，没有不必要的 `all` 放宽。
 - [ ] dev 模式验证后，又通过真实 Groot 验证了鉴权、代理与客户端行为。
 - [ ] 流式接口验证了逐条读取、结束事件和异常清理；没有把 SSE 错当 WebSocket。
-- [ ] 单元测试位于 `tests/plugins/<插件名>/` 并运行通过。
+- [ ] 单元测试位于插件工程内、不放进插件包目录，并运行通过。
 - [ ] 插件安装、模型准备、限制与调用示例写入插件 README 或相关用户手册章节。
 
 ---
@@ -1505,5 +1533,3 @@ from .models import BusinessError
 
 - [Groot 用户手册：Python 插件](../README.md#78-python-插件---插件托管与-pluginsname)
 - [插件托管设计文档](./superpowers/specs/2026-11-23-python-plugin-hosting-design.md)
-- [asr-router 插件](../plugins/asr-router/app/main.py)
-- [asr-router 安装说明](../plugins/asr-router/README.md)

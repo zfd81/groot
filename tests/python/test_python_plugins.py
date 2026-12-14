@@ -16,7 +16,7 @@
 - TC-PY-101 groot plugins init 创建 plugins 固定布局（含 .venv）
 - TC-PY-102 /web/health 含 plugins 检查项（无插件时 healthy、plugins 为空数组）
 - TC-PY-103 未注册的 /plugins/<name> 返回 404 invalid_request
-- TC-PY-104 已注册的 /plugins/asr-router 缺 Key 返回 401 invalid_api_key（鉴权先于 503）
+- TC-PY-104 已注册的 /plugins/demo-plugin 缺 Key 返回 401 invalid_api_key（鉴权先于 503）
 - TC-PY-105 groot init 不创建 plugins 目录
 """
 import os
@@ -126,10 +126,10 @@ def test_unknown_plugin_404(server, api_headers):
     assert resp.json()["error"]["code"] == "invalid_request"
 
 
-def test_asr_router_requires_auth():
+def test_registered_plugin_requires_auth():
     """TC-PY-104: 已注册插件缺 Key 返回 401 invalid_api_key（鉴权先于 503）。
 
-    独立临时实例：init 后创建最小 asr-router 插件（解释器缺失使插件停用，但路由已注册），
+    独立临时实例：init 后创建最小 demo-plugin 插件（解释器缺失使插件停用，但路由已注册），
     再以无 Authorization 请求验证鉴权在代理与就绪判断之前执行。
     """
     home = tempfile.mkdtemp(prefix="groot_plugin_auth_")
@@ -143,7 +143,7 @@ def test_asr_router_requires_auth():
         with open(os.path.join(home, "bootstrap.yaml"), "a") as f:
             f.write("\nlogging:\n  file:\n    directory: " + logs_dir + "\n")
 
-        plugin_dir = os.path.join(home, "plugins", "asr-router")
+        plugin_dir = os.path.join(home, "plugins", "demo-plugin")
         app_dir = os.path.join(plugin_dir, "app")
         os.makedirs(app_dir, exist_ok=True)
         open(os.path.join(app_dir, "__init__.py"), "w").close()
@@ -164,7 +164,7 @@ def test_asr_router_requires_auth():
         )
         assert _wait_health(port), "独立实例启动失败"
 
-        resp = requests.post(f"http://127.0.0.1:{port}/plugins/asr-router", timeout=10)
+        resp = requests.post(f"http://127.0.0.1:{port}/plugins/demo-plugin", timeout=10)
         assert resp.status_code == 401, resp.text
         assert resp.json()["error"]["code"] == "invalid_api_key"
     finally:

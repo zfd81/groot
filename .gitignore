@@ -78,6 +78,3 @@ web/components.d.ts
 # 头脑风暴可视化伴侣产物
 .superpowers/
 
-# asr-router 模型权重（仅保留占位）
-plugins/asr-router/models/*
-!plugins/asr-router/models/.gitkeep

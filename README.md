@@ -216,7 +216,7 @@ Groot 启动时会创建一个工作目录（Home 目录），默认位置为 `~
 │   ├── .venv/                     # 共享虚拟环境，由 groot plugins init 创建
 │   ├── .sdk/                      # 运行时解压的 Python SDK
 │   ├── _template/                 # 手工复制用模板副本；groot plugins create 使用内嵌模板
-│   └── {plugin-name}/             # 插件（如 asr-router）
+│   └── {plugin-name}/             # 插件（如 my-plugin）
 ├── logs/                          # 日志目录
 │   └── groot-{date}.log           # 日志文件
 ```
@@ -1527,7 +1527,7 @@ groot plugins      # 进入 Python 插件环境（exit 或 Ctrl+C 退出）
 
 ```bash
 groot plugins
-pip install -r asr-router/requirements.txt
+pip install -r my-plugin/requirements.txt
 ```
 
 命令需要在交互终端中运行；stdin 或 stdout 不是字符设备（管道、重定向、CI 等）时报错退出，退出码为 1：
@@ -1623,7 +1623,7 @@ groot user reset -y   # 跳过确认直接执行
 | `/audio/transcriptions` | POST | `chat` | 音频转文字（multipart 上传） |
 | `/audio/speech` | POST | `chat` | 文本转语音（返回音频二进制） |
 | `/image/understanding` | POST | `chat` | 图片解析（Base64 上传，返回文本） |
-| `/plugins/{name}` | 任意（由插件 `METHODS` 决定） | 插件声明（默认 `all`） | 代理到 Python 插件（如 `asr-router` 语种识别），见 7.8 |
+| `/plugins/{name}` | 任意（由插件 `METHODS` 决定） | 插件声明（默认 `all`） | 代理到 Python 插件，见 7.8 |
 | `/chat/status/{sid}` | GET | `status` | 查询最近一次对话状态 |
 | `/chat/{sid}` | GET | `detail` | 查询最近一次对话详情（完整步骤记录） |
 | `/chat/{sid}/{cid}` | GET | `detail` | 查询指定对话详情 |
@@ -2471,14 +2471,7 @@ plugins/
 └── .venv/                     # 共享虚拟环境，由 groot plugins init 创建
 ```
 
-`groot plugins init` **不会**创建 `plugins/asr-router`。仓库自带的语种识别插件需要从源码树或发布包
-（`plugins/asr-router/`）复制到 `{GROOT_HOME}/plugins/` 后再安装依赖与模型：
-
-```bash
-cp -r plugins/asr-router "$GROOT_HOME/plugins/"
-```
-
-新建自定义插件执行 `groot plugins create <插件名>`，它校验插件名后从内嵌模板生成骨架；生成的目录结构与 `_template/` 一致，之后编辑 `app/main.py` 并按需安装业务依赖。手工复制 `_template/` 仍然可用。
+新建自定义插件执行 `groot plugins create <插件名>`，它校验插件名后从内嵌模板生成骨架；生成的目录结构与 `_template/` 一致，之后编辑 `app/main.py` 并按需安装业务依赖。在 `{GROOT_HOME}/plugins/` 下手工复制 `_template/` 仍然可用。
 
 Web 工作空间面板的 Plugin 组同样提供「新建」与「上传」：新建按内嵌模板生成 `plugins/<插件名>/app/__init__.py`、`app/main.py` 与 `requirements.txt`；上传把本地插件目录整体导入到 `plugins/<插件名>/`，要求目录根下存在上述三个文件。两者都要求 `plugins/` 已初始化，名称须以小写字母或数字开头、仅含小写字母、数字、下划线与连字符，且不能是保留名 `healthz`。生成或导入的插件在重启服务后加载。Web 新建与上传不会安装依赖，插件依赖仍按下文安装到共享虚拟环境（`groot plugins`）。
 
@@ -2496,20 +2489,20 @@ Python 进程。Python 进程只监听本机环回地址，不直接对外。
 #### 安装运行环境与依赖
 
 执行 `groot plugins init` 创建布局与共享虚拟环境，并在其中安装基础依赖（fastapi、uvicorn、python-multipart）。
-基础依赖安装失败时命令只打印 pip 输出与手动安装命令，仍以成功结束；此时先补装基础依赖，再安装插件业务依赖，例如 asr-router：
+基础依赖安装失败时命令只打印 pip 输出与手动安装命令，仍以成功结束；此时先补装基础依赖，再安装插件业务依赖，例如 my-plugin：
 
 ```bash
 groot plugins init        # 创建布局与共享虚拟环境，安装基础依赖
 groot plugins             # 进入已激活共享虚拟环境的 shell（工作目录为 plugins）
 pip install -r requirements.txt
-pip install -r asr-router/requirements.txt
+pip install -r my-plugin/requirements.txt
 ```
 
 不进入交互式 shell 时，也可以直接用绝对路径调用共享环境的 pip：
 
 ```bash
 "$GROOT_HOME/plugins/.venv/bin/pip" install -r "$GROOT_HOME/plugins/requirements.txt"
-"$GROOT_HOME/plugins/.venv/bin/pip" install -r "$GROOT_HOME/plugins/asr-router/requirements.txt"
+"$GROOT_HOME/plugins/.venv/bin/pip" install -r "$GROOT_HOME/plugins/my-plugin/requirements.txt"
 ```
 
 `fastapi`、`uvicorn` 与 `python-multipart`（表单/文件上传所需）只在 `plugins/requirements.txt` 中声明一次；每个插件的 `requirements.txt`
@@ -2524,7 +2517,7 @@ pip install -r asr-router/requirements.txt
 # request_timeout: 120s    # 插件请求处理超时
 # stop_timeout: 30s        # 插件进程停止超时（优雅关闭等待时间）
 # permission:
-#   asr-router: chat
+#   my-plugin: chat
 ```
 
 **配置说明：**
@@ -2532,44 +2525,8 @@ pip install -r asr-router/requirements.txt
 - `request_timeout`: 插件请求处理超时，默认 120 秒。适用于耗时较长的推理请求。
 - `stop_timeout`: 插件进程优雅停止的等待上限，默认 30 秒。超时后插件进程会被强制杀死。如果插件关闭时需要清理大量资源（如卸载大模型、关闭连接池），可以适当增大此值。
 
-取消 `permission` 两行注释即把 `asr-router` 归入 `chat` 权限点；未列出的插件使用 `all`。改动在重启后生效。
+取消 `permission` 两行注释即把 `my-plugin` 归入 `chat` 权限点；未列出的插件使用 `all`。改动在重启后生效。
 `/web/health` 的 `checks.plugins` 报告插件整体状态（没有插件时为 `healthy`）。
-
-#### asr-router 语种识别
-
-`POST /plugins/asr-router` 接收一段音频（multipart 字段 `file`），返回 ISO 639-1 语言码、可选方言、置信度
-与候选语种。支持 `wav`、`mp3`、`m4a`、`flac`、`ogg`、`webm`，时长 1.5–35 秒；其中 `mp3`、`m4a`、`webm`
-需要系统中的 `ffmpeg`。模型权重不随仓库发布，需按固定 revision 下载：
-
-```bash
-huggingface-cli download aufklarer/FireRedLID-887M-MLX-8bit \
-  --revision 1ae1296262c51cfd38de0f134011e6fa4b657543 \
-  --local-dir {GROOT_HOME}/plugins/asr-router/models
-```
-
-也可用环境变量 `GROOT_PLUGIN_MODELS_DIR` 把模型目录指向仓库之外（如已有的 Hugging Face 缓存快照）。
-
-```bash
-curl -X POST http://localhost:8080/plugins/asr-router \
-  -H "Authorization: Bearer 在Web界面创建的APIKey" \
-  -F "file=@sample.wav"
-```
-
-```json
-{
-  "language": "zh",
-  "dialect": "mandarin",
-  "confidence": 0.97,
-  "alternatives": [
-    {"language": "en", "confidence": 0.02}
-  ],
-  "duration_ms": 3200
-}
-```
-
-> **平台限制：** asr-router 的推理后端为 MLX，只能在 **Apple Silicon 的 macOS** 上运行。Linux、Windows
-> 与 Intel Mac 上该插件启动失败（`checks.plugins.status` 为 `degraded`），Groot 与其它插件不受影响；
-> 如需在这些平台使用语种识别，需为插件另加 PyTorch 后端。
 
 ---
 
