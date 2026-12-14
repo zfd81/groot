@@ -8,10 +8,11 @@ import (
 	"regexp"
 
 	"github.com/zfd81/groot/internal/agentdir"
+	"github.com/zfd81/groot/internal/plugin"
 )
 
 // scaffoldNameRe 创建名称：ASCII 字母开头（不能以数字开头），之后仅字母、数字、下划线、连字符，≤64 字符。
-// 比 validName 更严——名称会成为 skill/mcp/agent 的标识符。
+// 比 validFileName 更严——名称会成为 skill/mcp/agent 的标识符。
 var scaffoldNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
 
 const skillTemplate = `---
@@ -37,17 +38,25 @@ description: ""
 ---
 `
 
-// Scaffold 按模板创建 skill / mcp / agent，返回主文件的相对路径。
+// Scaffold 按模板创建 skill / mcp / agent / plugin，返回主文件的相对路径。
 //
+// kind=plugin 创建 plugins/<name>/，含 app/__init__.py、app/main.py、
+// requirements.txt；名称规则比其它类型更严（见 plugin.ValidPluginName），
+// 且不接受 agent 参数、要求 plugins/ 已初始化。
 // kind=agent 创建 agents/<name>/，含 agent.md 模板、mcp/ 与 skills/；
 // 名称须是合法的 Agent 名（见 validAgentName），且不接受 agent 参数。
 // kind=skill|mcp 把资源创建到某个 Agent 的目录下：
 // agents/<agent>/skills/<name>/SKILL.md、agents/<agent>/mcp/<name>.json，
 // 与加载器按固定名称查找的目录一致；agent 为空时取默认 Agent。
 //
-// 目标已存在返回 ErrExists；名称或类型非法返回 ErrInvalid；
+// 目标已存在返回 ErrExists；名称或类型非法返回 ErrInvalid
+// （Plugin 名称非法返回带具体原因的 *ImportError）；
 // 指定的 Agent 目录不存在返回 ErrNotFound。
 func (s *Service) Scaffold(kind, name, agentName string) (string, error) {
+	// Plugin 的名称规则与其它资源不同，先分流，避免通用规则先行拒绝或放行错误名称。
+	if kind == "plugin" {
+		return s.scaffoldPlugin(name, agentName)
+	}
 	if !scaffoldNameRe.MatchString(name) {
 		return "", ErrInvalid
 	}
@@ -114,6 +123,44 @@ func (s *Service) Scaffold(kind, name, agentName string) (string, error) {
 	default:
 		return "", ErrInvalid
 	}
+}
+
+// invalidPluginNameReason 是插件名不合法时返回给调用方的具体原因。
+const invalidPluginNameReason = "插件名只能包含小写字母、数字、下划线和连字符，且不能是保留名 healthz"
+
+// scaffoldPlugin 按内嵌模板创建 plugins/<name>/，返回入口文件的相对路径。
+// 插件不归属某个 Agent；名称沿用插件目录规则，并要求 plugins/ 已初始化。
+func (s *Service) scaffoldPlugin(name, agentName string) (string, error) {
+	if agentName != "" {
+		return "", ErrInvalid
+	}
+	if !plugin.ValidPluginName(name) {
+		return "", &ImportError{Status: 400, Code: "invalid_request", Reason: invalidPluginNameReason}
+	}
+
+	pluginsDir := plugin.PluginsDir(s.res.Home())
+	info, err := os.Stat(pluginsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", ErrPluginsNotInitialized
+		}
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", ErrPluginsNotInitialized
+	}
+
+	if plugin.PluginNameConflicts(pluginsDir, name, "") {
+		return "", ErrExists
+	}
+	if _, err := plugin.CreatePlugin(pluginsDir, name); err != nil {
+		// CreatePlugin 的并发占位失败也映射为 ErrExists；不依赖错误文本。
+		if _, statErr := os.Stat(filepath.Join(pluginsDir, name)); statErr == nil {
+			return "", ErrExists
+		}
+		return "", err
+	}
+	return "plugins/" + name + "/app/main.py", nil
 }
 
 // scaffoldBase 返回 skill / mcp 所属 Agent 目录的相对前缀，形如 "agents/<agent>/"。

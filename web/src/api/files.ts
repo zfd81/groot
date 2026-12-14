@@ -1,7 +1,7 @@
 // 文件面板 API 封装。上传走原生 fetch（multipart 与 client.ts 的 JSON 封装不兼容）。
 import i18n from '../i18n'
 import { api, ApiError, notifyUnauthorized } from './client'
-import type { FileListResp, FileContentResp, FileScaffoldResp } from './types'
+import type { FileListResp, FileContentResp, FileScaffoldResp, FileImportResp } from './types'
 
 const t = i18n.global.t
 
@@ -17,7 +17,7 @@ export const filesApi = {
   remove: (path: string) => api.delete<{ status: string }>(`/web/files?path=${enc(path)}`),
   // skill / mcp 创建到 agents/<agent>/ 下，调用方始终传 agent；
   // kind=agent 创建 agents/<name>/，不接受 agent（后端对此返回 400），故不传。
-  scaffold: (kind: 'skill' | 'mcp' | 'agent', name: string, agent?: string) =>
+  scaffold: (kind: 'skill' | 'mcp' | 'agent' | 'plugin', name: string, agent?: string) =>
     api.post<FileScaffoldResp>('/web/files/scaffold', agent ? { kind, name, agent } : { kind, name }),
   downloadUrl: (path: string) => `/web/files/download?path=${enc(path)}`,
 
@@ -53,5 +53,38 @@ export const filesApi = {
         err && typeof err === 'object' ? (err.code ?? err.type ?? undefined) : undefined
       throw new ApiError(resp.status, message, code)
     }
+  },
+
+  // 批量导入：kind 标识资源类型，agent 仅 skill / mcp 需要；
+  // 每个条目的 path 既作为 multipart 字段名（编码后）也承载其在批次内的相对路径。
+  async importResource(
+    kind: 'skill' | 'mcp' | 'agent' | 'plugin',
+    agent: string,
+    items: { path: string; file: File }[]
+  ): Promise<FileImportResp> {
+    const fd = new FormData()
+    fd.append('kind', kind)
+    if (agent) fd.append('agent', agent)
+    for (const it of items) fd.append(encodeURIComponent(it.path), it.file)
+    const resp = await fetch('/web/files/import', {
+      method: 'POST',
+      body: fd,
+      credentials: 'same-origin',
+    })
+    if (resp.status === 401) {
+      notifyUnauthorized()
+      throw new ApiError(401, t('error.unauthorized'))
+    }
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => null)
+      const err = data && typeof data === 'object' ? data.error : null
+      const message =
+        (err && typeof err.message === 'string' && err.message) ||
+        t('error.requestFailed', { status: resp.status })
+      const code =
+        err && typeof err === 'object' ? (err.code ?? err.type ?? undefined) : undefined
+      throw new ApiError(resp.status, message, code)
+    }
+    return (await resp.json()) as FileImportResp
   },
 }

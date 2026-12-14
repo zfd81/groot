@@ -58,24 +58,47 @@ func NewSyncManager(homeDir string, r repo.ResourceRepo) SyncManager {
 // resolveSyncPaths 校验用户输入并返回交给 ComputeDiff 的相对路径列表。
 // 不做"类别目录展开"——sync 需要把目录整体交给 ComputeDiff,由它递归扫描双侧
 // (local 与 remote)的并集,否则会漏掉只在远端存在的子项。
-// paths 为空时默认使用全部白名单根。
-func resolveSyncPaths(paths []string) ([]string, error) {
+// paths 为空时默认使用全部白名单根;本机没有 plugins 目录(未运行
+// groot plugins init)时全量同步跳过它,避免把远端已有插件记录误判为待删除。
+// 显式指定 plugins 范围而本机目录不存在时返回 ErrInvalidPath。
+func resolveSyncPaths(homeDir string, paths []string) ([]string, error) {
 	if len(paths) == 0 {
-		return append([]string(nil), SyncableResourceRoots...), nil
+		out := make([]string, 0, len(SyncableResourceRoots))
+		for _, root := range SyncableResourceRoots {
+			if root == pluginsDir && !pluginsDirReady(homeDir) {
+				continue
+			}
+			out = append(out, root)
+		}
+		return out, nil
 	}
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
 		if err := ValidateSyncPath(p); err != nil {
 			return nil, err
 		}
+		if isPluginsScope(p) && !pluginsDirReady(homeDir) {
+			return nil, invalidPathf("插件目录不存在，请先运行 groot plugins init")
+		}
 		out = append(out, p)
 	}
 	return out, nil
 }
 
+// pluginsDirReady 报告 homeDir 下 plugins 是否存在且为目录。
+func pluginsDirReady(homeDir string) bool {
+	info, err := os.Stat(filepath.Join(homeDir, pluginsDir))
+	return err == nil && info.IsDir()
+}
+
+// isPluginsScope 判断 p 是否指向 plugins 根或 plugins 之下。
+func isPluginsScope(p string) bool {
+	return p == pluginsDir || strings.HasPrefix(p, pluginsDir+"/")
+}
+
 // Diff 计算指定 paths 的本地 vs 远端差异。paths 为 nil 时比较全部白名单资源。
 func (m *localSyncManager) Diff(paths []string) (DiffResult, error) {
-	resolved, err := resolveSyncPaths(paths)
+	resolved, err := resolveSyncPaths(m.homeDir, paths)
 	if err != nil {
 		return DiffResult{}, err
 	}
@@ -90,7 +113,7 @@ func (m *localSyncManager) Diff(paths []string) (DiffResult, error) {
 //   - Modified 双侧不同        → 推送到远端
 //   - Removed  远端有/本地没有 → 从远端删除
 func (m *localSyncManager) Push(paths []string) error {
-	resolved, err := resolveSyncPaths(paths)
+	resolved, err := resolveSyncPaths(m.homeDir, paths)
 	if err != nil {
 		return err
 	}
@@ -154,7 +177,7 @@ func (m *localSyncManager) pushOne(ctx context.Context, rel string) error {
 //
 // 顺序保证:任何中断点本地都至少有一份完整内容,不会出现"先删后写中途崩溃"的空窗。
 func (m *localSyncManager) Pull(paths []string) error {
-	resolved, err := resolveSyncPaths(paths)
+	resolved, err := resolveSyncPaths(m.homeDir, paths)
 	if err != nil {
 		return err
 	}
@@ -330,7 +353,7 @@ func writeAtomic(dst string, data []byte) error {
 // CleanTmpResidue 删除 paths 范围内所有 *.tmp 残留(上次 pull 中途崩溃留下)。
 // best-effort:遍历错误吞掉、删除错误吞掉,本步失败不阻塞后续 Diff/Pull。
 func (m *localSyncManager) CleanTmpResidue(paths []string) error {
-	resolved, err := resolveSyncPaths(paths)
+	resolved, err := resolveSyncPaths(m.homeDir, paths)
 	if err != nil {
 		return err
 	}
@@ -338,13 +361,24 @@ func (m *localSyncManager) CleanTmpResidue(paths []string) error {
 }
 
 // cleanTmpFiles 递归删除 homeDir 下 resolved paths 范围内的所有 *.tmp 文件。
+// 命中插件的同步排除规则(如 __pycache__、models)的目录整体跳过。
 func cleanTmpFiles(homeDir string, resolved []string) error {
 	for _, rel := range resolved {
 		root := filepath.Join(homeDir, filepath.FromSlash(rel))
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil {
 				return nil
 			}
+			relPath, _ := filepath.Rel(homeDir, path)
+			relSlash := filepath.ToSlash(relPath)
+			if d.IsDir() {
+				if IsIgnoredPath(relSlash) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			// 文件级排除(如 .pyc)跳过即可;.tmp 必须走到删除分支,
+			// 不能先判 IsIgnoredPath——它同样匹配 .tmp,会让清理静默失效。
 			if strings.HasSuffix(d.Name(), ".tmp") {
 				_ = os.Remove(path)
 			}

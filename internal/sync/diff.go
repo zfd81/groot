@@ -118,6 +118,10 @@ func ComputeDiff(r repo.ResourceRepo, localBase string, paths []string) (DiffRes
 	return result, nil
 }
 
+// walkDir 是 filepath.WalkDir 的包级可替换入口，测试用它观察实际遍历到的路径，
+// 以证明排除目录被 SkipDir 整体跳过而不只是文件级过滤。生产始终指向 filepath.WalkDir。
+var walkDir = filepath.WalkDir
+
 // walkLocalFiles 遍历 localPath 下所有文件(递归),返回相对于 base 的路径和元数据。
 // 如果 localPath 本身是文件,只返回一个元素。
 // 如果 localPath 不存在,返回空 map(非错误)。
@@ -133,30 +137,43 @@ func walkLocalFiles(localPath, localBase string) (map[string]localFileInfo, erro
 		return nil, err
 	}
 	if !info.IsDir() {
-		if IsIgnoredPath(localPath) {
+		rel, _ := filepath.Rel(localBase, localPath)
+		relSlash := filepath.ToSlash(rel)
+		if IsIgnoredPath(relSlash) {
 			return files, nil
 		}
 		content, err := os.ReadFile(localPath)
 		if err != nil {
 			return nil, err
 		}
-		rel, _ := filepath.Rel(localBase, localPath)
-		files[filepath.ToSlash(rel)] = localFileInfo{
+		files[relSlash] = localFileInfo{
 			size: int64(len(content)),
 			hash: sha1Hex(content),
 		}
 		return files, nil
 	}
-	return files, filepath.WalkDir(localPath, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || IsIgnoredPath(path) {
+	return files, walkDir(localPath, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(localBase, path)
+		relSlash := filepath.ToSlash(rel)
+		// 目录命中排除规则时整体跳过，避免走进 __pycache__ 或 models
+		// 目录内部再逐个文件判断。
+		if IsIgnoredPath(relSlash) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		content, e := os.ReadFile(path)
 		if e != nil {
 			return nil
 		}
-		rel, _ := filepath.Rel(localBase, path)
-		files[filepath.ToSlash(rel)] = localFileInfo{
+		files[relSlash] = localFileInfo{
 			size: int64(len(content)),
 			hash: sha1Hex(content),
 		}

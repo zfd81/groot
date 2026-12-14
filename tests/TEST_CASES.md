@@ -327,7 +327,7 @@
 - 读取：文本内容、二进制探测、2MB 超限、读目录 400
 - 保存/改名/删除/目录占位（Mkdir）/上传目标的成功与错误码矩阵（404/403/409/413/400）
 - Scaffold：skill/mcp/agent 模板生成、重名 409、非法名称/类型 400、名称规则（字母开头、拒绝数字开头与 Unicode 字母）；skill/mcp 的 `agent` 参数省略时生成到 `agents/groot/` 下，指定时生成到 `agents/<agent>/` 下（Agent 不存在或不是目录 404、agent 名非法 400）；agent 类型生成 `agents/<name>/`（含 `agent.md`、`mcp/`、`skills/`），名称为 `groot`（任意大小写）或超过 31 字符 400，携带 `agent` 参数 400
-- 删除与改名的保护规则：`agents`、`agents/groot`、`agents/groot/agent.md`、任一 Agent 的 `mcp/` 与 `skills/` 目录禁止删除与改名；`agent.md` 一律禁止改名；非 groot 的 Agent 目录整体递归删除、可改名（新名字须是合法 Agent 名）；Agent 目录是符号链接时只移除链接；`agents` 或其祖先是符号链接、别名时不递归删除；其余非空目录仍拒绝（用例见 1.20）
+- 删除与改名的保护规则：`agents`、`agents/groot`、`agents/groot/agent.md`、任一 Agent 的 `mcp/` 与 `skills/` 目录禁止删除与改名；`agent.md` 一律禁止改名；非 groot 的 Agent 目录整体递归删除、可改名（新名字须是合法 Agent 名）；含 `SKILL.md` 常规文件的技能目录（`agents/<agent>/skills/<skill>`）整体递归删除，不含 `SKILL.md` 的非空目录仍拒绝（技能目录细节见 1.20.12）；Agent 目录是符号链接时只移除链接；`agents` 或其祖先是符号链接、别名时不递归删除；其余非空目录仍拒绝（用例见 1.20）
 - Handler：错误码映射、认证路由位置、上传 multipart、下载 Content-Disposition
 
 ---
@@ -877,6 +877,13 @@
 | TestDelete_AgentMcpAndSkillsDirForbidden | 任一 Agent 的 `mcp/`、`skills/` 目录禁止删除 |
 | TestDelete_NonGrootAgentMdAllowed | 非 groot 的 `agent.md` 可以删除 |
 | TestDelete_OtherNonEmptyDirStillRejected | 其余非空目录仍拒绝删除 |
+| TestDelete_SkillDirRecursive | 含 `SKILL.md` 的技能目录一次整体递归删除，目录及其内容全部移除 |
+| TestDelete_SkillWithoutManifestNotRecursive | 无 `SKILL.md` 的非空技能目录仍返回 `ErrNotEmpty` |
+| TestDelete_SkillManifestDirNotRecursive | `SKILL.md` 是目录而非常规文件时仍不递归删除，同级内容保留 |
+| TestDelete_SkillManifestSymlinkNotRecursive | `SKILL.md` 是指向常规文件的符号链接时不算技能清单，非空目录返回 `ErrNotEmpty` |
+| TestDelete_SkillViaAliasNotRecursive | 经目录别名访问技能目录时不递归删除，真实技能内容保留 |
+| TestDelete_NestedSkillManifestNotRecursive | 只有四段技能目录获得递归删除；更深一层含 `SKILL.md` 的目录返回 `ErrNotEmpty` |
+| TestFilesHandler_DeleteSkillRecursive（`internal/api/handler/files_test.go`） | 含 `SKILL.md` 的技能目录经 DELETE 接口一次删除成功 |
 | TestDelete_AgentSymlinkRemovesLinkOnly | Agent 目录是符号链接时只移除链接 |
 | TestDelete_AgentsRootSymlinkForbidden | `agents` 是符号链接时同样禁止删除 |
 | TestDelete_ProtectedViaDirSymlinkAliasForbidden | 经目录符号链接别名访问受保护条目被拒绝 |
@@ -895,6 +902,60 @@
 | TestRename_ReadOnlySourceViaHomeAliasRejected | 经别名把只读文件改名返回 `ErrReadOnly` |
 | TestRename_ReadOnlyTargetViaHomeAliasRejected | 经别名把普通文件改名为只读文件名返回 `ErrReadOnly` |
 | TestDeleteRename_OrdinaryFileStillWorks | 普通文件的改名与删除照常成功（直接访问与经别名访问） |
+| TestImport_Skill | Skill 目录导入到 `agents/<agent>/skills/<名称>/`，文件落点与返回路径正确 |
+| TestImport_MCP | MCP 单文件导入到 `agents/<agent>/mcp/<名称>.json` |
+| TestImport_Agent | Agent 目录导入到 `agents/<名称>/`，并补齐 `mcp/`、`skills/` |
+| TestImport_Plugin | Plugin 目录导入到 `plugins/<名称>/`，必需文件齐全 |
+| TestImport_ExistingTargetConflicts | 导入目标已存在时返回 `ErrExists`，不写入内容 |
+| TestImport_SecondCallConflicts | 连续两次导入同一资源，第二次返回冲突 |
+| TestImport_CreatesMCPParent | `agents/<agent>/mcp` 不存在时按需创建 |
+| TestImport_SkillFrontmatter | 缺 `SKILL.md`、frontmatter 未闭合/YAML 非法/`name` 为空分别拒绝 |
+| TestImport_MCPValidation | `type` 非法、活动配置缺 `command`/`baseUrl` 拒绝；非活动配置允许空 `command` |
+| TestPlanImport_Errors | 未知类型、空文件集、重复路径、非法段、跨根段、缺必需文件、Plugin 保留名、MCP 非 `.json`/多文件、运行时标识冲突（409）分别拒绝 |
+| TestPlanImport_PluginNameNormalizedConflict | 插件名 `-`/`_` 归一化后的重名被拒绝 |
+| TestPlanImport_RuntimeIdentifierFromContent | 资源名与内容声明的 `name` 不同且不冲突时成功，落点由资源名决定 |
+| TestPlanImport_InvalidExistingIdentifiersIgnored | 已有文件中解析失败的标识不参与重名比较 |
+| TestPlanImport_ReadFailure | 读取待导入文件失败按 400 处理 |
+| TestPlanImport_Valid | 合法导入计划包含正确的资源名、落点与文件集合 |
+| TestImport_FailureLeavesNoTargetOrStaging | 校验或发布失败后不留下暂存目录与目标位置 |
+| TestImport_PathIsBothFileAndDir | 同一批路径既是文件又是另一路径的目录前缀时返回 400，目标不存在且无暂存 |
+| TestImport_StaleStagingCleaned | 超过 24 小时的 `.groot-import-*` 暂存目录被清理，新暂存目录不受影响 |
+| TestResolver_CanUploadFile | 单文件上传允许 mcp、skill 目录、插件目录与普通目录；系统目录与 Agent 结构性目录拒绝 |
+| TestResolver_CanUploadDir | 目录上传只允许 `plugins/<name>` 及其子目录 |
+| TestResolver_Hidden_PluginInfrastructure | `.sdk`、`.venv`、`_template` 及内部路径按隐藏处理 |
+| TestService_List_HidesPluginInfrastructure | 插件基础设施目录不出现在列表中 |
+| TestDelete_PluginDirRecursive | 插件目录整体递归删除成功 |
+| TestRename_Plugin | 插件目录可改名为合法插件名；非法名与重名拒绝；仅 `-`/`_` 互换允许 |
+| TestDelete_AnyAgentDefinitionForbidden | 任一 Agent 的 `agent.md` 禁止删除（含非默认 Agent） |
+| TestScaffold_Plugin | Plugin 模板文件齐全，返回 `plugins/<名称>/app/main.py` |
+| TestScaffold_PluginRequiresInit | `plugins/` 不存在时新建 Plugin 返回 `ErrPluginsNotInitialized` |
+| TestFilesHandler_Import | multipart 字段名解码、成功响应与错误信封映射 |
+| TestFilesHandler_DeletePlugin | 删除插件目录的处理器行为 |
+| TestFilesHandler_DeletePluginRemovesPermission | 删除插件目录时移除 `plugin.yaml` 的权限键 |
+| TestFilesHandler_RenamePluginMigratesPermission | 插件改名时迁移权限键并保留注释 |
+| TestFilesHandler_RenamePluginMigratesPermissionNormalizedPaths | 尾随 `/`、`./`、反斜杠等非规范请求路径仍正确迁移权限键 |
+| TestFilesHandler_RenamePluginMigratesPermissionCaseVariant | 首段大小写变体（`Plugins/...`）迁移权限键；区分大小写的文件系统跳过 |
+| TestFilesHandler_DeletePluginRemovesPermissionNormalizedPaths | 非规范请求路径删除插件目录后仍移除权限键 |
+| TestFilesHandler_RenamePluginMalformedPermissionConfig | 权限配置损坏时改名成功且不阻断 |
+| TestFilesHandler_ScaffoldPlugin | 新建 Plugin 的处理器响应 |
+| TestListAgentDirs_IgnoresDotDirs | `agents/` 下 `.` 开头的目录不会被当作 Agent 加载 |
+| TestValidateSyncPath_Plugins | 同步白名单接受 `plugins` 与非排除子路径 |
+| TestValidateSyncPath_Rejected | 非白名单根（`env.yaml`、`logs`、`memory`、`cluster`）、`..` 逃逸与空路径被拒；插件基础设施由 `TestValidateSyncPath_Plugins` 覆盖，`models/`、`__pycache__` 等排除项在 diff/ignore 层覆盖 |
+| TestResolveLocalPaths_PluginsCategory | `plugins` 作为类别目录展开为直接子项 |
+| TestIsIgnoredPath_PluginExclusions | 插件排除项不参与差异比较 |
+| TestWalkLocalFiles_SkipsPluginExclusions | 扫描本地文件时跳过插件排除项 |
+| TestNeedsRestart_Plugins | `plugins` 下任何变更标记为重启生效 |
+| TestResolveSyncPaths_ExplicitPluginsMissing | 本地无 `plugins` 时显式同步范围返回错误 |
+| TestResolveSyncPaths_FullSyncSkipsPluginsWhenMissing | 本地无 `plugins` 时全量同步跳过插件资源 |
+| TestPush_FullSyncWithoutPluginsKeepsRemoteRecords | 本地无 `plugins` 时推送不删除数据库中的插件记录 |
+| TestMigratePermission_RenamesKeyAndKeepsComments | 插件改名迁移权限键并保留 `plugin.yaml` 注释 |
+| TestMigratePermission_MissingFileOrKey | 权限配置文件或键缺失时跳过迁移 |
+| TestMigratePermission_MalformedConfig | 权限配置损坏时跳过并记日志，不阻断改名 |
+| TestMigratePermission_ExistingNewKeyWins | 新名称已有权限键时以已有键为准 |
+| TestRemovePermission | 删除插件时移除权限键 |
+| TestValidPluginName | 插件名规则：小写字母或数字开头，仅小写字母、数字、下划线、连字符，拒绝 `healthz` |
+| TestValidateNewPluginName | 新建插件检查格式、保留名与重名 |
+| TestPluginNameConflicts_ExceptSource | 重名检查排除当前插件自身，允许只改变 `-`/`_` 的改名 |
 
 ### 1.21 实例对话计数与按需实时监控自动化测试
 
@@ -1526,13 +1587,17 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 
 ### 2.26 文件面板 API 测试
 
-文件面板 `/web/files/*` 系统测试（`test_files_api.py`，登录会话 Cookie 认证）。
+文件面板 `/web/files/*` 与配置同步 `/web/sync/*` 系统测试（`test_files_api.py`，登录会话 Cookie 认证）。
 
-- 认证：未登录 401
-- 安全：groot.db* 列表隐藏 + 直接访问 404；穿越归一化；config.yaml（迁移遗留文件）只读 403
-- 未登录保存 `agents/groot/agent.md` 返回 401
-- 全流程（沙箱 `agents/groot/skills/pytest-sandbox-skill`）：scaffold（`agent` 省略时创建到 groot 下，重名 409）→ 上传新文件 → 读取 → 保存 → 同名再次上传 409、保存不存在的文件 404 → 改名 → 删除（含非空目录 409）。面板没有「新建空文件」接口，新文件经 scaffold 或上传产生
-- 上传：`agents/groot/mcp/`、`logs/` 允许（home 内除根以外的已存在目录都可上传）；home 根 403
+- 认证：未登录 401；未登录保存 `agents/groot/agent.md` 返回 401
+- 安全：groot.db* 列表隐藏 + 直接访问 404；穿越归一化；`bootstrap.yaml` 只读 403
+- 全流程（沙箱 `agents/groot/skills/pytest-sandbox-skill`）：scaffold（`agent` 省略时创建到 groot 下，重名 409）→ 上传新文件 → 读取 → 保存 → 同名再次上传 409、保存不存在的文件 404 → 改名 → 删除含 `SKILL.md` 的技能目录，一次递归删除返回 200 且目录消失。面板没有「新建空文件」接口，新文件经 scaffold 或上传产生
+- 删除确认：技能目录一次删除仍需文件树二次确认（前端行为，页面人工确认）
+- 上传：`agents/groot/mcp/`、`logs/` 允许单文件；home 根 403
+- 资源导入（`POST /web/files/import`，multipart 字段名为 `quote(relpath)`）：Skill（`kind=skill`、`agent=groot`）落到 `agents/groot/skills/<名称>/`；Agent（`kind=agent`）落到 `agents/<名称>/`；MCP（`kind=mcp`）落到 `agents/groot/mcp/<名称>.json`；Plugin（`kind=plugin`）落到 `plugins/<名称>/`；成功后用 content 接口校验内容
+- 导入冲突与非法形态：重复导入同一 Skill 返回 409；缺少必需文件（如只传 Skill 的 `scripts/a.py`）返回 400 且原因包含 `SKILL.md`；Plugin 用例在 `plugins/` 不存在时 skip
+- 隐藏目录：`plugins` 列表不出现 `.sdk`、`.venv`、`_template`；`GET /content?path=plugins/.venv/bin/python` 返回 404；`plugins` 不存在时 skip
+- 插件同步：`POST /web/sync/diff` 的 `paths=["plugins"]`，SQLite/local 模式返回 409 且 `error.code == "sync_disabled"`，数据库模式返回 200 `success`（数据库模式由用户验证）
 
 ### 2.27 会话租户与用户隔离（待运行）
 

@@ -1,8 +1,10 @@
 package sync
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/zfd81/groot/internal/repo/resourcelocal"
@@ -129,6 +131,25 @@ func TestSyncManager_Pull_CleanTmpFiles(t *testing.T) {
 		t.Error("expected .tmp file to be cleaned before pull")
 	}
 	_ = remoteDir
+}
+
+// TestCleanTmpFiles_DeletesTmpAndSkipsExcludedDirs 验证 .tmp 清理仍然生效,
+// 同时插件排除目录(models 等)不被遍历:其中的 .tmp 原样保留。
+func TestCleanTmpFiles_DeletesTmpAndSkipsExcludedDirs(t *testing.T) {
+	home := t.TempDir()
+	makeFile(t, home, "agents/a/x.tmp", "stale")
+	makeFile(t, home, "plugins/web_search/app/y.tmp", "stale")
+	makeFile(t, home, "plugins/web_search/models/z.tmp", "keep")
+
+	if err := cleanTmpFiles(home, []string{"agents", "plugins"}); err != nil {
+		t.Fatalf("cleanTmpFiles: %v", err)
+	}
+
+	assertGone(t, home, "agents/a/x.tmp")
+	assertGone(t, home, "plugins/web_search/app/y.tmp")
+	if _, err := os.Stat(filepath.Join(home, "plugins", "web_search", "models", "z.tmp")); err != nil {
+		t.Errorf("models/z.tmp must be kept (excluded dir not traversed): %v", err)
+	}
 }
 
 func TestNewSyncManager_LocalMode_Disabled(t *testing.T) {
@@ -423,4 +444,51 @@ func TestSyncManager_Pull_IdempotentAfterPull(t *testing.T) {
 		t.Errorf("expected IsEmpty after pull (content-hash based), got %+v", d)
 	}
 	_ = homeDir
+}
+
+// TestResolveSyncPaths_FullSyncSkipsPluginsWhenMissing 验证全量同步时本机没有
+// plugins 目录（未运行 groot plugins init）就跳过它，agents 始终包含。
+func TestResolveSyncPaths_FullSyncSkipsPluginsWhenMissing(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "agents"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	paths, err := resolveSyncPaths(home, nil)
+	if err != nil {
+		t.Fatalf("resolveSyncPaths: %v", err)
+	}
+	if slices.Contains(paths, "plugins") {
+		t.Errorf("paths = %v, should not contain plugins when plugins dir is missing", paths)
+	}
+	if !slices.Contains(paths, "agents") {
+		t.Errorf("paths = %v, should always contain agents", paths)
+	}
+}
+
+// TestResolveSyncPaths_ExplicitPluginsMissing 验证显式指定 plugins 而本机目录
+// 不存在时返回 ErrInvalidPath，提示先运行 groot plugins init。
+func TestResolveSyncPaths_ExplicitPluginsMissing(t *testing.T) {
+	_, err := resolveSyncPaths(t.TempDir(), []string{"plugins"})
+	if err == nil || !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("resolveSyncPaths(plugins) = %v, want ErrInvalidPath", err)
+	}
+}
+
+// TestPush_FullSyncWithoutPluginsKeepsRemoteRecords 验证本机没有 plugins 目录时，
+// 全量 Push 不会把远端已有的插件记录当作「本地已删除」而清理掉。
+func TestPush_FullSyncWithoutPluginsKeepsRemoteRecords(t *testing.T) {
+	home := t.TempDir()
+	remoteDir := t.TempDir()
+	r := resourcelocal.New(remoteDir)
+	makeFile(t, remoteDir, "plugins/x/app/main.py", "print('x')\n")
+
+	m := NewSyncManager(home, r)
+	if err := m.Push(nil); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(remoteDir, "plugins", "x", "app", "main.py")); err != nil {
+		t.Errorf("remote plugin record should remain after full sync without local plugins: %v", err)
+	}
 }

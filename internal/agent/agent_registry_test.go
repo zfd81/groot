@@ -252,6 +252,17 @@ func TestScan_SymlinkedDirIsRegistered(t *testing.T) {
 	}
 }
 
+func TestListAgentDirs_IgnoresDotDirs(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"groot", "bot", ".groot-import-x"} {
+		os.MkdirAll(filepath.Join(dir, name), 0o755)
+	}
+	got := listAgentDirs(dir, logger.NewNop())
+	if len(got) != 2 {
+		t.Fatalf("listAgentDirs = %v, want groot/bot", got)
+	}
+}
+
 func TestGet_EmptyAndGrootReturnMain(t *testing.T) {
 	agentsDir := t.TempDir()
 	writeAgentDef(t, agentsDir, "groot", "---\nmodel: gpt-x\n---\n你是 Groot\n")

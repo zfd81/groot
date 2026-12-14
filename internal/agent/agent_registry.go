@@ -156,6 +156,10 @@ func listAgentDirs(agentsDir string, log *logger.Logger) []string {
 	}
 	var names []string
 	for _, de := range dirEntries {
+		// `.` 开头的目录名是导入暂存等内部目录，不视为 Agent
+		if strings.HasPrefix(de.Name(), ".") {
+			continue
+		}
 		// os.Stat 跟随符号链接；DirEntry.IsDir 对指向目录的链接返回 false
 		info, err := os.Stat(filepath.Join(agentsDir, de.Name()))
 		if err != nil || !info.IsDir() {

@@ -7,6 +7,32 @@ import (
 	"strings"
 )
 
+// PluginNameConflicts 报告 pluginsDir 下是否已有插件与 name 重名（目录名相同，或
+// 把 - 换成 _ 后相同）。目录名等于 except 的插件被忽略，便于重命名时排除源插件
+// 自身。pluginsDir 不存在时视为无冲突。
+func PluginNameConflicts(pluginsDir, name, except string) bool {
+	_, _, conflicted := findPluginNameConflict(pluginsDir, name, except)
+	return conflicted
+}
+
+// findPluginNameConflict 返回与 name 冲突的已有插件名，以及该冲突是否仅为 -/_ 换算
+// 后的重名。没有冲突时 conflicted 为 false。
+func findPluginNameConflict(pluginsDir, name, except string) (existing string, normalized, conflicted bool) {
+	normalizedName := strings.ReplaceAll(name, "-", "_")
+	for _, p := range Discover(pluginsDir, DefaultGlobalConfig()) {
+		if p.Name == except {
+			continue
+		}
+		if p.Name == name {
+			return p.Name, false, true
+		}
+		if strings.ReplaceAll(p.Name, "-", "_") == normalizedName {
+			return p.Name, true, true
+		}
+	}
+	return "", false, false
+}
+
 // ValidateNewPluginName 校验 name 是否可以作为 pluginsDir 下新插件目录的名称。
 // 校验通过返回 nil；失败返回可读的中文原因。插件名需符合 pluginNamePattern，
 // 不能是 SDK 保留名称，不能与已有插件重名（含 -/_ 换算后相同），且 pluginsDir
@@ -15,21 +41,18 @@ func ValidateNewPluginName(pluginsDir, name string) error {
 	if name == "" {
 		return fmt.Errorf("插件名不能为空")
 	}
-	if !pluginNameRe.MatchString(name) {
+	if !ValidPluginName(name) {
+		if _, reserved := reservedPluginNames[name]; reserved {
+			return fmt.Errorf("插件名 %q 是保留名称（SDK 健康端点 /healthz）", name)
+		}
 		return fmt.Errorf("插件名 %q 不符合命名规则 %s", name, pluginNamePattern)
 	}
-	if _, reserved := reservedPluginNames[name]; reserved {
-		return fmt.Errorf("插件名 %q 是保留名称（SDK 健康端点 /healthz）", name)
-	}
-
-	normalized := strings.ReplaceAll(name, "-", "_")
-	for _, p := range Discover(pluginsDir, DefaultGlobalConfig()) {
-		if p.Name == name {
-			return fmt.Errorf("插件名 %q 与已有插件 %q 重名", name, p.Name)
+	if PluginNameConflicts(pluginsDir, name, "") {
+		existing, normalized, _ := findPluginNameConflict(pluginsDir, name, "")
+		if normalized {
+			return fmt.Errorf("插件名 %q 与已有插件 %q 重名（- 与 _ 换算后相同）", name, existing)
 		}
-		if strings.ReplaceAll(p.Name, "-", "_") == normalized {
-			return fmt.Errorf("插件名 %q 与已有插件 %q 重名（- 与 _ 换算后相同）", name, p.Name)
-		}
+		return fmt.Errorf("插件名 %q 与已有插件 %q 重名", name, existing)
 	}
 
 	path := filepath.Join(pluginsDir, name)

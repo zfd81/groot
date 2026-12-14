@@ -9,6 +9,7 @@ import { iconForName } from './fileIcon'
 import {
   isAgentDefinitionPath,
   isAgentDirPath,
+  isPluginDirPath,
   lowerSegs,
   offersDirUpload,
   offersFileUpload,
@@ -49,7 +50,11 @@ async function loadNode(node: any, resolve: (data: TreeItem[]) => void) {
   const dir = node.level === 0 ? '' : (node.data as TreeItem).path
   try {
     const resp = await filesApi.list(dir)
-    if (node.level === 0) files.homePath = resp.home
+    if (node.level === 0) {
+      files.homePath = resp.home
+      // 根列表决定头部 Plugin 组是否可见（设计文档 §1.3.1）
+      files.pluginsAvailable = resp.entries.some((e) => e.name === 'plugins' && e.type === 'dir')
+    }
     resolve(
       resp.entries.map((e) => ({
         name: e.name,
@@ -104,7 +109,8 @@ function isProtected(data: TreeItem): boolean {
   return false
 }
 
-// Agent 定义文件 agents/<name>/agent.md 一律不可改名；非默认 Agent 的定义文件可以删除。
+// Agent 定义文件 agents/<name>/agent.md 一律不可改名，也不可删除（含默认 Agent）：
+// 行菜单只保留下载，文件仍可编辑。
 function isAgentDefinitionFile(data: TreeItem): boolean {
   return isAgentDefinitionPath(data.path)
 }
@@ -114,13 +120,13 @@ function isDeletableAgentDir(data: TreeItem): boolean {
   return !data.leaf && isAgentDirPath(data.path) && data.name.toLowerCase() !== MAIN_AGENT
 }
 
-// —— 行菜单：只列出对该条目可用的操作（设计文档 §1.3.3）——
+// —— 行菜单：只列出对该条目可用的操作（设计文档 §1.3.6）——
 
 function canRename(data: TreeItem): boolean {
   return !data.readonly && !isProtected(data) && !isAgentDefinitionFile(data)
 }
 function canDelete(data: TreeItem): boolean {
-  return !data.readonly && !isProtected(data)
+  return !data.readonly && !isProtected(data) && !isAgentDefinitionFile(data)
 }
 function showUploadFile(data: TreeItem): boolean {
   return !data.leaf && offersFileUpload(data.path)
@@ -129,7 +135,9 @@ function showUploadDir(data: TreeItem): boolean {
   return !data.leaf && dirUploadSupported && offersDirUpload(data.path)
 }
 function showSync(data: TreeItem): boolean {
-  return !props.syncDisabled && isSyncable(data.path)
+  // agents/<name>/agent.md 是 Agent 定义文件，只提供下载；同步从所属 Agent
+  // 或 agents 目录整体发起，文件行不显示「同步此项」。
+  return !props.syncDisabled && !isAgentDefinitionFile(data) && isSyncable(data.path)
 }
 // 没有任何可用操作的行不显示「⋯」按钮（文件总有「下载」）
 function hasMenu(data: TreeItem): boolean {
@@ -151,6 +159,7 @@ function parentDir(p: string): string {
 // —— 配置同步入口 ——
 
 // 与后端 sync.SyncableResourceRoots 对应；不在白名单内的路径不显示同步入口。
+// plugins 只允许在根目录发起（插件代码整体同步），plugins/<name> 不提供单插件入口。
 const SYNCABLE_ROOTS = ['agents']
 
 // 与后端 sync.isDirectSkillFile（internal/sync/resource.go）一致：
@@ -165,13 +174,15 @@ function isDirectSkillFile(path: string): boolean {
 // 这里刻意不做大小写归一化：后端白名单是字面匹配，放宽会让大小写变体的目录
 // 出现一个点了必然返回 400 的「同步此项」入口。
 function isSyncable(path: string): boolean {
-  const inWhitelist = SYNCABLE_ROOTS.some((root) => path === root || path.startsWith(root + '/'))
+  const inWhitelist =
+    path === 'plugins' ||
+    SYNCABLE_ROOTS.some((root) => path === root || path.startsWith(root + '/'))
   return inWhitelist && !isDirectSkillFile(path)
 }
 
 // —— 行操作 ——
 
-// 文件/目录名：以字母数字开头，不含路径分隔符，且不以点/空格结尾（与后端 validName 一致）
+// 文件/目录名：以字母数字开头，不含路径分隔符，且不以点/空格结尾（与后端 validFileName 一致）
 const NAME_RE = /^[\p{L}\p{N}](?:[\p{L}\p{N} ()._-]{0,62}[\p{L}\p{N})_-])?$/u
 
 async function promptName(
@@ -217,17 +228,22 @@ async function onCommand(cmd: string, data: TreeItem) {
       const to = parentDir(data.path) ? `${parentDir(data.path)}/${name}` : name
       if (await run(() => filesApi.rename(data.path, to))) {
         dropExpandedUnder(data.path)
-        // Agent 的集合在启动时确定：改名后的 Agent 重启服务后以新名字加载
-        if (!data.leaf && isAgentDirPath(data.path)) ElMessage.success(t('files.needsRestart'))
+        // Agent 的集合与插件代码都在启动时加载：改名后需重启服务才以新名字生效
+        if (!data.leaf && (isAgentDirPath(data.path) || isPluginDirPath(data.path))) {
+          ElMessage.success(t('files.needsRestart'))
+        }
       }
       break
     }
     case 'delete': {
       try {
-        // 删除整个 Agent 是递归删除，用单独的文案说明后果
-        const message = isDeletableAgentDir(data)
-          ? t('files.deleteAgentConfirm', { name: data.name })
-          : t('files.deleteConfirm', { name: data.name })
+        // 删除整个 Agent 或插件目录都是递归删除，用单独的文案说明后果
+        const message =
+          !data.leaf && isPluginDirPath(data.path)
+            ? t('files.deletePluginConfirm', { name: data.name })
+            : isDeletableAgentDir(data)
+              ? t('files.deleteAgentConfirm', { name: data.name })
+              : t('files.deleteConfirm', { name: data.name })
         await ElMessageBox.confirm(message, t('files.del'), { type: 'warning' })
       } catch {
         return

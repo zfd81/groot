@@ -6,8 +6,9 @@ import (
 	"testing"
 )
 
-// TestValidateSyncPath_AgentsRootOnly 锁定白名单根只有 agents：
-// 根级的 skills / mcp / subagents、根级定义文件与节点本地配置都不在同步范围内。
+// TestValidateSyncPath_AgentsRootOnly 锁定 agents 白名单根的边界：
+// 根级 skills / mcp / subagents、根级定义文件与节点本地配置都不在同步范围内。
+// （plugins 根见 TestValidateSyncPath_Plugins。）
 func TestValidateSyncPath_AgentsRootOnly(t *testing.T) {
 	accepted := []string{
 		"agents",
@@ -86,6 +87,48 @@ func TestValidateSyncPath_SentinelErr(t *testing.T) {
 		}
 		if got := err.Error(); got == ErrInvalidPath.Error() {
 			t.Errorf("error for %q lost its detail message: %q", p, got)
+		}
+	}
+}
+
+// TestValidateSyncPath_ImportStagingRejected 验证任意层级的 .groot-import-*
+// 导入暂存目录都不可作为同步路径操作（不限于 plugins 下）。
+func TestValidateSyncPath_ImportStagingRejected(t *testing.T) {
+	for _, p := range []string{
+		"agents/.groot-import-x",
+		"agents/groot/skills/.groot-import-abc",
+	} {
+		err := ValidateSyncPath(p)
+		if err == nil || !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("ValidateSyncPath(%q) = %v, want ErrInvalidPath", p, err)
+		}
+	}
+}
+
+// TestValidateSyncPath_Plugins 锁定 plugins 根与插件资源可同步，
+// 插件基础设施目录（.sdk、.venv、_template、.groot-import-*）不可同步。
+func TestValidateSyncPath_Plugins(t *testing.T) {
+	accepted := []string{
+		"plugins",
+		"plugins/web_search",
+		"plugins/web_search/app/main.py",
+	}
+	for _, p := range accepted {
+		if err := ValidateSyncPath(p); err != nil {
+			t.Errorf("ValidateSyncPath(%q) = %v, want nil", p, err)
+		}
+	}
+
+	rejected := []string{
+		"plugins/.sdk/x",
+		"plugins/.venv/bin/python",
+		"plugins/_template/app/main.py",
+		"plugins/.groot-import-x/a",
+	}
+	for _, p := range rejected {
+		err := ValidateSyncPath(p)
+		if err == nil || !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("ValidateSyncPath(%q) = %v, want ErrInvalidPath", p, err)
 		}
 	}
 }

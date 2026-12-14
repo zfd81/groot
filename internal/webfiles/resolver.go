@@ -142,10 +142,32 @@ func (r *Resolver) verifyReal(abs string) error {
 }
 
 // Hidden 判定归一化路径 n 是否对外不可见（n 必须是 Normalize/Resolve 的返回值）：
-// home 根下基名以 groot.db 开头的条目，大小写不敏感，
-// 前缀匹配（fail-safe，覆盖 -wal/-shm 及任何备份副本）。
+//   - home 根下基名以 groot.db 开头的条目，大小写不敏感、前缀匹配
+//     （fail-safe，覆盖 -wal/-shm 及任何备份副本）；
+//   - 任一路径段以 .groot-import- 开头（工作空间导入的临时目录）；
+//   - plugins/ 下的 .sdk、.venv、_template（插件基础设施）。
+//
+// 后两类按路径段匹配，任意深度都生效；plugins 的比较大小写不敏感。
 func (r *Resolver) Hidden(n string) bool {
-	return n != "" && !strings.Contains(n, "/") && strings.HasPrefix(strings.ToLower(n), "groot.db")
+	if n == "" {
+		return false
+	}
+	segs := strings.Split(n, "/")
+	if len(segs) == 1 && strings.HasPrefix(strings.ToLower(n), "groot.db") {
+		return true
+	}
+	for _, seg := range segs {
+		if strings.HasPrefix(strings.ToLower(seg), ".groot-import-") {
+			return true
+		}
+	}
+	if len(segs) >= 2 && strings.EqualFold(segs[0], "plugins") {
+		switch strings.ToLower(segs[1]) {
+		case ".sdk", ".venv", "_template":
+			return true
+		}
+	}
+	return false
 }
 
 // ReadOnly 判定 n 是否只读（n 必须是 Normalize/Resolve 的返回值）：
@@ -158,20 +180,51 @@ func (r *Resolver) ReadOnly(n string) bool {
 		strings.EqualFold(n, "env.yaml")
 }
 
-// CanUpload 判定能否向目录 n 上传（n 必须是 Normalize/Resolve 的返回值）：
-// home 内除根以外的任意目录均允许，上传目标必须是某个已存在的子目录。
-// home 根不接受上传：根下的一级目录（见 isTopLevelDir）面板既不能删除
-// 也不能改名，允许在根上传会造出用户自己清理不掉的条目。
-// 对含 "." / ".." 段的未归一化输入防御性返回 false。
-// 目标文件本身仍受只读与隐藏规则约束（见 UploadTarget）。
-func (r *Resolver) CanUpload(n string) bool {
-	if n == "" {
-		return false
-	}
+// hasDotDotSegment 判定未归一化输入是否含 "." / ".." 段。
+func hasDotDotSegment(n string) bool {
 	for _, p := range strings.Split(n, "/") {
 		if p == "." || p == ".." {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// CanUploadFile 判定能否把单个文件上传到目录 n（n 必须是 Normalize/Resolve
+// 的返回值）。home 根、agents 与 plugins 两个一级目录、agents/<name> 自身、
+// agents/<name>/skills 结构性目录都不接受文件上传；其余目录允许。
+// 隐藏路径与含 "." / ".." 段的未归一化输入一律拒绝。
+func (r *Resolver) CanUploadFile(n string) bool {
+	if n == "" || hasDotDotSegment(n) || r.Hidden(n) {
+		return false
+	}
+	segs := strings.Split(n, "/")
+	if len(segs) == 1 {
+		return !strings.EqualFold(segs[0], "agents") && !strings.EqualFold(segs[0], "plugins")
+	}
+	switch {
+	case strings.EqualFold(segs[0], "agents"):
+		if len(segs) == 2 {
+			return false
+		}
+		if len(segs) == 3 && strings.EqualFold(segs[2], "skills") {
+			return false
+		}
+		return true
+	case strings.EqualFold(segs[0], "plugins"):
+		return true
+	default:
+		return true
+	}
+}
+
+// CanUploadDir 判定能否把目录（多段 relpath）上传到目录 n。
+// 目录上传只允许落在 plugins/<name> 及其子目录下，避免在 agents 等
+// 结构性目录中批量造出无法整体删除的中间目录。
+func (r *Resolver) CanUploadDir(n string) bool {
+	if n == "" || hasDotDotSegment(n) || r.Hidden(n) {
+		return false
+	}
+	segs := strings.Split(n, "/")
+	return len(segs) >= 2 && strings.EqualFold(segs[0], "plugins")
 }

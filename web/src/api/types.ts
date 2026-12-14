@@ -401,6 +401,11 @@ export interface FileScaffoldResp {
   path: string
 }
 
+export interface FileImportResp {
+  status: string
+  path: string
+}
+
 // 配置同步（/web/sync/*）
 export type SyncEntryStatus = 'A' | 'M' | 'D'
 

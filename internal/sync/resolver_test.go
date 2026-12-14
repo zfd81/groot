@@ -116,3 +116,39 @@ func TestResolveLocalPaths_SkillFileDirect(t *testing.T) {
 		t.Error("expected error for direct skill file path")
 	}
 }
+
+// TestResolveLocalPaths_ImportStagingSkipped 验证类别目录展开时跳过
+// .groot-import-* 导入暂存目录，不把它当成资源对象。
+func TestResolveLocalPaths_ImportStagingSkipped(t *testing.T) {
+	homeDir := t.TempDir()
+	os.MkdirAll(filepath.Join(homeDir, "agents", ".groot-import-x"), 0755)
+	os.MkdirAll(filepath.Join(homeDir, "agents", "bot"), 0755)
+
+	paths, err := ResolveLocalPaths(homeDir, []string{"agents"})
+	if err != nil {
+		t.Fatalf("ResolveLocalPaths: %v", err)
+	}
+	want := []string{"agents/bot"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("paths = %v, want %v", paths, want)
+	}
+}
+
+// TestResolveLocalPaths_PluginsCategory 验证 plugins 像 agents 一样按一级子项展开，
+// 跳过插件基础设施目录（.sdk），保留插件全局配置 plugin.yaml。
+func TestResolveLocalPaths_PluginsCategory(t *testing.T) {
+	homeDir := t.TempDir()
+	os.MkdirAll(filepath.Join(homeDir, "plugins", "web_search"), 0755)
+	os.MkdirAll(filepath.Join(homeDir, "plugins", ".sdk"), 0755)
+	os.WriteFile(filepath.Join(homeDir, "plugins", "plugin.yaml"), []byte("permission: {}\n"), 0644)
+
+	paths, err := ResolveLocalPaths(homeDir, []string{"plugins"})
+	if err != nil {
+		t.Fatalf("ResolveLocalPaths: %v", err)
+	}
+	sort.Strings(paths)
+	want := []string{"plugins/plugin.yaml", "plugins/web_search"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("paths = %v, want %v", paths, want)
+	}
+}

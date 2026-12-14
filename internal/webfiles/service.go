@@ -5,13 +5,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/zfd81/groot/internal/agentdir"
 	"github.com/zfd81/groot/internal/memory"
+	"github.com/zfd81/groot/internal/plugin"
 )
 
 // Entry 目录列表条目。
@@ -157,18 +158,37 @@ func (s *Service) DownloadPath(rel string) (abs string, name string, err error) 
 	return abs, path.Base(n), nil
 }
 
-// nameRe 合法名称：字母/数字开头，允许字母数字、空格、括号、点、下划线、连字符，≤64 字符。
-var nameRe = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ()._-]{0,63}$`)
-
-// validName 校验单段名称：不允许路径分隔、点开头、尾点/尾空格、"."、".."。
-func validName(name string) bool {
+// validFileName 校验单段文件/目录名，用于上传路径段、占位建目录与改名目标。
+// 规则针对"文件系统里合法的名字"，比创建 skill/mcp/agent 的标识符规则
+// （scaffoldNameRe，ASCII 字母开头且 ≤64 字符）宽松：
+//   - 非空，且不是 "." / ".."；
+//   - 不以 "." 开头（隐藏项，与列表过滤一致）；
+//   - 不以 "." 或空格结尾（Windows 会把尾点/尾空格折叠掉）；
+//   - 不含 NUL/控制字符、路径分隔符（/ \）与 Windows 保留字符（: * ? " < > |）；
+//   - 不超过 255 字节（文件系统单段上限）。
+//
+// 下划线、数字开头、Unicode、空格、加号等其余字符一律允许——
+// 它们都是常见且合法的代码文件名（如 __init__.py、__pycache__）。
+func validFileName(name string) bool {
 	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") {
 		return false
 	}
 	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
 		return false
 	}
-	return nameRe.MatchString(name)
+	if len(name) > 255 {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			return false
+		}
+	}
+	return true
 }
 
 // Write 保存已存在的文本文件；只读文件拒绝，超限拒绝。
@@ -195,7 +215,8 @@ func (s *Service) Write(rel, content string) error {
 
 // Rename 同目录改名；只读文件（或改名为只读文件名）拒绝。
 // 受保护的条目（见 isProtectedPath、isAgentDefinitionFile、isTopLevelDir）禁止改名；
-// Agent 目录（agents/<name>，非默认 Agent）可以改名，新名字须是合法的 Agent 名。
+// Agent 目录（agents/<name>，非默认 Agent）可以改名，新名字须是合法的 Agent 名；
+// 插件目录（plugins/<name>）可以改名，新名字须符合插件名规则且不与其它插件重名。
 //
 // 下列规则对两个路径各判一次：请求路径，以及条目的真实位置（见 entryRealRel；
 // 改名目标的真实位置是真实父目录加新名字）。任一个命中即拒绝，
@@ -203,9 +224,10 @@ func (s *Service) Write(rel, content string) error {
 //   - 只读（Resolver.ReadOnly）：源与目标；
 //   - 受保护条目（isProtectedPath）与 Agent 定义文件（isAgentDefinitionFile）：源；
 //   - 一级目录（isTopLevelDir）：源；
-//   - Agent 条目的新名字校验（isAgentEntry）：源。
+//   - Agent 条目的新名字校验（isAgentEntry）：源；
+//   - 插件条目的新名字校验（isPluginEntry）：真实目录的源。
 //
-// "仅支持同目录改名"与新名字的合法性（validName）只按请求路径判定。
+// "仅支持同目录改名"与新名字的合法性（validFileName）只按请求路径判定。
 func (s *Service) Rename(fromRel, toRel string) error {
 	fromAbs, fromN, err := s.res.Resolve(fromRel)
 	if err != nil {
@@ -243,7 +265,7 @@ func (s *Service) Rename(fromRel, toRel string) error {
 	if path.Dir(fromN) != path.Dir(toN) {
 		return ErrInvalid // 仅支持同目录改名
 	}
-	if !validName(path.Base(toN)) {
+	if !validFileName(path.Base(toN)) {
 		return ErrInvalid
 	}
 	if isAgentEntry(fromN) || isAgentEntry(fromReal) {
@@ -255,6 +277,21 @@ func (s *Service) Rename(fromRel, toRel string) error {
 		// 目录（含指向目录的符号链接）即 Agent，新名字须是合法的 Agent 名。
 		if st, err := os.Stat(fromAbs); err == nil && st.IsDir() && !validAgentName(newName) {
 			return ErrInvalid
+		}
+	}
+	// 插件目录（plugins/<name>）改名时按插件名规则校验，并与其它插件查重。
+	// 只对真实目录生效：plugins 根下的普通文件改名不受此约束。
+	if isPluginEntry(fromN) || isPluginEntry(fromReal) {
+		if st, err := os.Stat(fromAbs); err == nil && st.IsDir() {
+			newName := path.Base(toN)
+			if !plugin.ValidPluginName(newName) {
+				return ErrInvalid
+			}
+			// except 用源插件名，允许 foo-bar → foo_bar 这类仅 -/_ 互换的改名。
+			oldName := path.Base(fromN)
+			if plugin.PluginNameConflicts(plugin.PluginsDir(s.res.Home()), newName, oldName) {
+				return ErrExists
+			}
 		}
 	}
 	if _, err := os.Lstat(toAbs); err == nil {
@@ -289,6 +326,44 @@ func isAgentPath(n string) bool {
 func isAgentEntry(n string) bool {
 	segs := strings.Split(n, "/")
 	return len(segs) == 2 && strings.EqualFold(segs[0], agentdir.AgentsDir) && segs[1] != ""
+}
+
+// isPluginPath 判断归一化相对路径 n 是否恰好是 plugins/<name>（两段）。
+// 首段按字面精确匹配：它是递归删除的准入条件之一（见 canDeleteRecursively），不做任何放宽。
+func isPluginPath(n string) bool {
+	segs := strings.Split(n, "/")
+	return len(segs) == 2 && segs[0] == "plugins" && segs[1] != ""
+}
+
+// isPluginEntry 与 isPluginPath 判定同一件事，但首段大小写不敏感。
+// 它只用于收紧规则（改名时校验新的插件名），不用于放行递归删除。
+func isPluginEntry(n string) bool {
+	segs := strings.Split(n, "/")
+	return len(segs) == 2 && strings.EqualFold(segs[0], "plugins") && segs[1] != ""
+}
+
+// skillManifestFile 是技能目录的标记文件名：直接含有此常规文件的
+// agents/<agent>/skills/<skill> 目录可整体递归删除。
+const skillManifestFile = "SKILL.md"
+
+// isSkillPath 判断归一化相对路径 n 是否恰好是 agents/<agent>/skills/<skill>（四段）。
+// 首段与第三段按字面精确匹配：它是递归删除的准入条件之一（见 canDeleteRecursively），
+// 不做任何放宽。
+func isSkillPath(n string) bool {
+	segs := strings.Split(n, "/")
+	return len(segs) == 4 &&
+		segs[0] == agentdir.AgentsDir &&
+		segs[1] != "" &&
+		segs[2] == agentdir.SkillsDir &&
+		segs[3] != ""
+}
+
+// hasSkillManifest 判断 abs 目录下是否直接存在名为 SKILL.md 的常规文件；
+// 同名目录、指向文件的符号链接、FIFO 等非常规条目都不算。Lstat 不跟随符号链接，
+// 因此链接本身必须满足常规文件模式。
+func hasSkillManifest(abs string) bool {
+	info, err := os.Lstat(filepath.Join(abs, skillManifestFile))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // entryRealRel 返回条目自身的真实相对路径：父目录解析符号链接，末段保持原样。
@@ -333,7 +408,7 @@ func isProtectedPath(n string) bool {
 }
 
 // isAgentDefinitionFile 判断 n 是否是某个 Agent 的定义文件 agents/<name>/agent.md。
-// 定义文件一律不可改名；非默认 Agent 的定义文件可以删除。大小写不敏感，理由同 isProtectedPath。
+// 任一 Agent 的定义文件都不可删除、不可改名。大小写不敏感，理由同 isProtectedPath。
 func isAgentDefinitionFile(n string) bool {
 	segs := strings.Split(n, "/")
 	return len(segs) == 3 &&
@@ -348,22 +423,30 @@ func isTopLevelDir(n string) bool {
 	return !strings.Contains(n, "/")
 }
 
-// Delete 删除文件、空目录或一个完整的 Agent 目录；home 根、只读、隐藏、
-// 受保护的条目（见 isProtectedPath、isTopLevelDir）、其余非空目录均拒绝。
+// Delete 删除文件、空目录、一个完整的 Agent 目录、一个完整的插件目录或一个完整
+// 的技能目录；home 根、只读、隐藏、受保护的条目（见 isProtectedPath、
+// isAgentDefinitionFile、isTopLevelDir）、其余非空目录均拒绝。
 //
 // 下列规则对两个路径各判一次：请求路径，以及条目的真实位置（见 entryRealRel）。
 // 任一个命中即拒绝，所以经符号链接别名访问同样被拒绝：
 //   - 只读（Resolver.ReadOnly）；
 //   - 受保护条目（isProtectedPath）；
+//   - Agent 定义文件（isAgentDefinitionFile）；
 //   - 一级目录（isTopLevelDir）。
 //
-// 唯一的递归删除是非默认 Agent 的目录，连同其 agent.md、mcp/、skills/ 及其中
-// 全部内容一并删除。它要求下列条件全部成立，缺一即退回"仅空目录可删"：
-//   - 请求路径恰好是 agents/<name>（两段，首段字面等于 agents）；
-//   - <name> 不是默认 Agent 的名字（大小写不敏感）；
-//   - 条目本身是真实目录，不是符号链接（符号链接只移除链接本身，不进入目标）；
-//   - 条目的真实位置与请求路径相同，即它确实是真实 home 下 agents/ 的直接子目录。
-//     agents 或其祖先是符号链接、别名时这一条不成立。
+// 递归删除按条目类型分别满足对应条件；不满足时退回"仅空目录可删"：
+//   - 所有类型共同的必要条件：条目本身是真实目录，不是符号链接（符号链接只移除
+//     链接本身，不进入目标）；条目的真实位置与请求路径相同，即它确实是真实 home
+//     下对应一级目录的直接子目录（该一级目录或其祖先是符号链接、别名时不成立）；
+//   - plugins/<name>：请求路径恰好两段，首段字面等于 plugins；
+//   - agents/<name>：请求路径恰好两段，首段字面等于 agents，且 <name> 不是默认
+//     Agent 的名字（大小写不敏感）；
+//   - agents/<agent>/skills/<skill>：请求路径恰好四段，首段、第三段分别字面等于
+//     agents / skills，且技能目录下直接存在名为 SKILL.md 的常规文件（同名目录、
+//     符号链接等非常规条目不算）。
+//
+// Agent 目录连同其 agent.md、mcp/、skills/ 一并删除；插件目录连同代码与依赖一并
+// 删除；技能目录连同其说明文件、脚本与其他内容一并删除。
 func (s *Service) Delete(rel string) error {
 	abs, n, err := s.res.Resolve(rel)
 	if err != nil {
@@ -380,6 +463,11 @@ func (s *Service) Delete(rel string) error {
 	if isProtectedPath(n) || isProtectedPath(real) {
 		return ErrForbidden
 	}
+	// 任一 Agent 的定义文件都不可删除（不只是默认 Agent）：删掉它会让该 Agent
+	// 失去身份与系统提示，无法正常加载。
+	if isAgentDefinitionFile(n) || isAgentDefinitionFile(real) {
+		return ErrForbidden
+	}
 	info, err := os.Lstat(abs)
 	if err != nil {
 		return ErrNotFound
@@ -394,7 +482,7 @@ func (s *Service) Delete(rel string) error {
 		if isTopLevelDir(n) || isTopLevelDir(real) {
 			return ErrForbidden
 		}
-		if canDeleteRecursively(n, real) {
+		if canDeleteRecursively(n, real, abs) {
 			return os.RemoveAll(abs)
 		}
 		des, err := os.ReadDir(abs)
@@ -413,11 +501,25 @@ func (s *Service) Delete(rel string) error {
 }
 
 // canDeleteRecursively 判断一个真实目录能否整体递归删除。n 是请求路径，
-// real 是条目的真实位置（entryRealRel）。三个条件全部成立才返回 true：
-// 请求路径恰好是 agents/<name>；真实位置与请求路径相同；<name> 不是默认 Agent。
+// real 是条目的真实位置（entryRealRel），abs 是条目的绝对路径。要求真实位置
+// 与请求路径相同，并且：
+//   - 请求路径恰好是 plugins/<name>；或
+//   - 请求路径恰好是 agents/<name>，且 <name> 不是默认 Agent；或
+//   - 请求路径恰好是 agents/<agent>/skills/<skill>，且 abs 下直接存在
+//     SKILL.md 常规文件。
+//
 // 调用方须已确认条目是真实目录而非符号链接。
-func canDeleteRecursively(n, real string) bool {
-	return isAgentPath(n) && real == n && !isMainAgentName(path.Base(n))
+func canDeleteRecursively(n, real, abs string) bool {
+	if real != n {
+		return false
+	}
+	if isPluginPath(n) {
+		return true
+	}
+	if isAgentPath(n) && !isMainAgentName(path.Base(n)) {
+		return true
+	}
+	return isSkillPath(n) && hasSkillManifest(abs)
 }
 
 // Mkdir 在 dirRel 下创建单层目录 name。它是目录上传流程的占位原语：
@@ -426,14 +528,19 @@ func canDeleteRecursively(n, real string) bool {
 // 不要用它实现通用的"新建目录"功能：Web 面板按设计不提供该入口，
 // 本方法只服务于目录上传时的冲突探测。
 func (s *Service) Mkdir(dirRel, name string) error {
-	if !validName(name) {
+	if !validFileName(name) {
 		return ErrInvalid
 	}
-	_, dirN, err := s.res.Resolve(dirRel)
+	dirAbs, dirN, err := s.res.Resolve(dirRel)
 	if err != nil {
 		return err
 	}
-	if !s.res.CanUpload(dirN) {
+	// 基准目录的存在性先于上传许可判定：目标不存在时统一返回 ErrNotFound，
+	// 而不是因为位置不在白名单内被误报为禁止。
+	if info, err := os.Stat(dirAbs); err != nil || !info.IsDir() {
+		return ErrNotFound
+	}
+	if !s.res.CanUploadDir(dirN) {
 		return ErrForbidden
 	}
 	abs, n, err := s.res.Resolve(joinRel(dirN, name))
@@ -442,13 +549,10 @@ func (s *Service) Mkdir(dirRel, name string) error {
 	}
 	// 只读判定先于重名判定：只读文件名不允许被目录占位。
 	// 只读规则只命中 home 根下的 bootstrap.yaml/config.yaml/env.yaml，而根已被
-	// 上面的 CanUpload 挡掉，因此这里目前不可达，仅作防御——只读名单若日后扩展到
+	// 上面的 CanUploadDir 挡掉，因此这里目前不可达，仅作防御——只读名单若日后扩展到
 	// 子目录，顺序仍然正确。
 	if s.res.ReadOnly(n) {
 		return ErrReadOnly
-	}
-	if info, err := os.Stat(filepath.Dir(abs)); err != nil || !info.IsDir() {
-		return ErrNotFound
 	}
 	if _, err := os.Lstat(abs); err == nil {
 		return ErrExists
@@ -478,7 +582,7 @@ func (s *Service) UploadTarget(dirRel, relpath string, size int64) (string, erro
 		return "", ErrInvalid
 	}
 	for _, seg := range strings.Split(relpath, "/") {
-		if !validName(seg) {
+		if !validFileName(seg) {
 			return "", ErrInvalid // 任一段含非法字符或为 "." / ".." 即拒绝
 		}
 	}
@@ -486,14 +590,21 @@ func (s *Service) UploadTarget(dirRel, relpath string, size int64) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if !s.res.CanUpload(dirN) {
-		return "", ErrForbidden
-	}
 	// 基准目录的存在性必须在 MkdirAll 之前单独确认：多段 relpath 下
 	// filepath.Dir(abs) 指向的是中间目录，若顺序颠倒，MkdirAll 会把不存在的
-	// 基准目录一并造出来，404 就丢了。
+	// 基准目录一并造出来，404 就丢了。它先于上传许可判定，使不存在的目标
+	// 统一返回 ErrNotFound。
 	if info, err := os.Stat(dirAbs); err != nil || !info.IsDir() {
 		return "", ErrNotFound
+	}
+	// 上传基准目录的规则取决于上传形态：目录上传（relpath 含 "/"）只允许
+	// plugins/<name> 下，单文件上传用文件规则（见 Resolver.CanUploadFile）。
+	if strings.Contains(relpath, "/") {
+		if !s.res.CanUploadDir(dirN) {
+			return "", ErrForbidden
+		}
+	} else if !s.res.CanUploadFile(dirN) {
+		return "", ErrForbidden
 	}
 	abs, n, err := s.res.Resolve(joinRel(dirN, relpath))
 	if err != nil {

@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,6 +198,55 @@ func TestComputeDiff_SkipsSystemFiles(t *testing.T) {
 	}
 	if len(result.Added) != 1 || result.Added[0] != "agents/weather/agent.md" {
 		t.Errorf("expected Added=[agents/weather/agent.md] only, got %+v", result.Added)
+	}
+}
+
+// TestWalkLocalFiles_SkipsPluginExclusions 验证目录遍历对插件排除项做目录级跳过:
+// __pycache__ 与插件根 models 目录整体不进入结果,普通插件源码保留。
+// 通过替换 walkDir 记录遍历回调实际收到的路径,证明被排除目录的内部文件
+// 根本没有被访问——仅在文件级过滤时,__pycache__ 下的文件仍会出现在记录中。
+func TestWalkLocalFiles_SkipsPluginExclusions(t *testing.T) {
+	home := t.TempDir()
+	makeFile(t, home, "plugins/web_search/app/main.py", "print('hi')\n")
+	makeFile(t, home, "plugins/web_search/app/__pycache__/x.pyc", "cache")
+	// 非 .pyc 文件用于结果集断言之外的可观察性:若未做目录级跳过,
+	// 下面的 visited 断言会记录到它。
+	makeFile(t, home, "plugins/web_search/app/__pycache__/notes.txt", "not a pyc")
+	makeFile(t, home, "plugins/web_search/models/w.bin", "weights")
+
+	var visited []string
+	origWalkDir := walkDir
+	walkDir = func(root string, fn fs.WalkDirFunc) error {
+		return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			rel, _ := filepath.Rel(home, path)
+			visited = append(visited, filepath.ToSlash(rel))
+			return fn(path, d, err)
+		})
+	}
+	defer func() { walkDir = origWalkDir }()
+
+	files, err := walkLocalFiles(filepath.Join(home, "plugins"), home)
+	if err != nil {
+		t.Fatalf("walkLocalFiles: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("files = %v, want only plugins/web_search/app/main.py", files)
+	}
+	if _, ok := files["plugins/web_search/app/main.py"]; !ok {
+		t.Fatalf("missing plugins/web_search/app/main.py in %v", files)
+	}
+
+	sawAppDir := false
+	for _, p := range visited {
+		if p == "plugins/web_search/app" {
+			sawAppDir = true
+		}
+		if strings.HasPrefix(p, "plugins/web_search/app/__pycache__/") {
+			t.Errorf("walk entered excluded __pycache__ dir and visited %q", p)
+		}
+	}
+	if !sawAppDir {
+		t.Errorf("walk did not visit plugins/web_search/app; visited = %v", visited)
 	}
 }
 

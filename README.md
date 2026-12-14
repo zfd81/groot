@@ -343,7 +343,7 @@ http://localhost:8080/ui/
 | 会话搜索 | 侧边栏搜索图标或快捷键 `Ctrl`/`⌘` + `K`，按关键词搜索历史对话的指令与执行结果，点击结果跳转到对应会话并定位轮次 |
 | 会话日志 | 顶部栏「查看日志」按钮，查看当前会话的运行日志（扫描最近 7 天，最多 1000 条），支持按级别过滤 |
 | 资源监控 | 顶部栏资源监控图标打开查询式模态弹窗，查看各主机 CPU、物理内存及 Groot 工作进程内存，详见下文「资源监控」 |
-| 文件面板 | 顶部栏文件夹图标打开右侧面板，浏览 Groot home 目录（`~/.groot`）：树形导航、文件预览（Markdown 渲染/代码高亮/图片）、在线编辑（Markdown 支持分屏实时预览）、一键创建 Skill/MCP/Agent、上传文件或整个目录、下载；`bootstrap.yaml`（及老部署迁移遗留的 `config.yaml`、`env.yaml`）为只读，`groot.db` 不显示。MySQL/PostgreSQL 模式下还提供配置同步入口，见 [4.7.1](#471-配置同步web-工作空间) |
+| 文件面板 | 顶部栏文件夹图标打开右侧面板，浏览 Groot home 目录（`~/.groot`）：树形导航、文件预览（Markdown 渲染/代码高亮/图片）、在线编辑（Markdown 支持分屏实时预览）、下载。头部按 Skill / MCP / Agent / Plugin 四组资源提供「新建」与「上传」，Plugin 组在 `plugins/` 存在时显示；`agents`、`agents/groot`、`plugins` 是系统目录，只提供配置同步，非默认 Agent 目录可改名与递归删除，插件目录可改名、上传文件、上传目录与递归删除，含 `SKILL.md` 常规文件的技能目录可整体递归删除，`plugins/.sdk`、`.venv`、`_template` 完全不可见。`bootstrap.yaml`（及老部署迁移遗留的 `config.yaml`、`env.yaml`）为只读，`groot.db` 不显示。MySQL/PostgreSQL 模式下 `agents` 与 `plugins` 的配置可在本地与数据库之间同步，见 [4.7.1](#471-配置同步web-工作空间) |
 
 **资源监控：**
 
@@ -769,7 +769,7 @@ database:
 - `bootstrap.yaml` 中同一时间只能存在一个 `database` 节（MySQL/PostgreSQL 二选一）
 - 数据库连接只认 `bootstrap.yaml` 的 `database` 节；老部署迁移遗留的 `env.yaml` 不再生效（见 [3.6 从老版本升级](#36-从老版本升级)）
 - 多实例共享同一数据库即组成集群（SQLite 模式下为同一台机器上的多个实例，MySQL/PostgreSQL 模式下可跨主机），自动进行 Leader 选举（Leader 负责运行系统内置调度作业）；成员状态可在 Web 界面 **设置 → 集群管理** 中查看，并可在该面板重启指定实例
-- MySQL/PostgreSQL 模式下可在 Web 工作空间面板中将 `agents/` 下的配置资源（各 Agent 的 `agent.md`、MCP 配置与 Skills）在本地目录与数据库之间同步，详见 [4.7.1 配置同步](#471-配置同步web-工作空间)
+- MySQL/PostgreSQL 模式下可在 Web 工作空间面板中将 `agents` 与 `plugins` 两类配置资源（各 Agent 的 `agent.md`、MCP 配置与 Skills，以及插件目录、`plugin.yaml` 与插件级 `requirements.txt`）在本地目录与数据库之间同步，详见 [4.7.1 配置同步](#471-配置同步web-工作空间)
 - 启动时创建尚不存在的表和索引；库中已存在的表与记录保持原样，不补列、不改索引、不回填数据。表结构有变更时，手工删除历史库后重启，服务按当前建表语句重新建库：
   - SQLite：删除 `{GROOT_HOME}/groot.db`、`groot.db-shm`、`groot.db-wal`
   - MySQL / PostgreSQL：`DROP DATABASE <库名>` 后重新 `CREATE DATABASE <库名>`
@@ -778,7 +778,7 @@ database:
 
 #### 4.7.1 配置同步（Web 工作空间）
 
-在 MySQL/PostgreSQL 模式下（需配置 `~/.groot/bootstrap.yaml` 中的 `database` 节），集群共享的配置资源以数据库中的镜像为准，通过 Web 工作空间面板在本地工作目录与数据库之间同步。同步白名单的根是 `agents`，即各 Agent 的 `agent.md`、`mcp/` 与 `skills/`。面板工具栏的同步按钮比较全部白名单资源，文件树的行菜单可只比较单个资源；Skill 以目录为同步单位，`agents/<agent>/skills/<skill>` 是可操作的最小单元，其下的单个文件不可单独同步。对话框列出差异清单后，由使用者选择推送方向：
+在 MySQL/PostgreSQL 模式下（需配置 `~/.groot/bootstrap.yaml` 中的 `database` 节），集群共享的配置资源以数据库中的镜像为准，通过 Web 工作空间面板在本地工作目录与数据库之间同步。同步白名单的根是 `agents` 与 `plugins`：前者包含各 Agent 的 `agent.md`、`mcp/` 与 `skills/`，后者包含插件目录、`plugin.yaml` 与插件级的 `requirements.txt`。插件同步从 `plugins` 目录发起，插件目录行不提供单插件同步入口。`plugins/.sdk`、`plugins/.venv`、`plugins/_template`、各插件根下的 `models/`、`__pycache__/` 与 `*.pyc` 不参与同步；插件代码与配置在拉取后重启服务生效。本地没有 `plugins/` 目录（未运行 `groot plugins init`）时，全量同步不包含插件资源；显式请求 `plugins` 范围返回错误，提示先运行 `groot plugins init`。面板工具栏的同步按钮比较全部白名单资源，文件树的行菜单可只比较单个资源；Skill 以目录为同步单位，`agents/<agent>/skills/<skill>` 是可操作的最小单元，其下的单个文件不可单独同步。对话框列出差异清单后，由使用者选择推送方向：
 
 | 状态 | 含义 |
 |---|---|
@@ -789,7 +789,7 @@ database:
 - **推送**：将勾选的本地文件写入数据库（本地独有 → 新增记录；内容不同 → 覆盖远端；数据库独有 → 删除远端记录）
 - **拉取**：将勾选的数据库记录写入本地（数据库独有 → 新增本地文件；内容不同 → 覆盖本地；本地独有 → 删除本地文件）
 
-数据库中被删除的资源保留删除标记，因此「本地独有」会进一步标注是否为他人删除。操作将删除文件时（推送删除数据库记录、拉取删除本地文件）对话框会二次确认并告知数量。拉取后需要重启服务才生效的变更有三类：Agent 目录的新增或删除、`agents/<name>/mcp` 下的任何变更、`agent.md` 的任何变更（新增、修改、删除）；`skills/` 下的变更不需要重启。存在需要重启的变更时对话框会提示；可在 **设置 → 集群管理** 中直接重启对应实例。从数据库拉取会覆盖本地文件并关闭面板中已打开的文件。SQLite 模式（单机）下配置直接读取本地文件，面板中不提供同步入口。
+数据库中被删除的资源保留删除标记，因此「本地独有」会进一步标注是否为他人删除。操作将删除文件时（推送删除数据库记录、拉取删除本地文件）对话框会二次确认并告知数量。拉取后需要重启服务才生效的变更有四类：Agent 目录的新增或删除、`agents/<name>/mcp` 下的任何变更、`agent.md` 的任何变更（新增、修改、删除）以及 `plugins` 下的任何变更；`skills/` 下的变更不需要重启。存在需要重启的变更时对话框会提示；可在 **设置 → 集群管理** 中直接重启对应实例。从数据库拉取会覆盖本地文件并关闭面板中已打开的文件。SQLite 模式（单机）下配置直接读取本地文件，面板中不提供同步入口。
 
 > **配置不经文件同步**：业务配置存放在数据库配置表中，各节点连同一个库即读到同一份值，天然共享；`bootstrap.yaml` 描述的是单节点自身的环境（本机端口、日志目录、数据库地址），各节点内容本就允许不同，因此不在同步范围内。
 
@@ -1258,20 +1258,39 @@ curl -X POST http://localhost:8080/chat/completions \
 
 **文件面板：**
 
-| 路径 | 删除 | 改名 |
-|------|------|------|
-| `agents/`（及其他一级目录） | 禁止 | 禁止 |
-| `agents/groot/` | 禁止 | 禁止 |
-| `agents/groot/agent.md` | 禁止（内容可编辑） | 禁止 |
-| `agents/{name}/mcp/`、`agents/{name}/skills/` | 禁止 | 禁止 |
-| `agents/{name}/`（非 groot） | 允许，整体递归删除 | 允许，新名字须是合法的 Agent 名 |
-| `agents/{name}/agent.md`（非 groot） | 允许 | 禁止 |
+面板头部按资源类型分为 Skill、MCP、Agent、Plugin 四组入口，每组点开后提供「新建 <类型>」与「上传 <类型>…」。`plugins/` 目录不存在（未运行 `groot plugins init`）时 Plugin 组不显示。
 
-- 删除一个非 `groot` 的 Agent 是对 `agents/{name}/` 的整体递归删除，连同其 `agent.md`、`mcp/`、`skills/` 及其中全部内容。删除前弹出二次确认，写明 Agent 名、「将删除其全部 skill 与 MCP 配置，且不可恢复」与生效时机。这是文件面板中唯一的递归删除，其余目录只能在为空时删除。
-- 递归删除只对真实 home 下 `agents/` 的直接子目录开放。`agents` 或其上级目录是符号链接时，面板只在该 Agent 目录为空时删除它；Agent 目录本身是符号链接时只移除链接，不进入其指向的目录。
-- 删除与改名都在重启服务后生效：重启前该 Agent 仍按启动时加载的定义可用，其 MCP 连接在重启服务时释放；改名后的 Agent 在重启服务后以新名字加载。在面板中编辑 `agent.md` 或 `mcp/` 下的 MCP 配置文件（`.json`）同样在重启服务后生效。
-- 面板在这些操作上提示「重启服务后生效」：保存任一 Agent 的 `agent.md` 或 `mcp/` 下的 MCP 配置文件（`.json`）时成功提示为「已保存，重启服务后生效」；删除 Agent 的二次确认写明「重启服务后生效，重启前该 Agent 仍可使用」；Agent 目录改名成功、通过创建向导创建 Agent 或 MCP 配置成功后显示「重启服务后生效」。创建 Skill 没有该提示，Skill 在下一次调用时即可用。
-- 创建向导：创建 Agent 时生成 `agents/{name}/`，含 `agent.md` 模板、`mcp/` 与 `skills/`；名称以字母开头，仅含字母、数字、下划线、连字符，最多 31 个字符，且不能是 `groot`。创建 Skill 或 MCP 时在「所属 Agent」下拉中选择归属（默认 `groot`），资源生成到 `agents/{agent}/skills/{name}/` 或 `agents/{agent}/mcp/{name}.json`。新建的 Agent 在填写 `description` 并重启服务后加载。
+| 路径 | 行菜单 |
+|------|------|
+| `agents`（系统目录） | 同步此项 |
+| `agents/groot`（系统目录，默认 Agent） | 同步此项 |
+| `agents/{name}`（非 groot） | 重命名 / 同步此项 / 删除 |
+| `agents/{name}/mcp` | 上传文件 / 同步此项 |
+| `agents/{name}/skills` | 同步此项 |
+| `agents/{name}/skills/{skill}` | 重命名 / 上传文件 / 同步此项 / 删除 |
+| skill 目录内的子目录 | 重命名 / 上传文件 / 删除 |
+| `plugins`（系统目录） | 同步此项 |
+| `plugins/{name}`（插件目录） | 重命名 / 上传文件 / 上传目录 / 删除 |
+| `plugins/{name}` 下的子目录 | 重命名 / 上传文件 / 上传目录 / 删除 |
+| `plugins/.sdk`、`plugins/.venv`、`plugins/_template` 及内部 | 不显示，直接访问返回 404 |
+| 其他一级目录（如 `logs`） | 上传文件（一级目录本身不可改名、不可删除） |
+
+- 「同步此项」只在同步功能启用且路径可同步时出现。`plugins` 的同步从该目录发起；插件目录不提供单插件同步入口；skill 以整个目录为单位同步，skill 目录内的单个文件不可单独同步。
+- 四组入口的「新建」按模板生成资源：「新建 Skill」生成 `agents/{agent}/skills/{name}/SKILL.md`；「新建 MCP」生成 `agents/{agent}/mcp/{name}.json`；「新建 Agent」生成 `agents/{name}/agent.md` 与空的 `mcp/`、`skills/`；「新建 Plugin」生成 `plugins/{name}/app/__init__.py`、`app/main.py` 与 `requirements.txt`。Skill / MCP 的「所属 Agent」下拉默认 `groot`；Agent 与 Plugin 不归属 Agent。新建 Plugin 要求 `plugins/` 已存在。
+- 四组入口的「上传」把本地资源导入固定落点：Skill 目录 → `agents/<agent>/skills/<名称>/`（根下必须有 `SKILL.md` 且 frontmatter 的 `name` 非空）；MCP `.json` 文件 → `agents/<agent>/mcp/<名称>.json`（JSON 可解析且 `name` 非空）；Agent 目录 → `agents/<名称>/`（根下必须有带 `description` 的 `agent.md`，导入后补齐空 `mcp/`、`skills/`）；Plugin 目录 → `plugins/<名称>/`（根下必须有 `app/__init__.py`、`app/main.py`、`requirements.txt`）。目标已存在时整批拒绝（409），不覆盖；缺少必需文件或形态不合法返回 400。
+- 浏览器不支持目录选择（主要是移动端）时，Skill / Agent / Plugin 的菜单只保留「新建」；MCP 的文件上传不受影响。
+- 上传限制：一次最多 500 个文件，单文件不超过 20MB，合计不超过 64MB；相对路径中任一段以 `.` 开头的文件、`__pycache__/`、`*.pyc` 以及 Plugin 根下的 `models/` 不上传。
+- 单文件上传与目录上传的范围不同：单文件可上传到 `agents/<name>/mcp`、`agents/<name>/skills/<skill>` 及其子目录、`plugins/<name>` 及其子目录，以及 `logs` 等非系统一级目录；目录上传只在 `plugins/<name>` 及其子目录提供。`agents`、任一 `agents/<name>`、`agents/<name>/skills`、`plugins` 与 home 根不接受上传。
+- Agent 的定义文件 `agents/{name}/agent.md` 的行菜单只有「下载」；内容可以编辑并保存，文件本身不可改名、不可删除。删除整个非 `groot` Agent 目录时，定义文件随目录一并删除。
+- 删除一个非 `groot` 的 Agent 是对 `agents/{name}/` 的整体递归删除，连同其 `agent.md`、`mcp/`、`skills/` 及其中全部内容。删除前弹出二次确认，写明 Agent 名、「将删除其全部 skill 与 MCP 配置，且不可恢复」与生效时机。
+- 删除一个插件目录是对 `plugins/{name}/` 的整体递归删除，二次确认写明将删除整个插件目录且不可恢复；插件目录改名要求新名字是合法的插件名，且不与其他插件重名（`-` 与 `_` 换算后相同也算重名）。
+- 删除一个技能目录（`agents/{name}/skills/{skill}` 且其下直接存在名为 `SKILL.md` 的常规文件，同名目录不算）是对该目录的整体递归删除，一次移除其中的代码、脚本与说明文件；删除前同样弹出二次确认。不含 `SKILL.md` 的普通目录必须为空才能删除；`agents/{name}/skills` 根目录不可删除。
+- 递归删除只对真实 home 下 `agents/` 与 `plugins/` 的直接子目录，以及 `agents/{name}/skills/` 下含 `SKILL.md` 的直接子目录开放。`agents`、`plugins` 或其上级目录是符号链接时，面板只在该目录为空时删除它；目录本身是符号链接时只移除链接，不进入其指向的目录。
+- 删除与改名都在重启服务后生效：重启前 Agent 按启动时加载的定义可用，插件进程继续持有已加载的代码；改名后的 Agent 或插件在重启服务后以新名字加载。在面板中编辑 `agent.md` 或 `mcp/` 下的 MCP 配置文件（`.json`）同样在重启服务后生效。
+- 面板在这些操作上提示「重启服务后生效」：保存任一 Agent 的 `agent.md` 或 `mcp/` 下的 MCP 配置文件（`.json`）时成功提示为「已保存，重启服务后生效」；删除 Agent 的二次确认写明「重启服务后生效，重启前该 Agent 可使用」；Agent 目录与插件目录改名、上传或新建 Agent / MCP / Plugin、在 `plugins` 下上传文件或目录成功后显示「重启服务后生效」。创建 Skill 与上传 Skill 没有该提示，Skill 在下一次调用时即可用。
+- 创建向导与上传对话框：创建 Agent 时名称以字母开头，仅含字母、数字、下划线、连字符，最多 31 个字符，且不能是 `groot`；创建 Plugin 时名称以小写字母或数字开头，仅含小写字母、数字、下划线、连字符，且不能是保留名 `healthz`。新建的 Agent 在填写 `description` 并重启服务后加载。上传成功后关闭对话框并把资源定位到文件树；Plugin 的 `.sdk`、`.venv`、`_template` 不出现在文件树，也不能通过接口读取、上传、改名或删除。
+
+> 工作空间资源的上传格式、校验规则与目录权限矩阵见 [工作空间资源管理与目录权限设计](docs/superpowers/specs/2026-12-13-workspace-resource-import-design.md)。
 
 #### 5.3.6 相关接口
 
@@ -2460,6 +2479,8 @@ cp -r plugins/asr-router "$GROOT_HOME/plugins/"
 ```
 
 新建自定义插件执行 `groot plugins create <插件名>`，它校验插件名后从内嵌模板生成骨架；生成的目录结构与 `_template/` 一致，之后编辑 `app/main.py` 并按需安装业务依赖。手工复制 `_template/` 仍然可用。
+
+Web 工作空间面板的 Plugin 组同样提供「新建」与「上传」：新建按内嵌模板生成 `plugins/<插件名>/app/__init__.py`、`app/main.py` 与 `requirements.txt`；上传把本地插件目录整体导入到 `plugins/<插件名>/`，要求目录根下存在上述三个文件。两者都要求 `plugins/` 已初始化，名称须以小写字母或数字开头、仅含小写字母、数字、下划线与连字符，且不能是保留名 `healthz`。生成或导入的插件在重启服务后加载。Web 新建与上传不会安装依赖，插件依赖仍按下文安装到共享虚拟环境（`groot plugins`）。
 
 插件通过 `/plugins/<插件名>` 访问（路由接受任意方法，实际允许的方法由插件的 `METHODS` 决定），
 复用与其它接口一致的 API Key 验签、吊销检查、权限点与限流；请求去掉 `/plugins` 前缀后转发给

@@ -37,3 +37,60 @@ func TestIsIgnoredPath(t *testing.T) {
 		}
 	}
 }
+
+// TestIsIgnoredPath_ImportStagingAnyLevel 验证任意层级的 .groot-import-*
+// 导入暂存目录及其内容都不参与同步，与 webfiles.Resolver.Hidden 的判定一致。
+func TestIsIgnoredPath_ImportStagingAnyLevel(t *testing.T) {
+	ignored := []string{
+		"agents/.groot-import-x/a",
+		"agents/groot/skills/.groot-import-abc/SKILL.md",
+		"agents/groot/mcp/.groot-import-q/x.json",
+		"plugins/p/.groot-import-z/a",
+	}
+	for _, p := range ignored {
+		if !IsIgnoredPath(p) {
+			t.Errorf("IsIgnoredPath(%q) = false, want true", p)
+		}
+	}
+
+	kept := []string{
+		"agents/groot/skills/s/SKILL.md",
+		"plugins/plugin.yaml",
+	}
+	for _, p := range kept {
+		if IsIgnoredPath(p) {
+			t.Errorf("IsIgnoredPath(%q) = true, want false", p)
+		}
+	}
+}
+
+// TestIsIgnoredPath_PluginExclusions 验证 plugins 下的基础设施与运行资产不参与同步:
+// SDK、虚拟环境、模板、导入暂存目录、插件根 models 目录、__pycache__ 段与 *.pyc。
+// 这些规则只对 plugins 下路径生效,插件源码与 plugin.yaml 不受影响。
+func TestIsIgnoredPath_PluginExclusions(t *testing.T) {
+	ignored := []string{
+		"plugins/.sdk/x.py",
+		"plugins/.venv/bin/python",
+		"plugins/_template/app/main.py",
+		"plugins/web_search/models/weights.bin",
+		"plugins/web_search/app/__pycache__/main.pyc",
+		"plugins/web_search/app/main.pyc",
+		"plugins/.groot-import-x/a.py",
+	}
+	for _, p := range ignored {
+		if !IsIgnoredPath(p) {
+			t.Errorf("IsIgnoredPath(%q) = false, want true", p)
+		}
+	}
+
+	kept := []string{
+		"plugins/web_search/app/main.py",
+		"plugins/web_search/requirements.txt",
+		"plugins/plugin.yaml",
+	}
+	for _, p := range kept {
+		if IsIgnoredPath(p) {
+			t.Errorf("IsIgnoredPath(%q) = true, want false", p)
+		}
+	}
+}

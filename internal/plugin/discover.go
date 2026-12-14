@@ -25,6 +25,16 @@ var reservedPluginNames = map[string]struct{}{
 	"healthz": {},
 }
 
+// ValidPluginName 报告 name 是否可作为插件目录名：匹配 pluginNamePattern 且不是
+// SDK 保留名称。
+func ValidPluginName(name string) bool {
+	if !pluginNameRe.MatchString(name) {
+		return false
+	}
+	_, reserved := reservedPluginNames[name]
+	return !reserved
+}
+
 // Discover 扫描 pluginsDir 的直接子目录，为每个候选目录返回一项 Plugin，结果按
 // Name 升序。以 . 或 _ 开头的目录不参与扫描；符号链接按目标是否为目录处理，断链
 // 记为无效项。目录名不符合命名规则、使用保留名称、缺少必需文件、或与前面的目录
@@ -73,12 +83,12 @@ func Discover(pluginsDir string, cfg GlobalConfig) []Plugin {
 		if s.Invalid != "" {
 			continue
 		}
-		if !pluginNameRe.MatchString(s.Name) {
-			s.Invalid = fmt.Sprintf("目录名 %q 不符合命名规则 %s", s.Name, pluginNamePattern)
-			continue
-		}
-		if _, reserved := reservedPluginNames[s.Name]; reserved {
-			s.Invalid = fmt.Sprintf("目录名 %q 是保留名称（SDK 健康端点 /healthz）", s.Name)
+		if !ValidPluginName(s.Name) {
+			if _, reserved := reservedPluginNames[s.Name]; reserved {
+				s.Invalid = fmt.Sprintf("目录名 %q 是保留名称（SDK 健康端点 /healthz）", s.Name)
+			} else {
+				s.Invalid = fmt.Sprintf("目录名 %q 不符合命名规则 %s", s.Name, pluginNamePattern)
+			}
 			continue
 		}
 

@@ -123,6 +123,7 @@ func RegisterRoutes(h *server.Hertz,
 		filesGroup.POST("/upload/prepare", filesH.UploadPrepare)
 		filesGroup.GET("/download", filesH.Download)
 		filesGroup.POST("/scaffold", filesH.Scaffold)
+		filesGroup.POST("/import", filesH.Import)
 		webGroup.DELETE("/files", filesH.Delete)
 	}
 

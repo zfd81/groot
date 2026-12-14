@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/zfd81/groot/internal/agentdir"
 )
@@ -48,7 +49,7 @@ func resolveAll(homeDir string) ([]string, error) {
 }
 
 // expandPath 展开单个相对路径为一个或多个资源对象路径。
-// 对于类别目录(agents),列出其下直接子项作为资源对象。
+// 对于类别目录(agents、plugins),列出其下直接子项作为资源对象。
 // 对于其他目录/文件,直接返回该路径(若存在)。
 func expandPath(homeDir, rel string) ([]string, error) {
 	abs := filepath.Join(homeDir, filepath.FromSlash(rel))
@@ -61,7 +62,7 @@ func expandPath(homeDir, rel string) ([]string, error) {
 		return nil, fmt.Errorf("sync resolver: stat %s: %w", rel, err)
 	}
 
-	// 类别目录展开:agents 列一级子项(agents/<name>)
+	// 类别目录展开:agents、plugins 列一级子项(agents/<name>、plugins/<name>)
 	if info.IsDir() && isCategoryDir(rel) {
 		return listCategoryChildren(abs, rel)
 	}
@@ -71,10 +72,10 @@ func expandPath(homeDir, rel string) ([]string, error) {
 
 // isCategoryDir 判断是否是需要"展开一级子项"的类别目录。
 func isCategoryDir(rel string) bool {
-	return rel == agentdir.AgentsDir
+	return rel == agentdir.AgentsDir || rel == pluginsDir
 }
 
-// listCategoryChildren 列出 abs 下直接子项的相对路径。
+// listCategoryChildren 列出 abs 下直接子项的相对路径，跳过插件基础设施目录。
 func listCategoryChildren(abs, relBase string) ([]string, error) {
 	entries, err := os.ReadDir(abs)
 	if err != nil {
@@ -85,7 +86,14 @@ func listCategoryChildren(abs, relBase string) ([]string, error) {
 	}
 	var result []string
 	for _, e := range entries {
+		// 任意层级的导入暂存目录都不作为资源对象展开。
+		if strings.HasPrefix(strings.ToLower(e.Name()), ".groot-import-") {
+			continue
+		}
 		child := relBase + "/" + e.Name()
+		if isPluginSystemRel(child) {
+			continue
+		}
 		result = append(result, child)
 	}
 	return result, nil

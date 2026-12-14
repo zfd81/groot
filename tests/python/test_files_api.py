@@ -2,13 +2,27 @@
 """
 文件面板 API（/web/files/*）系统测试
 
-覆盖：认证要求、路径安全、隐藏/只读规则、scaffold 与文件的增改名删、上传规则。
+覆盖：认证要求、路径安全、隐藏/只读规则、scaffold 与文件的增改名删、上传许可、
+四类资源导入（POST /web/files/import）、插件隐藏目录与插件同步范围。
 
 已注册的路由（internal/api/router.go）：GET list、GET/PUT content、POST rename、
-POST upload、POST upload/prepare、GET download、POST scaffold、DELETE /web/files。
-面板没有「新建空文件」的接口：新文件经 scaffold（skill / mcp / agent 模板）或 upload 产生。
-上传规则（internal/webfiles/resolver.go CanUpload）：home 内除根以外的已存在目录都可上传，
-home 根拒绝。
+POST upload、POST upload/prepare、GET download、POST scaffold、POST import、
+DELETE /web/files。面板没有「新建空文件」的接口：新文件经 scaffold（skill / mcp /
+agent / plugin 模板）、upload 或 import 产生。
+
+上传许可（internal/webfiles/resolver.go CanUploadFile / CanUploadDir）：
+- 单文件：agents/<name>/mcp、agents/<name>/skills/<skill> 及其子目录、
+  plugins/<name> 及其子目录、logs 等非系统一级目录；
+- 目录上传（upload/prepare + 带 relpath 的逐文件上传）：仅 plugins/<name> 及其子目录；
+- home 根、agents、任一 agents/<name>、agents/<name>/skills、plugins 不接受上传。
+
+删除：含 SKILL.md 的技能目录（agents/<agent>/skills/<skill>）一次递归删除，
+普通目录仍须为空，agents/<agent>/skills 根目录不可删除。
+
+导入使用 multipart：普通字段 kind、agent?（仅 skill / mcp），每个文件的字段名为
+urllib.parse.quote(relpath, safe='')。四类资源分别落到 agents/<agent>/skills/<名称>/、
+agents/<agent>/mcp/<名称>.json、agents/<名称>/、plugins/<名称>/。
+
 运行方式（用户执行）：cd tests/python && pytest test_files_api.py -v
 
 注意：scaffoldNameRe 要求名称以 ASCII 字母开头（validName 允许字母/数字开头）
@@ -17,6 +31,8 @@ home 根拒绝。
 """
 
 import os
+import urllib.parse
+
 import requests
 import pytest
 
@@ -149,16 +165,15 @@ class TestFilesCrud:
         r = web.post(f"{FILES}/rename", json={"from": note, "to": note2}, timeout=10)
         assert r.status_code == 200, r.text
 
-        # 6. 删除非空目录 → 409
-        r = web.delete(f"{FILES}", params={"path": f"agents/groot/skills/{self.SKILL}"}, timeout=10)
-        assert r.status_code == 409
-
-        # 7. 清理：先删文件再删目录
-        for p in [note2, skill_md]:
-            r = web.delete(f"{FILES}", params={"path": p}, timeout=10)
-            assert r.status_code == 200, f"删除 {p} 失败: {r.text}"
-        r = web.delete(f"{FILES}", params={"path": f"agents/groot/skills/{self.SKILL}"}, timeout=10)
+        # 6. 含 SKILL.md 的技能目录一次递归删除 → 200，目录及内容一并消失
+        #    （删除前的二次确认由文件树弹出，接口层单次请求完成删除）
+        r = web.delete(f"{FILES}", params={"path": skill_dir}, timeout=10)
         assert r.status_code == 200, r.text
+        r = web.get(f"{FILES}/list", params={"path": "agents/groot/skills"}, timeout=10)
+        assert r.status_code == 200, r.text
+        assert self.SKILL not in [e["name"] for e in r.json()["entries"]]
+        r = web.get(f"{FILES}/content", params={"path": skill_md}, timeout=10)
+        assert r.status_code == 404
 
     def test_upload_to_mcp(self, web):
         # 清理残留
@@ -173,7 +188,7 @@ class TestFilesCrud:
         assert r.status_code == 200
 
     def test_upload_to_logs_allowed(self, web):
-        """home 内除根以外的已存在目录都可上传，logs/ 也不例外"""
+        """单文件上传允许 logs 等非系统一级目录"""
         # 清理残留
         web.delete(f"{FILES}", params={"path": "logs/pytest-upload.txt"}, timeout=10)
         r = web.post(f"{FILES}/upload",
@@ -195,3 +210,173 @@ class TestFilesCrud:
         r = web.get(f"{FILES}/list", params={"path": ""}, timeout=10)
         names = [e["name"] for e in r.json()["entries"]]
         assert "pytest-root-upload.txt" not in names
+
+
+class TestFilesImport:
+    """四类资源导入（POST /web/files/import）的端到端用例"""
+
+    SKILL = "pytest-import-skill"
+    AGENT = "pytest-import-agent"
+    MCP = "pytest-import-mcp"
+    PLUGIN = "pytest-import-plugin"
+
+    SKILL_DIR = f"agents/groot/skills/{SKILL}"
+    AGENT_DIR = f"agents/{AGENT}"
+    MCP_FILE = f"agents/groot/mcp/{MCP}.json"
+    PLUGIN_DIR = f"plugins/{PLUGIN}"
+
+    def _delete(self, web, path):
+        """清理残留；忽略结果（路径本来就不存在时返回 404）"""
+        web.delete(f"{FILES}", params={"path": path}, timeout=10)
+
+    def _cleanup_skill(self, web):
+        for path in [f"{self.SKILL_DIR}/SKILL.md", f"{self.SKILL_DIR}/scripts/a.py",
+                     self.SKILL_DIR]:
+            self._delete(web, path)
+
+    def _cleanup_agent(self, web):
+        # 整体递归删除；不要单独删除 agent.md（服务端禁止）
+        self._delete(web, self.AGENT_DIR)
+
+    def _cleanup_mcp(self, web):
+        self._delete(web, self.MCP_FILE)
+
+    def _cleanup_plugin(self, web):
+        self._delete(web, self.PLUGIN_DIR)
+
+    def _import(self, web, kind, files, agent=None):
+        """files 为 {相对路径: 内容}；字段名为 url quote 后的相对路径"""
+        data = {"kind": kind}
+        if agent is not None:
+            data["agent"] = agent
+        multipart = {
+            urllib.parse.quote(relpath, safe=""): (os.path.basename(relpath), content)
+            for relpath, content in files.items()
+        }
+        return web.post(f"{FILES}/import", data=data, files=multipart, timeout=10)
+
+    def test_import_skill(self, web):
+        self._cleanup_skill(web)
+        content = ("---\nname: pytest-import-skill\ndescription: d\n---\n\nbody\n")
+        r = self._import(web, "skill", {
+            f"{self.SKILL}/SKILL.md": content,
+        }, agent="groot")
+        assert r.status_code == 200, r.text
+        assert r.json()["path"] == self.SKILL_DIR
+
+        r = web.get(f"{FILES}/content",
+                    params={"path": f"{self.SKILL_DIR}/SKILL.md"}, timeout=10)
+        assert r.status_code == 200, r.text
+        assert "name: pytest-import-skill" in r.json()["content"]
+
+        self._cleanup_skill(web)
+
+    def test_import_agent(self, web):
+        self._cleanup_agent(web)
+        content = "---\ndescription: d\n---\n\nagent body\n"
+        r = self._import(web, "agent", {
+            f"{self.AGENT}/agent.md": content,
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["path"] == self.AGENT_DIR
+
+        r = web.get(f"{FILES}/content",
+                    params={"path": f"{self.AGENT_DIR}/agent.md"}, timeout=10)
+        assert r.status_code == 200, r.text
+        assert "description: d" in r.json()["content"]
+
+        # 导入后在目标目录内补齐空的 mcp/、skills/
+        r = web.get(f"{FILES}/list", params={"path": self.AGENT_DIR}, timeout=10)
+        assert r.status_code == 200, r.text
+        names = {e["name"] for e in r.json()["entries"]}
+        assert {"agent.md", "mcp", "skills"} <= names
+
+        self._cleanup_agent(web)
+
+    def test_import_mcp(self, web):
+        self._cleanup_mcp(web)
+        content = ('{"name":"pytest-import-mcp","type":"stdio","isActive":false}')
+        r = self._import(web, "mcp", {
+            f"{self.MCP}.json": content,
+        }, agent="groot")
+        assert r.status_code == 200, r.text
+        assert r.json()["path"] == self.MCP_FILE
+
+        r = web.get(f"{FILES}/content", params={"path": self.MCP_FILE}, timeout=10)
+        assert r.status_code == 200, r.text
+        assert "pytest-import-mcp" in r.json()["content"]
+
+        self._cleanup_mcp(web)
+
+    def test_import_plugin(self, web):
+        r = web.get(f"{FILES}/list", params={"path": "plugins"}, timeout=10)
+        if r.status_code == 404:
+            pytest.skip("plugins 目录不存在（未运行 groot plugins init）")
+        assert r.status_code == 200, r.text
+
+        self._cleanup_plugin(web)
+        r = self._import(web, "plugin", {
+            f"{self.PLUGIN}/app/__init__.py": "",
+            f"{self.PLUGIN}/app/main.py": "async def handle(request):\n    return {}\n",
+            f"{self.PLUGIN}/requirements.txt": "",
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["path"] == self.PLUGIN_DIR
+
+        r = web.get(f"{FILES}/content",
+                    params={"path": f"{self.PLUGIN_DIR}/app/main.py"}, timeout=10)
+        assert r.status_code == 200, r.text
+        assert "async def handle" in r.json()["content"]
+
+        self._cleanup_plugin(web)
+
+    def test_import_skill_conflict(self, web):
+        self._cleanup_skill(web)
+        content = "---\nname: pytest-import-skill\ndescription: d\n---\n"
+        files = {f"{self.SKILL}/SKILL.md": content}
+        r = self._import(web, "skill", files, agent="groot")
+        assert r.status_code == 200, r.text
+
+        # 重复导入同一 Skill → 409，不覆盖
+        r = self._import(web, "skill", files, agent="groot")
+        assert r.status_code == 409, r.text
+
+        self._cleanup_skill(web)
+
+    def test_import_missing_required_file(self, web):
+        self._cleanup_skill(web)
+        # 只传 scripts/a.py，缺少根下 SKILL.md → 400，原因包含 SKILL.md
+        r = self._import(web, "skill", {
+            f"{self.SKILL}/scripts/a.py": "print('x')\n",
+        }, agent="groot")
+        assert r.status_code == 400, r.text
+        assert "SKILL.md" in r.json()["error"]["message"]
+
+        self._cleanup_skill(web)
+
+    def test_plugin_infrastructure_hidden(self, web):
+        r = web.get(f"{FILES}/list", params={"path": "plugins"}, timeout=10)
+        if r.status_code == 404:
+            pytest.skip("plugins 目录不存在（未运行 groot plugins init）")
+        assert r.status_code == 200, r.text
+        names = {e["name"] for e in r.json()["entries"]}
+        assert not ({".sdk", ".venv", "_template"} & names)
+
+        # 基础设施目录直接访问返回 404
+        for path in ["plugins/.venv/bin/python", "plugins/.sdk", "plugins/_template"]:
+            r = web.get(f"{FILES}/content", params={"path": path}, timeout=10)
+            assert r.status_code == 404, f"{path} 应 404, got {r.status_code}"
+
+
+class TestSyncPluginsScope:
+    """配置同步的 plugins 范围：local 模式 409 sync_disabled，数据库模式 200"""
+
+    def test_sync_diff_plugins_scope(self, web):
+        r = web.post(f"{BASE_URL}/web/sync/diff",
+                     json={"paths": ["plugins"]}, timeout=10)
+        if r.status_code == 409:
+            body = r.json()
+            assert body.get("error", {}).get("code") == "sync_disabled", body
+        else:
+            assert r.status_code == 200, r.text
+            assert r.json()["status"] == "success"

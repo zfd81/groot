@@ -151,10 +151,10 @@ func TestScaffold_Invalid(t *testing.T) {
 			t.Errorf("Scaffold(skill, %q) 应 ErrInvalid, got %v", bad, err)
 		}
 	}
-	if _, err := svc.Scaffold("plugin", "x", ""); !errors.Is(err, ErrInvalid) {
+	if _, err := svc.Scaffold("widget", "x", ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("未知类型应 ErrInvalid, got %v", err)
 	}
-	if _, err := svc.Scaffold("plugin", "x", "ghost"); !errors.Is(err, ErrInvalid) {
+	if _, err := svc.Scaffold("widget", "x", "ghost"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("未知类型（带 agent）应 ErrInvalid, got %v", err)
 	}
 }
@@ -301,6 +301,47 @@ func TestScaffold_UnknownAgentNotFound(t *testing.T) {
 	// 错误路径不应留下任何产物
 	if _, err := os.Stat(filepath.Join(home, "agents/helper/skills/x")); !os.IsNotExist(err) {
 		t.Errorf("错误路径不应创建资源, err=%v", err)
+	}
+}
+
+// TestScaffold_Plugin 验证新建 Plugin 生成三个模板文件、重名、非法名与携带 agent。
+func TestScaffold_Plugin(t *testing.T) {
+	svc, home := newServiceForTest(t) // fixture 已有 plugins/
+	rel, err := svc.Scaffold("plugin", "word-count", "")
+	if err != nil {
+		t.Fatalf("Scaffold plugin: %v", err)
+	}
+	if rel != "plugins/word-count/app/main.py" {
+		t.Fatalf("path = %q", rel)
+	}
+	for _, f := range []string{"app/__init__.py", "app/main.py", "requirements.txt"} {
+		if _, err := os.Stat(filepath.Join(home, "plugins/word-count", filepath.FromSlash(f))); err != nil {
+			t.Errorf("%s 未生成: %v", f, err)
+		}
+	}
+	if _, err := svc.Scaffold("plugin", "word-count", ""); !errors.Is(err, ErrExists) {
+		t.Errorf("重名应 ErrExists, got %v", err)
+	}
+	if _, err := svc.Scaffold("plugin", "Bad", ""); err == nil {
+		t.Error("非法名应报错")
+	} else {
+		var ie *ImportError
+		if !errors.As(err, &ie) || ie.Status != 400 {
+			t.Errorf("非法名应 ImportError/400, got %v", err)
+		}
+	}
+	if _, err := svc.Scaffold("plugin", "x", "groot"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("plugin 携带 agent 应 ErrInvalid, got %v", err)
+	}
+}
+
+// TestScaffold_PluginRequiresInit 验证 plugins/ 目录不存在时提示先初始化。
+func TestScaffold_PluginRequiresInit(t *testing.T) {
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, "agents/groot"), 0o755)
+	svc, _ := NewService(home)
+	if _, err := svc.Scaffold("plugin", "web-search", ""); !errors.Is(err, ErrPluginsNotInitialized) {
+		t.Errorf("got %v", err)
 	}
 }
 

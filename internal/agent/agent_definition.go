@@ -54,6 +54,13 @@ func parseAgentDefinition(raw []byte) (AgentDefinition, error) {
 	return def, nil
 }
 
+// ValidateDefinition 校验一份 agent.md 的原始内容：必须有合法 frontmatter，description 非空。
+// 供导入流程校验 Agent 定义。
+func ValidateDefinition(raw []byte) error {
+	_, err := parseAgentDefinition(raw)
+	return err
+}
+
 // parseMainAgentDefinition 供 groot 使用，总是返回可用定义。
 // 无 frontmatter、frontmatter 未闭合或 YAML 非法时整个文件作为 Instruction、
 // 其余字段取省略值；后两种情况同时返回非 nil 的 error 供记日志。

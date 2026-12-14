@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+func TestValidateDefinition(t *testing.T) {
+	if err := ValidateDefinition([]byte("---\ndescription: d\n---\nbody")); err != nil {
+		t.Errorf("合法定义不应报错: %v", err)
+	}
+	if err := ValidateDefinition([]byte("")); err == nil {
+		t.Error("空定义应报错")
+	}
+	if err := ValidateDefinition([]byte("---\ndescription: \"\"\n---\n")); err == nil {
+		t.Error("空 description 应报错")
+	}
+}
+
 func TestParseAgentDefinition_ThreeStatesOfAgents(t *testing.T) {
 	omitted, err := parseAgentDefinition([]byte("---\ndescription: 出行规划\nmodel: gpt-x\n---\n你是出行规划助手\n"))
 	if err != nil {

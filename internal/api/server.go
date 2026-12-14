@@ -141,7 +141,7 @@ func NewServer(
 	logsH := handler.NewLogsHandler(cfg.Logging)
 
 	// 文件面板：home 目录解析失败时禁用该功能（不影响其他路由）
-	filesH, err := handler.NewFilesHandler(homeDir)
+	filesH, err := handler.NewFilesHandler(homeDir, log)
 	if err != nil {
 		log.Info("文件面板初始化失败，已禁用", zap.Error(err))
 		filesH = nil

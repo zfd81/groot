@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"mime/multipart"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -14,6 +16,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
 	"github.com/zfd81/groot/internal/api/errbody"
+	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/plugin"
 	"github.com/zfd81/groot/internal/webfiles"
 )
 
@@ -21,7 +25,7 @@ import (
 func newFilesHandlerForTest(t *testing.T) (*FilesHandler, string) {
 	t.Helper()
 	home := t.TempDir()
-	for _, p := range []string{"agents/groot/skills/demo", "agents/groot/mcp", "logs"} {
+	for _, p := range []string{"agents/groot/skills/demo", "agents/groot/mcp", "logs", "plugins/web_search/app"} {
 		if err := os.MkdirAll(filepath.Join(home, p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -35,7 +39,7 @@ func newFilesHandlerForTest(t *testing.T) (*FilesHandler, string) {
 	if err := os.WriteFile(filepath.Join(home, "groot.db"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewFilesHandler(home)
+	h, err := NewFilesHandler(home, logger.NewNop())
 	if err != nil {
 		t.Fatalf("NewFilesHandler: %v", err)
 	}
@@ -258,7 +262,7 @@ func TestFilesHandler_DeleteAgent(t *testing.T) {
 		}
 	}
 
-	for _, p := range []string{"agents/groot", "agents/Groot", "agents/groot/agent.md", "agents/groot/mcp", "agents/bot/skills"} {
+	for _, p := range []string{"agents/groot", "agents/Groot", "agents/groot/agent.md", "agents/bot/agent.md", "agents/groot/mcp", "agents/bot/skills"} {
 		rc := deleteCtx("path=" + p)
 		h.Delete(context.Background(), rc)
 		assertEnvelopeError(t, rc, 403, errbody.TypePermission, errbody.CodeInsufficientPermissions)
@@ -278,6 +282,27 @@ func TestFilesHandler_DeleteAgent(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "agents/groot/skills/demo")); err != nil {
 		t.Errorf("默认 Agent 的内容不应受影响: %v", err)
 	}
+}
+
+// TestFilesHandler_DeletePlugin 验证插件目录整体递归删除（200），而 plugins 根 403。
+func TestFilesHandler_DeletePlugin(t *testing.T) {
+	h, home := newFilesHandlerForTest(t)
+	if err := os.WriteFile(filepath.Join(home, "plugins", "web_search", "app", "main.py"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rc := deleteCtx("path=plugins/web_search")
+	h.Delete(context.Background(), rc)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("delete plugin status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	if _, err := os.Lstat(filepath.Join(home, "plugins", "web_search")); !os.IsNotExist(err) {
+		t.Errorf("插件目录应被整体删除, got %v", err)
+	}
+
+	rc = deleteCtx("path=plugins")
+	h.Delete(context.Background(), rc)
+	assertEnvelopeError(t, rc, 403, errbody.TypePermission, errbody.CodeInsufficientPermissions)
 }
 
 // TestFilesHandler_Rename 验证改名成功、受保护条目 403、非法 Agent 名 400 与目标已存在冲突。
@@ -381,23 +406,29 @@ func TestFilesHandler_Upload(t *testing.T) {
 	// relpath 接线：这是目录上传在 Upload 端的唯一新逻辑（表单字段透传给
 	// UploadTarget）。键名打错时回退分支会静默接管、退化成平铺文件名，
 	// 所以这条用例必须走真实的 multipart 字段，锁住键名与透传两件事。
-	rc = multipartRelpathCtx(t, true, "agents/groot/mcp", "A/sub/note.md", "note.md", "nested")
+	// 多段 relpath 只在 plugins/<name> 下允许。
+	rc = multipartRelpathCtx(t, true, "plugins/web_search", "A/sub/note.md", "note.md", "nested")
 	h.Upload(context.Background(), rc)
 	if rc.Response.StatusCode() != 200 {
 		t.Fatalf("relpath 上传 status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
 	}
-	data, err = os.ReadFile(filepath.Join(home, "agents", "groot", "mcp", "A", "sub", "note.md"))
+	data, err = os.ReadFile(filepath.Join(home, "plugins", "web_search", "A", "sub", "note.md"))
 	if err != nil || string(data) != "nested" {
-		t.Errorf("relpath 内容未落到 agents/groot/mcp/A/sub/note.md: %q err=%v", data, err)
+		t.Errorf("relpath 内容未落到 plugins/web_search/A/sub/note.md: %q err=%v", data, err)
 	}
 
-	// relpath 带绝对路径：首段空串不过 validName，整体 400 且不建目录
-	rc = multipartRelpathCtx(t, true, "agents/groot/mcp", "/etc/passwd", "passwd", "x")
+	// relpath 带绝对路径：首段空串不过 validFileName，整体 400 且不建目录
+	rc = multipartRelpathCtx(t, true, "plugins/web_search", "/etc/passwd", "passwd", "x")
 	h.Upload(context.Background(), rc)
 	assertEnvelopeError(t, rc, 400, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
-	if _, err := os.Lstat(filepath.Join(home, "agents", "groot", "mcp", "etc")); !os.IsNotExist(err) {
-		t.Errorf("非法 relpath 不应建出 agents/groot/mcp/etc, got %v", err)
+	if _, err := os.Lstat(filepath.Join(home, "plugins", "web_search", "etc")); !os.IsNotExist(err) {
+		t.Errorf("非法 relpath 不应建出 plugins/web_search/etc, got %v", err)
 	}
+
+	// agents 下的结构性目录（skills/）不接受任何上传
+	rc = multipartCtx(t, true, "agents/groot/skills", "x.txt", "data")
+	h.Upload(context.Background(), rc)
+	assertEnvelopeError(t, rc, 403, errbody.TypePermission, errbody.CodeInsufficientPermissions)
 }
 
 // TestFilesHandler_Download 验证下载成功响应头与 body、目录返回 404。
@@ -426,17 +457,17 @@ func TestFilesHandler_Download(t *testing.T) {
 func TestFilesHandler_UploadPrepare(t *testing.T) {
 	h, home := newFilesHandlerForTest(t)
 
-	rc := jsonCtx(consts.MethodPost, `{"path":"agents/groot/skills","name":"uploaded-dir"}`)
+	rc := jsonCtx(consts.MethodPost, `{"path":"plugins/web_search","name":"uploaded-dir"}`)
 	h.UploadPrepare(context.Background(), rc)
 	if rc.Response.StatusCode() != 200 {
 		t.Fatalf("prepare status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
 	}
-	if info, err := os.Stat(filepath.Join(home, "agents", "groot", "skills", "uploaded-dir")); err != nil || !info.IsDir() {
+	if info, err := os.Stat(filepath.Join(home, "plugins", "web_search", "uploaded-dir")); err != nil || !info.IsDir() {
 		t.Fatalf("目录未被创建: err=%v", err)
 	}
 
 	// 重名 → 409，前端据此终止整批上传
-	rc = jsonCtx(consts.MethodPost, `{"path":"agents/groot/skills","name":"uploaded-dir"}`)
+	rc = jsonCtx(consts.MethodPost, `{"path":"plugins/web_search","name":"uploaded-dir"}`)
 	h.UploadPrepare(context.Background(), rc)
 	assertEnvelopeError(t, rc, 409, errbody.TypeInvalidRequest, "exists")
 
@@ -452,8 +483,13 @@ func TestFilesHandler_UploadPrepare(t *testing.T) {
 		t.Errorf("根目录不应残留 x, got %v", err)
 	}
 
+	// agents 下的结构性目录同样不接受目录上传
+	rc = jsonCtx(consts.MethodPost, `{"path":"agents/groot/skills","name":"x"}`)
+	h.UploadPrepare(context.Background(), rc)
+	assertEnvelopeError(t, rc, 403, errbody.TypePermission, errbody.CodeInsufficientPermissions)
+
 	for _, name := range []string{"../evil", ".hidden", ""} {
-		body, _ := json.Marshal(map[string]string{"path": "agents/groot/skills", "name": name})
+		body, _ := json.Marshal(map[string]string{"path": "plugins/web_search", "name": name})
 		rc = jsonCtx(consts.MethodPost, string(body))
 		h.UploadPrepare(context.Background(), rc)
 		assertEnvelopeError(t, rc, 400, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
@@ -504,5 +540,347 @@ func TestFilesHandler_ScaffoldForAgent(t *testing.T) {
 		rc = jsonCtx(consts.MethodPost, body)
 		h.Scaffold(context.Background(), rc)
 		assertEnvelopeError(t, rc, 400, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
+	}
+}
+
+// importCtx 构造导入上下文：files 的键是未编码的相对路径，按 url.PathEscape
+// 编码成表单字段名，与 handler 的解码方式对齐。
+func importCtx(t *testing.T, kind, agent string, files map[string]string) *app.RequestContext {
+	t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if kind != "" {
+		if err := w.WriteField("kind", kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if agent != "" {
+		if err := w.WriteField("agent", agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		fw, err := w.CreateFormFile(url.PathEscape(p), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write([]byte(files[p])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rc := app.NewContext(0)
+	rc.Request.Header.SetMethod(consts.MethodPost)
+	rc.Request.Header.SetContentTypeBytes([]byte(w.FormDataContentType()))
+	rc.Request.Header.SetContentLength(buf.Len())
+	rc.Request.SetBody(buf.Bytes())
+	return rc
+}
+
+// TestFilesHandler_Import 验证导入成功响应与落盘，以及无文件、非法类型、
+// 目标已存在、缺 SKILL.md、plugins 未初始化的错误映射。
+func TestFilesHandler_Import(t *testing.T) {
+	h, home := newFilesHandlerForTest(t)
+
+	skill := map[string]string{
+		"my-skill/SKILL.md":       "---\nname: my-skill\ndescription: \"\"\n---\n",
+		"my-skill/scripts/run.py": "print(1)\n",
+	}
+	rc := importCtx(t, "skill", "groot", skill)
+	h.Import(context.Background(), rc)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("import status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	var resp struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Path != "agents/groot/skills/my-skill" {
+		t.Errorf("import path = %q", resp.Path)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, "agents", "groot", "skills", "my-skill", "SKILL.md")); err != nil || string(data) != skill["my-skill/SKILL.md"] {
+		t.Errorf("SKILL.md 未落盘: %q err=%v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, "agents", "groot", "skills", "my-skill", "scripts", "run.py")); err != nil || string(data) != skill["my-skill/scripts/run.py"] {
+		t.Errorf("scripts/run.py 未落盘: %q err=%v", data, err)
+	}
+
+	// 无文件 → 400 invalid_request
+	rc = importCtx(t, "skill", "groot", nil)
+	h.Import(context.Background(), rc)
+	assertEnvelopeError(t, rc, 400, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
+
+	// 非法 kind → 400 invalid_request
+	rc = importCtx(t, "bogus", "", map[string]string{"x/SKILL.md": "---\nname: x\n---\n"})
+	h.Import(context.Background(), rc)
+	assertEnvelopeError(t, rc, 400, errbody.TypeInvalidRequest, errbody.CodeInvalidRequest)
+
+	// 目标已存在 → 409 exists
+	rc = importCtx(t, "skill", "groot", skill)
+	h.Import(context.Background(), rc)
+	assertEnvelopeError(t, rc, 409, errbody.TypeInvalidRequest, "exists")
+
+	// 缺 SKILL.md → 400，message 保留具体原因
+	rc = importCtx(t, "skill", "groot", map[string]string{"broken/readme.md": "x"})
+	h.Import(context.Background(), rc)
+	if got := rc.Response.StatusCode(); got != 400 {
+		t.Fatalf("status = %d, want 400; body=%s", got, rc.Response.Body())
+	}
+	if msg := envelopeOf(t, rc).Error.Message; !strings.Contains(msg, "SKILL.md") {
+		t.Errorf("message = %q, want 含 SKILL.md", msg)
+	}
+
+	// plugins 未初始化 → 400 plugins_not_initialized
+	if err := os.RemoveAll(filepath.Join(home, "plugins")); err != nil {
+		t.Fatal(err)
+	}
+	rc = importCtx(t, "plugin", "", map[string]string{
+		"word-count/app/__init__.py":  "",
+		"word-count/app/main.py":      "print(1)\n",
+		"word-count/requirements.txt": "",
+	})
+	h.Import(context.Background(), rc)
+	assertEnvelopeError(t, rc, 400, errbody.TypeInvalidRequest, "plugins_not_initialized")
+}
+
+// TestFilesHandler_ScaffoldPlugin 验证通过 scaffold 接口新建 Plugin。
+func TestFilesHandler_ScaffoldPlugin(t *testing.T) {
+	h, home := newFilesHandlerForTest(t)
+
+	rc := jsonCtx(consts.MethodPost, `{"kind":"plugin","name":"word-count"}`)
+	h.Scaffold(context.Background(), rc)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("scaffold plugin status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	var resp struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(rc.Response.Body(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Path != "plugins/word-count/app/main.py" {
+		t.Errorf("scaffold plugin path = %q", resp.Path)
+	}
+	if _, err := os.Stat(filepath.Join(home, "plugins", "word-count", "app", "main.py")); err != nil {
+		t.Errorf("插件未生成: %v", err)
+	}
+}
+
+// TestFilesHandler_RenamePluginMigratesPermission 验证插件目录改名后
+// plugins/plugin.yaml 中的权限键同步迁移。
+func TestFilesHandler_RenamePluginMigratesPermission(t *testing.T) {
+	h, home := newFilesHandlerForTest(t)
+	cfgPath := filepath.Join(home, "plugins", "plugin.yaml")
+	if err := os.WriteFile(cfgPath, []byte("permission:\n  web_search: chat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rc := jsonCtx(consts.MethodPost, `{"from":"plugins/web_search","to":"plugins/web-search"}`)
+	h.Rename(context.Background(), rc)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("rename status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	if info, err := os.Stat(filepath.Join(home, "plugins", "web-search")); err != nil || !info.IsDir() {
+		t.Fatalf("插件目录未改名: err=%v", err)
+	}
+	cfg, err := plugin.LoadGlobalConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("读取 plugin.yaml: %v", err)
+	}
+	if got := cfg.Permission["web-search"]; got != "chat" {
+		t.Errorf("permission[web-search] = %q, want chat; all=%v", got, cfg.Permission)
+	}
+	if _, ok := cfg.Permission["web_search"]; ok {
+		t.Errorf("旧权限键 web_search 应已迁移: %v", cfg.Permission)
+	}
+}
+
+// TestFilesHandler_DeletePluginRemovesPermission 验证插件目录删除后
+// plugins/plugin.yaml 中的权限键同步移除。
+func TestFilesHandler_DeletePluginRemovesPermission(t *testing.T) {
+	h, home := newFilesHandlerForTest(t)
+	cfgPath := filepath.Join(home, "plugins", "plugin.yaml")
+	if err := os.WriteFile(cfgPath, []byte("permission:\n  web_search: chat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rc := deleteCtx("path=plugins/web_search")
+	h.Delete(context.Background(), rc)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("delete status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	if _, err := os.Lstat(filepath.Join(home, "plugins", "web_search")); !os.IsNotExist(err) {
+		t.Fatalf("插件目录未删除: %v", err)
+	}
+	cfg, err := plugin.LoadGlobalConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("读取 plugin.yaml: %v", err)
+	}
+	if _, ok := cfg.Permission["web_search"]; ok {
+		t.Errorf("权限键 web_search 应已移除: %v", cfg.Permission)
+	}
+}
+
+// TestFilesHandler_RenamePluginMigratesPermissionNormalizedPaths 验证非规范请求路径
+// （尾随 "/"、"./"、反斜杠）仍能迁移权限键：handler 按规范化路径判定插件目录与新旧名称。
+func TestFilesHandler_RenamePluginMigratesPermissionNormalizedPaths(t *testing.T) {
+	cases := []struct {
+		name string
+		from string
+		to   string
+	}{
+		{"尾随斜杠", "plugins/web_search/", "plugins/web-search/"},
+		{"from 含点段", "plugins/./web_search", "plugins/web-search"},
+		{"to 含点段", "plugins/web_search", "plugins/web-search/."},
+		{"反斜杠", `plugins\web_search`, "plugins/web-search"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, home := newFilesHandlerForTest(t)
+			cfgPath := filepath.Join(home, "plugins", "plugin.yaml")
+			if err := os.WriteFile(cfgPath, []byte("permission:\n  web_search: chat\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(map[string]string{"from": tc.from, "to": tc.to})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc := jsonCtx(consts.MethodPost, string(body))
+			h.Rename(context.Background(), rc)
+			if rc.Response.StatusCode() != 200 {
+				t.Fatalf("rename status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+			}
+			if info, err := os.Stat(filepath.Join(home, "plugins", "web-search")); err != nil || !info.IsDir() {
+				t.Fatalf("插件目录未改名: err=%v", err)
+			}
+			cfg, err := plugin.LoadGlobalConfig(cfgPath)
+			if err != nil {
+				t.Fatalf("读取 plugin.yaml: %v", err)
+			}
+			if got := cfg.Permission["web-search"]; got != "chat" {
+				t.Errorf("permission[web-search] = %q, want chat; all=%v", got, cfg.Permission)
+			}
+			if _, ok := cfg.Permission["web_search"]; ok {
+				t.Errorf("旧权限键 web_search 应已迁移: %v", cfg.Permission)
+			}
+		})
+	}
+}
+
+// TestFilesHandler_RenamePluginMigratesPermissionCaseVariant 验证首段大小写变体
+// （Plugins/web_search）同样能迁移权限键。仅在大小写不敏感的文件系统上可执行。
+func TestFilesHandler_RenamePluginMigratesPermissionCaseVariant(t *testing.T) {
+	h, home := newFilesHandlerForTest(t)
+	if _, err := os.Stat(filepath.Join(home, "Plugins", "web_search")); err != nil {
+		t.Skipf("文件系统区分大小写，跳过大小写变体用例: %v", err)
+	}
+	cfgPath := filepath.Join(home, "plugins", "plugin.yaml")
+	if err := os.WriteFile(cfgPath, []byte("permission:\n  web_search: chat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]string{"from": "Plugins/web_search", "to": "Plugins/web-search"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := jsonCtx(consts.MethodPost, string(body))
+	h.Rename(context.Background(), rc)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("rename status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	cfg, err := plugin.LoadGlobalConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("读取 plugin.yaml: %v", err)
+	}
+	if got := cfg.Permission["web-search"]; got != "chat" {
+		t.Errorf("permission[web-search] = %q, want chat; all=%v", got, cfg.Permission)
+	}
+	if _, ok := cfg.Permission["web_search"]; ok {
+		t.Errorf("旧权限键 web_search 应已迁移: %v", cfg.Permission)
+	}
+}
+
+// TestFilesHandler_DeletePluginRemovesPermissionNormalizedPaths 验证非规范请求路径
+// （尾随 "/"、"./"、反斜杠）仍能移除权限键。
+func TestFilesHandler_DeletePluginRemovesPermissionNormalizedPaths(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+	}{
+		{"尾随斜杠", "plugins/web_search/"},
+		{"点段", "plugins/./web_search"},
+		{"反斜杠", `plugins\web_search`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, home := newFilesHandlerForTest(t)
+			cfgPath := filepath.Join(home, "plugins", "plugin.yaml")
+			if err := os.WriteFile(cfgPath, []byte("permission:\n  web_search: chat\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rc := deleteCtx("path=" + url.QueryEscape(tc.path))
+			h.Delete(context.Background(), rc)
+			if rc.Response.StatusCode() != 200 {
+				t.Fatalf("delete status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+			}
+			if _, err := os.Lstat(filepath.Join(home, "plugins", "web_search")); !os.IsNotExist(err) {
+				t.Fatalf("插件目录未删除: %v", err)
+			}
+			cfg, err := plugin.LoadGlobalConfig(cfgPath)
+			if err != nil {
+				t.Fatalf("读取 plugin.yaml: %v", err)
+			}
+			if _, ok := cfg.Permission["web_search"]; ok {
+				t.Errorf("权限键 web_search 应已移除: %v", cfg.Permission)
+			}
+		})
+	}
+}
+
+// TestFilesHandler_RenamePluginMalformedPermissionConfig 验证 plugin.yaml
+// 损坏时改名仍然成功，权限配置保持不变（只记日志）。
+func TestFilesHandler_RenamePluginMalformedPermissionConfig(t *testing.T) {
+	h, home := newFilesHandlerForTest(t)
+	cfgPath := filepath.Join(home, "plugins", "plugin.yaml")
+	malformed := []byte("permission: [")
+	if err := os.WriteFile(cfgPath, malformed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rc := jsonCtx(consts.MethodPost, `{"from":"plugins/web_search","to":"plugins/web-search"}`)
+	h.Rename(context.Background(), rc)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("rename status = %d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	if info, err := os.Stat(filepath.Join(home, "plugins", "web-search")); err != nil || !info.IsDir() {
+		t.Fatalf("插件目录未改名: err=%v", err)
+	}
+	if data, err := os.ReadFile(cfgPath); err != nil || !bytes.Equal(data, malformed) {
+		t.Errorf("损坏的 plugin.yaml 不应被改写: %q err=%v", data, err)
+	}
+}
+
+// TestFilesHandler_DeleteSkillRecursive 验证含 SKILL.md 的技能目录一次删除成功。
+func TestFilesHandler_DeleteSkillRecursive(t *testing.T) {
+	h, home := newFilesHandlerForTest(t)
+	manifest := filepath.Join(home, "agents", "groot", "skills", "demo", "SKILL.md")
+	if err := os.WriteFile(manifest, []byte("---\nname: demo\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rc := deleteCtx("path=agents/groot/skills/demo")
+	h.Delete(context.Background(), rc)
+	if rc.Response.StatusCode() != 200 {
+		t.Fatalf("status=%d body=%s", rc.Response.StatusCode(), rc.Response.Body())
+	}
+	if _, err := os.Stat(filepath.Join(home, "agents", "groot", "skills", "demo")); !os.IsNotExist(err) {
+		t.Errorf("技能目录未删除: %v", err)
 	}
 }

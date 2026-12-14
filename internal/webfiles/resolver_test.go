@@ -104,20 +104,61 @@ func TestResolver_ReadOnly(t *testing.T) {
 	}
 }
 
-// TestResolver_CanUpload 验证 home 内的子目录允许上传，home 根不允许。
-func TestResolver_CanUpload(t *testing.T) {
+// TestResolver_Hidden_PluginInfrastructure 验证插件基础设施目录与导入临时目录对外不可见。
+func TestResolver_Hidden_PluginInfrastructure(t *testing.T) {
 	r, _ := newResolverForTest(t)
-	for _, dir := range []string{
-		"agents", "logs", "api", "exports",
-		"agents/groot", "agents/groot/mcp", "agents/groot/skills/my-skill/scripts",
-		"agents/weather", "agents/weather/skills/get-weather",
-	} {
-		if !r.CanUpload(dir) {
-			t.Errorf("CanUpload(%q) = false, want true", dir)
+	hidden := []string{
+		"plugins/.sdk", "plugins/.SDK/x", "plugins/.venv/bin/python",
+		"plugins/_template/app/main.py", "agents/.groot-import-abc/x",
+		"plugins/.groot-import-xyz/a.py",
+	}
+	for _, n := range hidden {
+		if !r.Hidden(n) {
+			t.Errorf("Hidden(%q) = false, want true", n)
 		}
 	}
-	if r.CanUpload("") {
-		t.Error(`CanUpload("") = true, want false（根下条目面板删不掉）`)
+	visible := []string{"plugins", "plugins/web_search", "plugins/web_search/app", "agents", "plugins/.sdkx"}
+	for _, n := range visible {
+		if r.Hidden(n) {
+			t.Errorf("Hidden(%q) = true, want false", n)
+		}
+	}
+}
+
+// TestResolver_CanUploadFile 验证文件上传的基准目录规则：
+// agents 下的结构性目录与 plugins 根不可作为文件上传目标。
+func TestResolver_CanUploadFile(t *testing.T) {
+	r, _ := newResolverForTest(t)
+	allowed := []string{
+		"agents/groot/mcp", "agents/groot/skills/my-skill",
+		"agents/groot/skills/my-skill/scripts", "plugins/web_search",
+		"plugins/web_search/app", "logs",
+	}
+	for _, n := range allowed {
+		if !r.CanUploadFile(n) {
+			t.Errorf("CanUploadFile(%q) = false, want true", n)
+		}
+	}
+	denied := []string{"", "agents", "agents/groot", "agents/groot/skills", "plugins", "plugins/.sdk"}
+	for _, n := range denied {
+		if r.CanUploadFile(n) {
+			t.Errorf("CanUploadFile(%q) = true, want false", n)
+		}
+	}
+}
+
+// TestResolver_CanUploadDir 验证目录上传只允许落在 plugins/<name> 之下。
+func TestResolver_CanUploadDir(t *testing.T) {
+	r, _ := newResolverForTest(t)
+	for _, n := range []string{"plugins/web_search", "plugins/web_search/app"} {
+		if !r.CanUploadDir(n) {
+			t.Errorf("CanUploadDir(%q) = false, want true", n)
+		}
+	}
+	for _, n := range []string{"", "agents", "agents/groot", "agents/groot/mcp", "agents/groot/skills/my-skill", "plugins", "plugins/.venv", "logs"} {
+		if r.CanUploadDir(n) {
+			t.Errorf("CanUploadDir(%q) = true, want false", n)
+		}
 	}
 }
 
@@ -152,16 +193,6 @@ func TestResolver_Normalize_SpecialNames(t *testing.T) {
 	for _, in := range []string{"mcp/a:b.json", "skills/x/name.", "skills/x/name "} {
 		if _, err := Normalize(in); !errors.Is(err, ErrNotFound) {
 			t.Errorf("Normalize(%q) 应返回 ErrNotFound, got %v", in, err)
-		}
-	}
-}
-
-// TestResolver_CanUpload_Defensive 验证未归一化输入被防御性拒绝。
-func TestResolver_CanUpload_Defensive(t *testing.T) {
-	r, _ := newResolverForTest(t)
-	for _, dir := range []string{"skills/../mcp", "./skills"} {
-		if r.CanUpload(dir) {
-			t.Errorf("CanUpload(%q) 应为 false", dir)
 		}
 	}
 }

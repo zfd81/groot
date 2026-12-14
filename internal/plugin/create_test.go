@@ -8,6 +8,21 @@ import (
 	"testing"
 )
 
+func TestValidPluginName(t *testing.T) {
+	valid := []string{"web-search", "a1", "word_count", "9-lives"}
+	for _, name := range valid {
+		if !ValidPluginName(name) {
+			t.Errorf("ValidPluginName(%q) = false, want true", name)
+		}
+	}
+	invalid := []string{"Web", "_x", ".x", "healthz", "a/b", "", "-word", "word count", "插件"}
+	for _, name := range invalid {
+		if ValidPluginName(name) {
+			t.Errorf("ValidPluginName(%q) = true, want false", name)
+		}
+	}
+}
+
 func TestValidateNewPluginName(t *testing.T) {
 	root := t.TempDir()
 	mkFiles(t, root, "asr-router", "app/__init__.py", "app/main.py", "requirements.txt")

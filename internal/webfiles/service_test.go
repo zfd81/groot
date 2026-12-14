@@ -27,6 +27,10 @@ func newServiceForTest(t *testing.T) (*Service, string) {
 	mustMkdir("agents/groot/skills/my-skill")
 	mustMkdir("agents/groot/mcp")
 	mustMkdir("logs")
+	mustMkdir("plugins/web_search/app")
+	mustMkdir("plugins/.venv/bin")
+	mustMkdir("plugins/_template/app")
+	mustWrite("plugins/plugin.yaml", "")
 	mustWrite("agents/groot/agent.md", "# memo\n")
 	mustWrite("bootstrap.yaml", "server:\n")
 	mustWrite("config.yaml", "server:\n  port: 8080\n")
@@ -77,6 +81,26 @@ func TestService_List_Root(t *testing.T) {
 		wantRO := e.Name == "bootstrap.yaml" || e.Name == "config.yaml" || e.Name == "env.yaml"
 		if e.Readonly != wantRO {
 			t.Errorf("%s readonly = %v, want %v", e.Name, e.Readonly, wantRO)
+		}
+	}
+}
+
+// TestService_List_HidesPluginInfrastructure 验证插件目录列表不暴露 SDK、虚拟环境、
+// 模板与导入临时目录，只保留插件本体。
+func TestService_List_HidesPluginInfrastructure(t *testing.T) {
+	svc, _ := newServiceForTest(t)
+	entries, err := svc.List("plugins")
+	if err != nil {
+		t.Fatalf("List(plugins): %v", err)
+	}
+	names := entryNames(entries)
+	want := []string{"web_search", "plugin.yaml"}
+	if len(names) != len(want) {
+		t.Fatalf("List(plugins) = %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Errorf("List(plugins) = %v, want %v", names, want)
 		}
 	}
 }
@@ -217,6 +241,16 @@ func TestService_Rename(t *testing.T) {
 	if err := svc.Rename("note2.md", "env.yaml"); !errors.Is(err, ErrReadOnly) {
 		t.Errorf("改名为只读文件名应 ErrReadOnly, got %v", err)
 	}
+	// 新名字按"文件系统合法名称"校验：下划线开头合法，隐藏名仍拒绝
+	if err := svc.Rename("note2.md", "_note.md"); err != nil {
+		t.Errorf("改名为下划线开头应成功, got %v", err)
+	}
+	if err := svc.Rename("_note.md", "note2.md"); err != nil {
+		t.Errorf("改回 note2.md: %v", err)
+	}
+	if err := svc.Rename("note2.md", ".hidden"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("改名为隐藏名应 ErrInvalid, got %v", err)
+	}
 	if err := svc.Rename("note2.md", "logs/note2.md"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("跨目录改名应 ErrInvalid, got %v", err)
 	}
@@ -228,7 +262,7 @@ func TestService_Rename(t *testing.T) {
 	}
 }
 
-// TestService_Delete 验证删除文件、空子目录、一级目录拒绝、非空目录拒绝、只读拒绝。
+// TestService_Delete 验证删除文件、空子目录、一级目录拒绝、技能目录递归删除、只读拒绝。
 func TestService_Delete(t *testing.T) {
 	svc, home := newServiceForTest(t)
 
@@ -250,10 +284,11 @@ func TestService_Delete(t *testing.T) {
 	if err := svc.Delete("agents/groot/skills/my-skill/tmp"); err != nil {
 		t.Fatalf("Delete empty subdir: %v", err)
 	}
-	// 非空的 skill 目录拒绝
-	if err := svc.Delete("agents/groot/skills/my-skill"); !errors.Is(err, ErrNotEmpty) {
-		t.Errorf("删非空目录应 ErrNotEmpty, got %v", err)
+	// 含 SKILL.md 的 skill 目录整体递归删除
+	if err := svc.Delete("agents/groot/skills/my-skill"); err != nil {
+		t.Fatalf("Delete skill dir: %v", err)
 	}
+	mustNotExist(t, home, "agents/groot/skills/my-skill")
 	if err := svc.Delete("config.yaml"); !errors.Is(err, ErrReadOnly) {
 		t.Errorf("删只读文件应 ErrReadOnly, got %v", err)
 	}
@@ -273,9 +308,15 @@ func TestService_UploadTarget(t *testing.T) {
 	svc, _ := newServiceForTest(t)
 
 	// home 根不在列表里：根目录不接受上传（见 TestService_UploadRootForbidden）。
-	for _, dir := range []string{"agents/groot/mcp", "agents/groot/skills", "agents/groot/skills/my-skill", "logs"} {
+	for _, dir := range []string{"agents/groot/mcp", "agents/groot/skills/my-skill", "plugins/web_search", "logs"} {
 		if _, err := svc.UploadTarget(dir, "server.json", 100); err != nil {
 			t.Errorf("目录 %q 上传应允许, got %v", dir, err)
+		}
+	}
+	// agents 下的结构性目录与 plugins 根不接受文件上传。
+	for _, dir := range []string{"agents", "agents/groot", "agents/groot/skills", "plugins"} {
+		if _, err := svc.UploadTarget(dir, "server.json", 100); !errors.Is(err, ErrForbidden) {
+			t.Errorf("结构性目录 %q 上传应 ErrForbidden, got %v", dir, err)
 		}
 	}
 	if _, err := svc.UploadTarget("nope", "x.txt", 100); !errors.Is(err, ErrNotFound) {
@@ -348,23 +389,69 @@ func TestService_SymlinkAlias(t *testing.T) {
 func TestService_Mkdir(t *testing.T) {
 	svc, home := newServiceForTest(t)
 
-	if err := svc.Mkdir("agents/groot/mcp", "bundle"); err != nil {
+	if err := svc.Mkdir("plugins/web_search", "bundle"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
-	info, err := os.Stat(filepath.Join(home, "agents", "groot", "mcp", "bundle"))
+	info, err := os.Stat(filepath.Join(home, "plugins", "web_search", "bundle"))
 	if err != nil || !info.IsDir() {
-		t.Fatalf("mcp/bundle 应是目录, got %+v, %v", info, err)
+		t.Fatalf("plugins/web_search/bundle 应是目录, got %+v, %v", info, err)
 	}
 
-	if err := svc.Mkdir("agents/groot/mcp", "bundle"); !errors.Is(err, ErrExists) {
+	if err := svc.Mkdir("plugins/web_search", "bundle"); !errors.Is(err, ErrExists) {
 		t.Errorf("重复建目录应 ErrExists, got %v", err)
+	}
+	if err := svc.Mkdir("agents/groot/mcp", "bundle"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("agents 下不允许目录上传, 应 ErrForbidden, got %v", err)
 	}
 	if err := svc.Mkdir("nope", "bundle"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("父目录不存在应 ErrNotFound, got %v", err)
 	}
-	for _, name := range []string{"../evil", ".hidden", "", strings.Repeat("a", 65)} {
-		if err := svc.Mkdir("agents/groot/mcp", name); !errors.Is(err, ErrInvalid) {
+	for _, name := range []string{"../evil", ".hidden", "", "a/b", "a:b", strings.Repeat("a", 256)} {
+		if err := svc.Mkdir("plugins/web_search", name); !errors.Is(err, ErrInvalid) {
 			t.Errorf("非法名 %q 应 ErrInvalid, got %v", name, err)
+		}
+	}
+	// 下划线开头（Python 包目录、__pycache__ 等）是合法目录名
+	if err := svc.Mkdir("plugins/web_search", "_bundle"); err != nil {
+		t.Errorf("Mkdir _bundle: %v", err)
+	}
+}
+
+// TestService_UploadTarget_FileName 验证上传路径段按"文件系统合法名称"校验，
+// 而不是创建 skill/mcp/agent 的标识符规则：下划线开头（__init__.py、__pycache__）、
+// 数字开头、Unicode 与常见代码文件名都必须放行。
+// 回归：目录上传 web_search 时在 app/__init__.py 处返回 400「参数非法」而中断。
+func TestService_UploadTarget_FileName(t *testing.T) {
+	svc, _ := newServiceForTest(t)
+
+	valid := []string{
+		"web_search/app/__init__.py",
+		"web_search/app/__pycache__/main.cpython-315.pyc",
+		"web_search/_private.py",
+		"web_search/2026-notes.md",
+		"web_search/说明文档.md",
+		"web_search/foo+bar@2x.png",
+		"web_search/x" + strings.Repeat("a", 200) + ".py",
+	}
+	for _, relpath := range valid {
+		if _, err := svc.UploadTarget("plugins/web_search", relpath, 1); err != nil {
+			t.Errorf("合法文件名 %q 应允许, got %v", relpath, err)
+		}
+	}
+
+	invalid := []string{
+		"web_search/.hidden.py", // 以 "." 开头
+		"web_search/a/../b.py",  // ".." 段
+		"web_search/a/./b.py",   // "." 段
+		`web_search/a\b.py`,     // 反斜杠会被 Normalize 当作分隔符，必须先拒绝
+		"web_search/a:b.py",     // NTFS ADS
+		"web_search/a?.py",      // Windows 保留字符
+		"web_search/a|b.py",
+		"web_search/" + strings.Repeat("a", 256), // 超过单段字节上限
+	}
+	for _, relpath := range invalid {
+		if _, err := svc.UploadTarget("plugins/web_search", relpath, 1); !errors.Is(err, ErrInvalid) {
+			t.Errorf("非法文件名 %q 应 ErrInvalid, got %v", relpath, err)
 		}
 	}
 }
@@ -398,16 +485,20 @@ func TestService_UploadTarget_RelPath(t *testing.T) {
 		t.Fatalf("单段上传 = %q, %v", got, err)
 	}
 
-	got, err = svc.UploadTarget("agents/groot/mcp", "A/sub/note.md", 1)
-	if err != nil || got != filepath.Join(home, "agents", "groot", "mcp", "A", "sub", "note.md") {
+	// 多段 relpath 只在 plugins/<name> 下允许（目录上传）。
+	got, err = svc.UploadTarget("plugins/web_search", "A/sub/note.md", 1)
+	if err != nil || got != filepath.Join(home, "plugins", "web_search", "A", "sub", "note.md") {
 		t.Fatalf("多段上传 = %q, %v", got, err)
 	}
-	if info, err := os.Stat(filepath.Join(home, "agents", "groot", "mcp", "A", "sub")); err != nil || !info.IsDir() {
-		t.Errorf("中间目录 mcp/A/sub 应已创建, got %+v, %v", info, err)
+	if info, err := os.Stat(filepath.Join(home, "plugins", "web_search", "A", "sub")); err != nil || !info.IsDir() {
+		t.Errorf("中间目录 plugins/web_search/A/sub 应已创建, got %+v, %v", info, err)
+	}
+	if _, err := svc.UploadTarget("agents/groot/mcp", "A/sub/note.md", 1); !errors.Is(err, ErrForbidden) {
+		t.Errorf("多段上传到 agents 下应 ErrForbidden, got %v", err)
 	}
 
 	for _, rel := range []string{"A/../x.md", "A/.hidden/x.md", "../x.md", ""} {
-		if _, err := svc.UploadTarget("agents/groot/mcp", rel, 1); !errors.Is(err, ErrInvalid) {
+		if _, err := svc.UploadTarget("plugins/web_search", rel, 1); !errors.Is(err, ErrInvalid) {
 			t.Errorf("非法 relpath %q 应 ErrInvalid, got %v", rel, err)
 		}
 	}
@@ -422,17 +513,17 @@ func TestService_UploadTarget_RelPath(t *testing.T) {
 	if _, err := svc.UploadTarget("agents/groot/skills/my-skill", "SKILL.md", 1); !errors.Is(err, ErrExists) {
 		t.Errorf("目标已存在应 ErrExists, got %v", err)
 	}
-	if _, err := svc.UploadTarget("agents/groot/mcp", "A/big.bin", MaxUploadSize+1); !errors.Is(err, ErrTooLarge) {
+	if _, err := svc.UploadTarget("plugins/web_search", "A/big.bin", MaxUploadSize+1); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("超限应 ErrTooLarge, got %v", err)
 	}
 
 	// 中间段命中已存在的普通文件：Resolve 的 fail-closed 逻辑先拦下（EvalSymlinks
 	// 报 ENOTDIR 而非 NotExist），返回 ErrNotFound —— 语义上"该目录不存在"，
 	// 且不会走到 MkdirAll。
-	if err := os.WriteFile(filepath.Join(home, "agents", "groot", "mcp", "afile.md"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(home, "plugins", "web_search", "afile.md"), []byte("x"), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if _, err := svc.UploadTarget("agents/groot/mcp", "afile.md/x.md", 1); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.UploadTarget("plugins/web_search", "afile.md/x.md", 1); !errors.Is(err, ErrNotFound) {
 		t.Errorf("中间段是文件应 ErrNotFound, got %v", err)
 	}
 }
@@ -466,6 +557,26 @@ func mustNotExist(t *testing.T, home, rel string) {
 	t.Helper()
 	if _, err := os.Lstat(filepath.Join(home, filepath.FromSlash(rel))); !os.IsNotExist(err) {
 		t.Errorf("%s 应已不存在, got %v", rel, err)
+	}
+}
+
+// mustWriteFile 在 home 下写入一个文件，自动创建其父目录。
+func mustWriteFile(t *testing.T, home, rel, content string) {
+	t.Helper()
+	p := filepath.Join(home, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mustMkdirAll 在 home 下创建目录（含父目录）。
+func mustMkdirAll(t *testing.T, home, rel string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(rel)), 0o755); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -564,27 +675,67 @@ func TestDelete_AgentMcpAndSkillsDirForbidden(t *testing.T) {
 	}
 }
 
-// TestDelete_NonGrootAgentMdAllowed 验证非 groot Agent 的定义文件可以删除，
-// 且只删除该文件。
-func TestDelete_NonGrootAgentMdAllowed(t *testing.T) {
+// TestDelete_AnyAgentDefinitionForbidden 验证任一 Agent 的定义文件都不可删除，
+// 不只是默认 Agent 的 agent.md。
+func TestDelete_AnyAgentDefinitionForbidden(t *testing.T) {
 	svc, home := newServiceForTest(t)
 	mustAgent(t, home, "a")
-	if err := svc.Delete("agents/a/agent.md"); err != nil {
-		t.Fatalf("Delete(agents/a/agent.md): %v", err)
+	if err := svc.Delete("agents/a/agent.md"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("非默认 Agent 的 agent.md 删除应 ErrForbidden, got %v", err)
 	}
-	mustNotExist(t, home, "agents/a/agent.md")
-	mustExist(t, home, "agents/a/mcp/x.json")
-	mustExist(t, home, "agents/a/skills/s/SKILL.md")
+	mustExist(t, home, "agents/a/agent.md")
 }
 
-// TestDelete_OtherNonEmptyDirStillRejected 验证递归删除只对 agents/<name> 开放：
-// 其余非空目录一律 ErrNotEmpty，内容原样保留。
+// TestDelete_PluginDirRecursive 验证插件目录可整体递归删除，而 plugins 根仍不可删。
+func TestDelete_PluginDirRecursive(t *testing.T) {
+	svc, home := newServiceForTest(t)
+	if err := os.MkdirAll(filepath.Join(home, "plugins/web_search/app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "plugins/web_search/app/main.py"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete("plugins/web_search"); err != nil {
+		t.Fatalf("Delete plugin: %v", err)
+	}
+	mustNotExist(t, home, "plugins/web_search")
+	if err := svc.Delete("plugins"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("plugins 根删除应 ErrForbidden, got %v", err)
+	}
+}
+
+// TestRename_Plugin 验证插件目录改名：新名字须符合插件名规则，
+// 已有插件名（含 -/_ 归一化后相同）视为冲突，源插件自身不计入冲突。
+func TestRename_Plugin(t *testing.T) {
+	svc, home := newServiceForTest(t)
+	os.MkdirAll(filepath.Join(home, "plugins/foo-bar"), 0o755)
+	if err := svc.Rename("plugins/foo-bar", "plugins/Foo"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("非法插件名应 ErrInvalid, got %v", err)
+	}
+	if err := svc.Rename("plugins/foo-bar", "plugins/foo_bar"); err != nil {
+		t.Errorf("仅 -/_ 互换的改名应允许, got %v", err)
+	}
+	if err := svc.Rename("plugins/foo_bar", "plugins/web_search"); !errors.Is(err, ErrExists) {
+		t.Errorf("与已有插件重名应 ErrExists, got %v", err)
+	}
+}
+
+// TestDelete_OtherNonEmptyDirStillRejected 验证递归删除只对 agents/<name>、
+// plugins/<name> 与含 SKILL.md 的 skills/<name> 开放：其余非空目录一律 ErrNotEmpty，
+// 内容原样保留。
 func TestDelete_OtherNonEmptyDirStillRejected(t *testing.T) {
 	svc, home := newServiceForTest(t)
 	mustAgent(t, home, "a")
-	// 两段但首段不是 agents 的目录；首段仅大小写不同的目录
+	// 把 mustAgent 建出的 skills/s 变成无 SKILL.md 的普通非空目录。
+	if err := os.Remove(filepath.Join(home, "agents", "a", "skills", "s", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "agents", "a", "skills", "s", "notes.md"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 两段但首段不是 agents/plugins 的目录；首段仅大小写不同的目录
 	// （大小写不敏感的文件系统上后者落在 agents/x 内）。
-	for _, f := range []string{"plugins/p/main.py", "Agents/x/agent.md", "agents/a/notes/deep/n.md"} {
+	for _, f := range []string{"Agents/x/agent.md", "agents/a/notes/deep/n.md"} {
 		p := filepath.Join(home, filepath.FromSlash(f))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -598,7 +749,6 @@ func TestDelete_OtherNonEmptyDirStillRejected(t *testing.T) {
 		"agents/a/skills/s",
 		"agents/a/notes",
 		"agents/a/notes/deep",
-		"plugins/p",
 		"Agents/x",
 	} {
 		if err := svc.Delete(p); !errors.Is(err, ErrNotEmpty) {
@@ -606,9 +756,8 @@ func TestDelete_OtherNonEmptyDirStillRejected(t *testing.T) {
 		}
 	}
 	for _, f := range []string{
-		"agents/a/skills/s/SKILL.md",
+		"agents/a/skills/s/notes.md",
 		"agents/a/notes/deep/n.md",
-		"plugins/p/main.py",
 		"Agents/x/agent.md",
 	} {
 		mustExist(t, home, f)
@@ -1065,4 +1214,95 @@ func TestDeleteRename_OrdinaryFileStillWorks(t *testing.T) {
 		t.Fatalf("Delete(alias/logs/b2.log): %v", err)
 	}
 	mustNotExist(t, home, "logs/b2.log")
+}
+
+// TestDelete_SkillDirRecursive 验证含 SKILL.md 的技能目录可整体递归删除。
+func TestDelete_SkillDirRecursive(t *testing.T) {
+	svc, home := newServiceForTest(t)
+	mustWriteFile(t, home, "agents/groot/skills/groot-skill/SKILL.md", "---\nname: groot-skill\n---\n")
+	mustWriteFile(t, home, "agents/groot/skills/groot-skill/scripts/a.py", "x")
+	mustAgent(t, home, "a")
+	mustWriteFile(t, home, "agents/a/skills/s/SKILL.md", "---\nname: s\n---\n")
+	mustWriteFile(t, home, "agents/a/skills/s/scripts/a.py", "x")
+	for _, p := range []string{"agents/groot/skills/groot-skill", "agents/a/skills/s"} {
+		if err := svc.Delete(p); err != nil {
+			t.Fatalf("Delete(%s): %v", p, err)
+		}
+		mustNotExist(t, home, p)
+	}
+}
+
+// TestDelete_SkillWithoutManifestNotRecursive 验证无 SKILL.md 的非空技能目录仍被拒绝。
+func TestDelete_SkillWithoutManifestNotRecursive(t *testing.T) {
+	svc, home := newServiceForTest(t)
+	mustAgent(t, home, "a")
+	mustWriteFile(t, home, "agents/a/skills/plain/notes.md", "x")
+	if err := svc.Delete("agents/a/skills/plain"); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("无 SKILL.md 的非空目录应 ErrNotEmpty, got %v", err)
+	}
+	mustExist(t, home, "agents/a/skills/plain/notes.md")
+}
+
+// TestDelete_SkillManifestDirNotRecursive 验证 SKILL.md 为目录时不算技能清单，仍拒绝非空目录。
+func TestDelete_SkillManifestDirNotRecursive(t *testing.T) {
+	svc, home := newServiceForTest(t)
+	mustAgent(t, home, "a")
+	// mustAgent 已建出同名文件，先移除，再用同名目录占位。
+	if err := os.Remove(filepath.Join(home, "agents", "a", "skills", "s", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	mustMkdirAll(t, home, "agents/a/skills/s/SKILL.md")
+	mustWriteFile(t, home, "agents/a/skills/s/notes.md", "x")
+	if err := svc.Delete("agents/a/skills/s"); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("SKILL.md 为目录时应 ErrNotEmpty, got %v", err)
+	}
+	mustExist(t, home, "agents/a/skills/s/notes.md")
+	mustExist(t, home, "agents/a/skills/s/SKILL.md")
+}
+
+// TestDelete_SkillManifestSymlinkNotRecursive 验证 SKILL.md 是指向常规文件的符号链接时
+// 不算技能清单：非空技能目录返回 ErrNotEmpty，目录与链接都保留。
+func TestDelete_SkillManifestSymlinkNotRecursive(t *testing.T) {
+	svc, home := newServiceForTest(t)
+	mustAgent(t, home, "a")
+	manifest := filepath.Join(home, "agents", "a", "skills", "s", "SKILL.md")
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, home, "manifest-target.md", "---\nname: s\n---\n")
+	mustWriteFile(t, home, "agents/a/skills/s/notes.md", "x")
+	if err := os.Symlink(filepath.Join(home, "manifest-target.md"), manifest); err != nil {
+		t.Skipf("无法创建符号链接: %v", err)
+	}
+	if err := svc.Delete("agents/a/skills/s"); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("SKILL.md 为符号链接时应 ErrNotEmpty, got %v", err)
+	}
+	mustExist(t, home, "agents/a/skills/s/SKILL.md")
+	mustExist(t, home, "agents/a/skills/s/notes.md")
+}
+
+// TestDelete_SkillViaAliasNotRecursive 验证经目录别名访问技能目录时不递归删除：
+// alias → agents 时，alias/a/skills/s 只按普通目录判定，真实技能内容保留。
+func TestDelete_SkillViaAliasNotRecursive(t *testing.T) {
+	svc, home := newServiceForTest(t)
+	mustAgent(t, home, "a")
+	if err := os.Symlink(filepath.Join(home, "agents"), filepath.Join(home, "alias")); err != nil {
+		t.Skipf("无法创建符号链接: %v", err)
+	}
+	if err := svc.Delete("alias/a/skills/s"); !errors.Is(err, ErrNotEmpty) {
+		t.Errorf("经别名删技能目录应 ErrNotEmpty, got %v", err)
+	}
+	mustExist(t, home, "agents/a/skills/s/SKILL.md")
+}
+
+// TestDelete_NestedSkillManifestNotRecursive 验证只有 agents/<agent>/skills/<skill>
+// 这一层获得递归删除；更深一层即使含 SKILL.md，非空时仍返回 ErrNotEmpty。
+func TestDelete_NestedSkillManifestNotRecursive(t *testing.T) {
+	svc, home := newServiceForTest(t)
+	mustAgent(t, home, "a")
+	mustWriteFile(t, home, "agents/a/skills/s/sub/SKILL.md", "---\nname: sub\n---\n")
+	if err := svc.Delete("agents/a/skills/s/sub"); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("五段路径应 ErrNotEmpty, got %v", err)
+	}
+	mustExist(t, home, "agents/a/skills/s/sub/SKILL.md")
 }

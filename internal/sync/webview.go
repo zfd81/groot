@@ -10,12 +10,16 @@ import (
 // needsRestart 判断一条差异记录在拉取后是否需要重启服务才生效。
 // p 以 "/" 分段,status 为 "A" / "M" / "D"。
 //
+//   - plugins/<name> 及其下任何路径:需要重启(插件代码与配置在启动时加载)
 //   - agents/<name>/mcp 及其下任何路径:需要重启
 //   - agents/<name>/agent.md:任何状态都需要重启(定义在启动时加载)
 //   - agents/<name>(整个目录作为一条记录):需要重启
 //   - 其余(含 agents/<name>/skills/...):不需要
 func needsRestart(p, status string) bool {
 	parts := strings.Split(p, "/")
+	if len(parts) >= 2 && parts[0] == pluginsDir {
+		return true
+	}
 	if len(parts) < 2 || parts[0] != agentdir.AgentsDir {
 		return false
 	}

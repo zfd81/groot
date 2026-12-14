@@ -3,35 +3,64 @@ package handler
 import (
 	"context"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/common/utils"
+	"go.uber.org/zap"
 
 	"github.com/zfd81/groot/internal/api/errbody"
+	"github.com/zfd81/groot/internal/logger"
+	"github.com/zfd81/groot/internal/plugin"
 	"github.com/zfd81/groot/internal/webfiles"
 )
 
 // FilesHandler 文件面板的 HTTP 绑定层；安全与业务规则在 internal/webfiles。
 type FilesHandler struct {
 	svc *webfiles.Service
+	log *logger.Logger
 }
 
 // NewFilesHandler 构造 FilesHandler；homeDir 无法解析时返回错误（调用方决定降级）。
-func NewFilesHandler(homeDir string) (*FilesHandler, error) {
+func NewFilesHandler(homeDir string, log *logger.Logger) (*FilesHandler, error) {
 	svc, err := webfiles.NewService(homeDir)
 	if err != nil {
 		return nil, err
 	}
-	return &FilesHandler{svc: svc}, nil
+	if log == nil {
+		log = logger.NewNop()
+	}
+	return &FilesHandler{svc: svc, log: log}, nil
 }
 
 // writeFilesError 把 webfiles 错误映射为 OpenAI 错误信封。
 // 文件面板不在 OpenAI 标准内，未覆盖的细分错误保留原 code 字符串，
 // 只把 type 归一到对应的 HTTP 类。
 func writeFilesError(rc *app.RequestContext, err error) {
+	var importErr *webfiles.ImportError
+	if errors.As(err, &importErr) {
+		status := importErr.Status
+		if status <= 0 {
+			status = 400
+		}
+		typ := errbody.TypeInvalidRequest
+		if status == 403 {
+			typ = errbody.TypePermission
+		}
+		errbody.Write(rc, status, importErr.Reason, typ, "", importErr.Code)
+		return
+	}
+	if errors.Is(err, webfiles.ErrPluginsNotInitialized) {
+		errbody.Write(rc, 400, "插件目录不存在，请先运行 groot plugins init",
+			errbody.TypeInvalidRequest, "", "plugins_not_initialized")
+		return
+	}
 	switch {
 	case errors.Is(err, webfiles.ErrNotFound):
 		errbody.Write(rc, 404, "文件或目录不存在", errbody.TypeInvalidRequest, "", "not_found")
@@ -104,20 +133,60 @@ func (h *FilesHandler) Rename(ctx context.Context, rc *app.RequestContext) {
 		errbody.Write(rc, 400, "请求体解析失败", errbody.TypeInvalidRequest, "", errbody.CodeInvalidRequest)
 		return
 	}
+	// 权限键迁移只对插件目录生效。目录状态必须在改名之前读取：改名成功后
+	// req.From 已不存在，无法再判断源条目是否为目录。
+	// 权限键按规范化路径判定与写入：尾随 "/"、"./"、反斜杠与首段大小写变体
+	// 都指向同一插件目录，直接用原始请求串会跳过迁移或写出错误的键名。
+	normFrom, fromErr := webfiles.Normalize(req.From)
+	normTo, toErr := webfiles.Normalize(req.To)
+	oldPlugin, isPlugin := pluginDirName(normFrom)
+	migratePermission := fromErr == nil && toErr == nil && isPlugin && isDirAt(h.svc.Home(), normFrom)
 	if err := h.svc.Rename(req.From, req.To); err != nil {
 		writeFilesError(rc, err)
 		return
+	}
+	if migratePermission {
+		if err := plugin.MigratePermission(plugin.PluginsDir(h.svc.Home()), oldPlugin, path.Base(normTo)); err != nil {
+			h.log.Info("迁移插件权限键失败", zap.Error(err))
+		}
 	}
 	rc.JSON(200, utils.H{"status": "success"})
 }
 
 // Delete 处理 DELETE /web/files?path=
 func (h *FilesHandler) Delete(ctx context.Context, rc *app.RequestContext) {
-	if err := h.svc.Delete(rc.Query("path")); err != nil {
+	rel := rc.Query("path")
+	// 与 Rename 相同：目录状态在删除前读取，删除后原路径已不存在；
+	// 权限键按规范化路径判定（尾随 "/"、"./"、反斜杠与首段大小写变体）。
+	normRel, normErr := webfiles.Normalize(rel)
+	pluginName, isPlugin := pluginDirName(normRel)
+	removePermission := normErr == nil && isPlugin && isDirAt(h.svc.Home(), normRel)
+	if err := h.svc.Delete(rel); err != nil {
 		writeFilesError(rc, err)
 		return
 	}
+	if removePermission {
+		if err := plugin.RemovePermission(plugin.PluginsDir(h.svc.Home()), pluginName); err != nil {
+			h.log.Info("移除插件权限键失败", zap.Error(err))
+		}
+	}
 	rc.JSON(200, utils.H{"status": "success"})
+}
+
+// pluginDirName 判断 rel 是否恰为 plugins/<name>（两段），是则返回插件名。
+// 首段比较不区分大小写，与 Service 的路径判定（isPluginEntry）一致。
+func pluginDirName(rel string) (string, bool) {
+	segs := strings.Split(rel, "/")
+	if len(segs) != 2 || !strings.EqualFold(segs[0], "plugins") || segs[1] == "" {
+		return "", false
+	}
+	return segs[1], true
+}
+
+// isDirAt 报告 home 下的 rel 是否存在且为目录（跟随符号链接）。
+func isDirAt(home, rel string) bool {
+	info, err := os.Stat(filepath.Join(home, filepath.FromSlash(rel)))
+	return err == nil && info.IsDir()
 }
 
 // UploadPrepare 处理 POST /web/files/upload/prepare：为目录上传创建目标根目录。
@@ -194,6 +263,66 @@ func (h *FilesHandler) Download(ctx context.Context, rc *app.RequestContext) {
 	rc.SetContentType("application/octet-stream")
 	// f 由 hertz 在响应体读完后关闭（SetBodyStream 对 io.Closer 的约定），不能提前 Close
 	rc.SetBodyStream(f, int(info.Size()))
+}
+
+// Import 处理 POST /web/files/import：multipart 字段 kind、agent?，
+// 其余每个文件一个分部，字段名为相对路径经 url.PathEscape 编码后的字符串。
+func (h *FilesHandler) Import(ctx context.Context, rc *app.RequestContext) {
+	form, err := rc.MultipartForm()
+	if err != nil {
+		errbody.Write(rc, 400, "请求体解析失败", errbody.TypeInvalidRequest, "", errbody.CodeInvalidRequest)
+		return
+	}
+	defer form.RemoveAll()
+
+	kind := firstFormValue(form.Value["kind"])
+	agent := firstFormValue(form.Value["agent"])
+
+	// 字段名排序后构建，保证同一批文件的处理顺序稳定。
+	keys := make([]string, 0, len(form.File))
+	for key := range form.File {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	files := make([]webfiles.ImportFile, 0, len(form.File))
+	for _, key := range keys {
+		relpath, err := url.PathUnescape(key)
+		if err != nil {
+			errbody.Write(rc, 400, "文件路径解码失败", errbody.TypeInvalidRequest, "", errbody.CodeInvalidRequest)
+			return
+		}
+		for _, header := range form.File[key] {
+			// 重新绑定循环变量，避免闭包共享同一个 *multipart.FileHeader。
+			fh := header
+			files = append(files, webfiles.ImportFile{
+				RelPath: relpath,
+				Size:    fh.Size,
+				Open: func() (io.ReadCloser, error) {
+					return fh.Open()
+				},
+			})
+		}
+	}
+	if len(files) == 0 {
+		errbody.Write(rc, 400, "没有可导入的文件", errbody.TypeInvalidRequest, "", errbody.CodeInvalidRequest)
+		return
+	}
+
+	rel, err := h.svc.Import(kind, agent, files)
+	if err != nil {
+		writeFilesError(rc, err)
+		return
+	}
+	rc.JSON(200, utils.H{"status": "success", "path": rel})
+}
+
+// firstFormValue 返回表单字段值的第一项，缺失时返回空串。
+func firstFormValue(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
 }
 
 // Scaffold 处理 POST /web/files/scaffold：{kind, name, agent?}

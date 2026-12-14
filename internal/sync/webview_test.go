@@ -195,6 +195,17 @@ func TestBuildWebDiff_EmptyDiffIsInSync(t *testing.T) {
 	}
 }
 
+// TestNeedsRestart_Plugins 验证 plugins 下的任何差异都标记为重启生效,
+// 同时 Agent 的 Skill 路径仍然不需要重启。
+func TestNeedsRestart_Plugins(t *testing.T) {
+	if !needsRestart("plugins/web_search/app/main.py", "M") {
+		t.Error("plugin path should need restart")
+	}
+	if needsRestart("agents/groot/skills/s/SKILL.md", "M") {
+		t.Error("skill path should not need restart")
+	}
+}
+
 // TestNeedsRestart 覆盖重启判定的每条规则及其边界。
 func TestNeedsRestart(t *testing.T) {
 	tests := []struct {
