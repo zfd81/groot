@@ -365,10 +365,13 @@ watch(
 .pick-paths {
   flex: 1;
   min-width: 0;
+  box-sizing: border-box;
   min-height: 32px;
   max-height: 96px;
   overflow-y: auto;
-  padding: 5px 11px;
+  /* 与相邻 el-button 的 32px 高度对齐：32 - 2(border) - 8(padding) = 22px，
+     正好等于行高，单行文字垂直居中。 */
+  padding: 4px 11px;
   border: 1px solid var(--el-border-color);
   border-radius: var(--el-border-radius-base);
   background: var(--el-fill-color-blank);
