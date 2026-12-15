@@ -17,35 +17,48 @@ import (
 // Logger wraps zap.Logger with category support
 type Logger struct {
 	zap    *zap.Logger
+	raw    *zap.Logger
 	config config.LoggingConfig
+}
+
+// newSinks 根据配置一次性构建输出目标（stdout / 文件），
+// 供宿主级别 logger 与插件旁路 logger 共享，避免重复创建文件写入器。
+func newSinks(cfg config.LoggingConfig) []zapcore.WriteSyncer {
+	sinks := []zapcore.WriteSyncer{}
+
+	// stdout output
+	if contains(cfg.Output, "stdout") {
+		sinks = append(sinks, zapcore.AddSync(os.Stdout))
+	}
+
+	// file output
+	if contains(cfg.Output, "file") && cfg.File.Directory != "" {
+		sinks = append(sinks, zapcore.AddSync(getFileWriter(cfg.File)))
+	}
+
+	return sinks
+}
+
+// buildZap 使用共享的输出目标与给定最低级别构建 zap logger
+func buildZap(encoder zapcore.Encoder, sinks []zapcore.WriteSyncer, min zapcore.Level) *zap.Logger {
+	cores := make([]zapcore.Core, 0, len(sinks))
+	for _, sink := range sinks {
+		cores = append(cores, zapcore.NewCore(encoder, sink, min))
+	}
+	combined := zapcore.NewTee(cores...)
+
+	// AddCallerSkip(1) 跳过 Info/Debug/Warn/Error 等包装方法，
+	// 使 caller 字段指向真正的调用方而非本包内部
+	return zap.New(combined, zap.AddCaller(), zap.AddCallerSkip(1))
 }
 
 // New creates a new logger instance
 func New(cfg config.LoggingConfig) *Logger {
 	encoder := getEncoder(cfg)
-
-	// Build core with multiple outputs
-	cores := []zapcore.Core{}
-
-	// stdout output
-	if contains(cfg.Output, "stdout") {
-		core := zapcore.NewCore(encoder, zapcore.AddSync(os.Stdout), getLevel(cfg.Level))
-		cores = append(cores, core)
-	}
-
-	// file output
-	if contains(cfg.Output, "file") && cfg.File.Directory != "" {
-		fileWriter := getFileWriter(cfg.File)
-		core := zapcore.NewCore(encoder, zapcore.AddSync(fileWriter), getLevel(cfg.Level))
-		cores = append(cores, core)
-	}
-
-	combined := zapcore.NewTee(cores...)
-
+	sinks := newSinks(cfg)
 	return &Logger{
-		// AddCallerSkip(1) 跳过 Info/Debug/Warn/Error 等包装方法，
-		// 使 caller 字段指向真正的调用方而非本包内部
-		zap:    zap.New(combined, zap.AddCaller(), zap.AddCallerSkip(1)),
+		zap:    buildZap(encoder, sinks, getLevel(cfg.Level)),
+		raw:    buildZap(encoder, sinks, zapcore.DebugLevel),
 		config: cfg,
 	}
 }
@@ -195,10 +208,18 @@ func (l *Logger) Error(msg string, fields ...zap.Field) {
 	l.zap.Error(msg, fields...)
 }
 
+// LogPlugin 转发插件日志：只用于插件日志转发，不受宿主日志级别（logging.level）限制。
+func (l *Logger) LogPlugin(level zapcore.Level, msg string, fields ...zap.Field) {
+	if l.raw == nil {
+		return
+	}
+	l.raw.Log(level, msg, fields...)
+}
+
 // NewNop creates a no-op logger for testing
 // 无需配置 caller 选项：nop core 丢弃所有日志，caller 信息不会被编码输出
 func NewNop() *Logger {
-	return &Logger{zap: zap.NewNop()}
+	return &Logger{zap: zap.NewNop(), raw: zap.NewNop()}
 }
 
 // Sync flushes any buffered log entries
@@ -208,8 +229,13 @@ func (l *Logger) Sync() error {
 
 // With 派生携带固定字段的子 logger（如 session_id）
 func (l *Logger) With(fields ...zap.Field) *Logger {
+	raw := l.raw
+	if raw == nil {
+		raw = zap.NewNop()
+	}
 	return &Logger{
 		zap:    l.zap.With(fields...),
+		raw:    raw.With(fields...),
 		config: l.config,
 	}
 }
@@ -217,5 +243,6 @@ func (l *Logger) With(fields ...zap.Field) *Logger {
 // NewObserved 返回一个把日志记录到内存的 logger 及其观测器，供测试断言日志内容。
 func NewObserved() (*Logger, *observer.ObservedLogs) {
 	core, logs := observer.New(zapcore.DebugLevel)
-	return &Logger{zap: zap.New(core)}, logs
+	z := zap.New(core)
+	return &Logger{zap: z, raw: z}, logs
 }

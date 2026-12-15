@@ -95,7 +95,11 @@ func TestEnsureLayout_TemplateContent(t *testing.T) {
 		"# request_timeout: 120s\n" +
 		"# stop_timeout: 30s\n" +
 		"# permission:\n" +
-		"#   asr-router: chat\n"
+		"#   asr-router: chat\n" +
+		"# logging:\n" +
+		"#   level: info          # 所有插件默认日志级别：debug/info/warn/error；缺省跟随 bootstrap.yaml 的 logging.level\n" +
+		"#   plugins:             # 单插件覆盖，键为插件目录名\n" +
+		"#     asr-router: debug\n"
 	if got := read("plugin.yaml"); got != wantYAML {
 		t.Errorf("plugin.yaml = %q, want %q", got, wantYAML)
 	}
@@ -177,7 +181,14 @@ func TestTemplateMain(t *testing.T) {
 		t.Fatalf("读取模板 main.py 失败: %v", err)
 	}
 	content := string(data)
-	for _, want := range []string{"async def handle", "METHODS", "async def startup", "async def shutdown"} {
+	for _, want := range []string{
+		"async def handle",
+		"METHODS",
+		"async def startup",
+		"async def shutdown",
+		"from groot_plugin_sdk import get_logger",
+		"get_logger(__name__)",
+	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("模板 main.py 缺少 %q:\n%s", want, content)
 		}

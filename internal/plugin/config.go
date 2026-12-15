@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -23,6 +24,14 @@ type GlobalConfig struct {
 	RequestTimeout time.Duration     `yaml:"request_timeout"`
 	StopTimeout    time.Duration     `yaml:"stop_timeout"`
 	Permission     map[string]string `yaml:"permission"`
+	Logging        LoggingConfig     `yaml:"logging"`
+}
+
+// LoggingConfig 描述插件日志配置：默认级别与按插件覆盖的级别。
+// Level 为空表示继承宿主日志级别。
+type LoggingConfig struct {
+	Level   string            `yaml:"level"`
+	Plugins map[string]string `yaml:"plugins"`
 }
 
 // Plugin 描述一个被托管的 Python 插件。
@@ -40,6 +49,7 @@ func DefaultGlobalConfig() GlobalConfig {
 		RequestTimeout: DefaultRequestTimeout,
 		StopTimeout:    30 * time.Second,
 		Permission:     map[string]string{},
+		Logging:        LoggingConfig{Plugins: map[string]string{}},
 	}
 }
 
@@ -73,6 +83,25 @@ func LoadGlobalConfig(path string) (GlobalConfig, error) {
 	if cfg.Permission == nil {
 		cfg.Permission = map[string]string{}
 	}
+	// 同理，显式写出 `logging.plugins:` 且无值时恢复为非 nil 空 map。
+	if cfg.Logging.Plugins == nil {
+		cfg.Logging.Plugins = map[string]string{}
+	}
+
+	if cfg.Logging.Level != "" {
+		level, ok := normalizeLogLevel(cfg.Logging.Level)
+		if !ok {
+			return DefaultGlobalConfig(), fmt.Errorf("全局配置 %s 无效: logging.level 必须是 debug/info/warn/error 之一（warning 为 warn 的别名）, got %q", path, cfg.Logging.Level)
+		}
+		cfg.Logging.Level = level
+	}
+	for name, value := range cfg.Logging.Plugins {
+		level, ok := normalizeLogLevel(value)
+		if !ok {
+			return DefaultGlobalConfig(), fmt.Errorf("全局配置 %s 无效: logging.plugins.%s 必须是 debug/info/warn/error 之一（warning 为 warn 的别名）, got %q", path, name, value)
+		}
+		cfg.Logging.Plugins[name] = level
+	}
 
 	if cfg.StartupTimeout <= 0 {
 		return DefaultGlobalConfig(), fmt.Errorf("全局配置 %s 无效: startup_timeout 必须大于 0, got %v", path, cfg.StartupTimeout)
@@ -85,6 +114,23 @@ func LoadGlobalConfig(path string) (GlobalConfig, error) {
 	}
 
 	return cfg, nil
+}
+
+// normalizeLogLevel 将日志级别规范化为 debug/info/warn/error。
+// 大小写不敏感，warning 视为 warn；空值与未知值返回 ("", false)。
+func normalizeLogLevel(value string) (string, bool) {
+	switch strings.ToLower(value) {
+	case "debug":
+		return "debug", true
+	case "info":
+		return "info", true
+	case "warn", "warning":
+		return "warn", true
+	case "error":
+		return "error", true
+	default:
+		return "", false
+	}
 }
 
 var validPermissions = map[string]struct{}{

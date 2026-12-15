@@ -221,9 +221,9 @@ def handle(keyword: str = "") -> dict:
 二者的参数均为空，可以是同步函数或协程：
 
 ```python
-import logging
+from groot_plugin_sdk import get_logger
 
-log = logging.getLogger(__name__)
+log = get_logger(__name__)
 _resource = None
 
 
@@ -242,6 +242,75 @@ async def shutdown() -> None:
 `startup` 在进程启动的 lifespan 阶段按插件名顺序执行；所有插件的启动总时间受 `startup_timeout` 约束。某插件抛出异常只将该插件标记为失败，不会阻止其余插件启动。
 
 `shutdown` 按启动成功插件的逆序执行，应主动关闭文件、线程池、网络会话和模型后端。`shutdown` 抛错只记录日志。
+
+### 4.4 日志
+
+插件日志统一通过 SDK 的 `get_logger` 获取记录器：
+
+```python
+from groot_plugin_sdk import get_logger
+
+log = get_logger(__name__)
+```
+
+`get_logger` 返回标准库 `logging.Logger`，可正常使用 `debug`、`info`、`warning`/`warn`、`error`、`exception` 等方法。SDK 在进程启动时安装统一处理器：按生效级别过滤后，把每条日志写成单行结构化数据输出到 stdout，由宿主转发到 Groot 日志。
+
+- 不要自行 `logging.getLogger(...)`、配置根 logger、调用 `logging.basicConfig` 或添加 handler：SDK 已安装处理器，重复配置会导致重复输出或丢失插件归属。
+- 不要把业务日志直接 `print` 到 stdout；stdout 由 SDK 用于结构化日志与启动握手。
+- 级别取值为 `debug`、`info`、`warn`、`error`（`warning` 为 `warn` 的别名）。托管时由 `plugin.yaml` 的 `logging.level`（缺省跟随宿主 `logging.level`，最终回退 `info`）与 `logging.plugins.<插件目录名>` 覆盖决定生效级别；低于生效级别的日志在插件进程内丢弃，不会写入宿主日志。修改配置后重启生效。
+一个完整可运行的 `handle` 示例，含附加字段、`debug` 与异常日志：
+
+```python
+from fastapi import File, UploadFile
+
+from groot_plugin_sdk import get_logger
+
+log = get_logger(__name__)  # 模块级创建一次，日志自动归属本插件
+
+
+async def handle(file: UploadFile = File(...)) -> dict:
+    content = await file.read()
+    # extra 中的字段随日志转发到宿主的 plugin_fields
+    log.info("收到文件", extra={"file_name": file.filename, "size": len(content)})
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        # exception 会把当前异常堆栈追加到消息，作为一条日志转发
+        log.exception("文件不是 UTF-8 文本")
+        raise
+    lines = text.count("\n") + 1 if text else 0
+    log.debug("解码完成", extra={"lines": lines})
+    return {"file_name": file.filename, "bytes": len(content), "lines": lines}
+```
+
+`logging.LogRecord` 的任何属性都是保留名，`extra` 的键不能与它们冲突，否则标准库在写记录之前就抛出 `KeyError`（`Attempt to overwrite ... in LogRecord`）。常见保留名包括 `filename`、`module`、`name`、`levelname`、`args`、`message`、`asctime` 等；需要表达同样含义时换一个名字，例如用 `file_name` 代替 `filename`。以下划线开头的键会被忽略。
+
+- 已知取舍：`plugin_fields` 中的数字经 JSON 往返后为浮点，超过 2^53 的整数会损失精度；需要精确大整数时请以字符串形式传入。
+
+宿主日志条目带有 `plugin`（插件名）、`plugin_logger`（去掉 `groot_plugins.<模块>` 前缀后的记录器名，如 `app.main`）、`plugin_fields` 与 `plugin_pid`，可用 `groot tail` 查看。Web 会话日志面板按 `session_id` 过滤，插件日志不进入该面板。
+
+插件归属规则：
+
+- SDK 把 logger 名前缀 `groot_plugins.<插件目录名的下划线形式>` 映射到插件名，插件包内模块（如 `groot_plugins.word_count.app.main`）的日志自动归属该插件。
+- 请求处理与 `startup`/`shutdown` 期间 SDK 会设置当前插件上下文，第三方库直接通过 `logging.getLogger` 输出的日志也归属当前插件。
+- 新线程不会继承该上下文：请求结束后仍在运行的后台线程中，第三方库日志没有 `plugin` 字段，且只能按默认级别过滤。排查问题时应优先在请求链路内记录日志。
+
+开发模式（`launcher --dev`）不解析 `plugin.yaml`，级别与输出格式由环境变量决定：
+
+```bash
+GROOT_PLUGIN_LOG_LEVEL=debug \
+GROOT_PLUGIN_LOG_LEVELS='{"word-count":"debug"}' \
+GROOT_PLUGIN_LOG_FORMAT=json \
+PYTHONPATH="$SDK_DIR" .venv/bin/python -m groot_plugin_sdk.launcher --dev --only word-count
+```
+
+| 环境变量 | 说明 |
+|---|---|
+| `GROOT_PLUGIN_LOG_LEVEL` | 默认级别，缺省 `info` |
+| `GROOT_PLUGIN_LOG_LEVELS` | JSON 对象，插件名 → 级别，覆盖默认级别 |
+| `GROOT_PLUGIN_LOG_FORMAT` | 取值为 `json` 时输出 `GROOT_PLUGIN_LOG {...}` 结构化行；缺省为带时间戳的文本行 |
+
+Groot 托管时由宿主写入这三个变量（格式固定为 `json`），父进程残留的同名变量会被丢弃。dev 模式的设置只影响当前 dev 进程，不代表托管环境的配置。
 
 ## 五、请求参数与响应
 
@@ -482,11 +551,11 @@ groot plugins create debug-upload
 
 from __future__ import annotations
 
-import logging
-
 from fastapi import File, UploadFile
 
-log = logging.getLogger(__name__)
+from groot_plugin_sdk import get_logger
+
+log = get_logger(__name__)
 
 METHODS = ["POST"]
 
@@ -864,16 +933,15 @@ groot plugins create word-count
 
 from __future__ import annotations
 
-import logging
 import re
 from collections import Counter
 
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
-from groot_plugin_sdk import APIError, GrootIdentity, groot_identity
+from groot_plugin_sdk import APIError, GrootIdentity, get_logger, groot_identity
 
-log = logging.getLogger(__name__)
+log = get_logger(__name__)
 
 METHODS = ["POST"]
 _WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*")
@@ -1432,6 +1500,10 @@ startup_timeout: 180s
 request_timeout: 120s
 permission:
   word-count: chat
+logging:
+  level: info
+  plugins:
+    word-count: debug
 ```
 
 | 字段 | 默认 | 含义 |
@@ -1439,6 +1511,8 @@ permission:
 | `startup_timeout` | `180s` | 等待整个 Python 插件进程就绪的时间，覆盖全部插件 startup |
 | `request_timeout` | `120s` | 宿主等待插件进程返回响应头的上限；收到头之后不再是整体传输时长上限 |
 | `permission` | `{}` | 插件名 → 权限点，未声明为 `all` |
+| `logging.level` | 跟随宿主 `logging.level`，最终回退 `info` | 所有插件的默认日志级别：`debug`/`info`/`warn`/`error` |
+| `logging.plugins` | `{}` | 插件目录名 → 级别，覆盖默认级别 |
 
 修改后重启生效。该配置不是插件私有配置文件；插件业务配置应放在插件自己的文件/资源中，并明确由插件读取。
 
@@ -1519,7 +1593,7 @@ from .models import BusinessError
 - [ ] 业务错误使用 `APIError`；正常路径和失败路径都有测试。
 - [ ] 需要身份时使用 `groot_identity`，没有自行验签或信任客户端内部头。
 - [ ] 没有绑定端口、启动 uvicorn、操作 stdin 或实现 `/healthz`。
-- [ ] 没有修改进程级环境、根 logger、信号处理器或共享目录。
+- [ ] 业务日志使用 `get_logger`，不自行配置根 logger 或 `basicConfig`；没有修改进程级环境、信号处理器或共享目录。
 - [ ] 业务依赖写进本插件 requirements，可与其他共享 `.venv` 插件共存。
 - [ ] `plugin.yaml` 权限点与超时按需配置，没有不必要的 `all` 放宽。
 - [ ] dev 模式验证后，又通过真实 Groot 验证了鉴权、代理与客户端行为。

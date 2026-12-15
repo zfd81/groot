@@ -1,9 +1,13 @@
 package logger
 
 import (
+	"io"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/zfd81/groot/internal/config"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -201,6 +205,36 @@ func TestLogMCPHotReload(t *testing.T) {
 	log := New(cfg)
 
 	log.LogMCPHotReload("loaded", "test_mcp", "stdio", 3)
+}
+
+func TestLogger_LogPluginBypassesHostLevel(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("创建管道失败: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	old := os.Stdout
+	os.Stdout = w
+	t.Cleanup(func() { os.Stdout = old })
+
+	l := New(config.LoggingConfig{Level: "error", Format: "json", Output: []string{"stdout"}})
+	l.Info("宿主 info 应被过滤")
+	l.LogPlugin(zapcore.DebugLevel, "插件 debug 保留", zap.String("plugin", "word-count"))
+	// 管道/TTY 不支持 fsync，Sync 会返回 bad file descriptor；与既有测试一样忽略之
+	_ = l.Sync()
+	w.Close()
+
+	data, _ := io.ReadAll(r)
+	out := string(data)
+	if strings.Contains(out, "宿主 info 应被过滤") {
+		t.Errorf("宿主级别应过滤 info，输出: %s", out)
+	}
+	if !strings.Contains(out, "插件 debug 保留") || !strings.Contains(out, `"level":"debug"`) {
+		t.Errorf("插件 debug 未被旁路写出，输出: %s", out)
+	}
+	if !strings.Contains(out, `"plugin":"word-count"`) {
+		t.Errorf("插件字段丢失，输出: %s", out)
+	}
 }
 
 func TestRotatingWriter_Write(t *testing.T) {

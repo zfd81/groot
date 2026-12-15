@@ -35,6 +35,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import SDK_VERSION
 from .errors import APIError, error_envelope
+from .log import configure, current_plugin
 
 log = logging.getLogger(__name__)
 
@@ -113,9 +114,12 @@ def load_plugin(plugins_root: Path, name: str) -> LoadedPlugin:
     app_module = importlib.util.module_from_spec(spec)
     sys.modules[app_name] = app_module
     setattr(parent_module, "app", app_module)
-    spec.loader.exec_module(app_module)
-
-    main_module = importlib.import_module(f"{app_name}.main")
+    token = current_plugin.set(name)
+    try:
+        spec.loader.exec_module(app_module)
+        main_module = importlib.import_module(f"{app_name}.main")
+    finally:
+        current_plugin.reset(token)
     handle = getattr(main_module, "handle", None)
     if not callable(handle):
         raise ImportError(f"插件 {name} 的 app/main.py 未定义可调用对象 handle")
@@ -151,6 +155,8 @@ def _ready_gate(plugin: LoadedPlugin) -> Callable[[], Awaitable[None]]:
     """
 
     async def require_ready() -> None:
+        # 请求任务内设置即可：任务结束时上下文随之丢弃，无需复位。
+        current_plugin.set(plugin.name)
         if not plugin.ready:
             raise APIError(
                 503,
@@ -171,6 +177,7 @@ def _make_lifespan(
     async def lifespan(_app: FastAPI) -> Any:
         started: list[LoadedPlugin] = []
         for plugin in plugins:
+            token = current_plugin.set(plugin.name)
             try:
                 if plugin.startup is not None:
                     await maybe_await(plugin.startup())
@@ -178,6 +185,8 @@ def _make_lifespan(
                 results[plugin.name] = f"error: {exc}"
                 log.exception("插件 %s 启动失败", plugin.name)
                 continue
+            finally:
+                current_plugin.reset(token)
             plugin.ready = True
             results[plugin.name] = "ok"
             started.append(plugin)
@@ -188,10 +197,13 @@ def _make_lifespan(
             for plugin in reversed(started):
                 if plugin.shutdown is None:
                     continue
+                token = current_plugin.set(plugin.name)
                 try:
                     await maybe_await(plugin.shutdown())
                 except Exception:  # noqa: BLE001 - 停止失败只记日志
                     log.exception("插件 %s 停止失败", plugin.name)
+                finally:
+                    current_plugin.reset(token)
 
     return lifespan
 
@@ -391,20 +403,6 @@ def _configure_stdout() -> None:
         pass
 
 
-def _configure_logging() -> None:
-    """把根 logger 接到 stdout，级别取 GROOT_LOG_LEVEL，格式含记录器名。"""
-    level = getattr(logging, os.environ.get("GROOT_LOG_LEVEL", "INFO").upper(), logging.INFO)
-    if not isinstance(level, int):
-        level = logging.INFO
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    root = logging.getLogger()
-    for existing in list(root.handlers):
-        root.removeHandler(existing)
-    root.addHandler(handler)
-    root.setLevel(level)
-
-
 def _bind_socket() -> socket.socket:
     """绑定 127.0.0.1:0，端口由内核分配。"""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -467,8 +465,8 @@ def main() -> None:
     """进程入口：握手、构建应用、绑定环回端口、就绪上报并运行到退出。"""
     args = _parse_args()
     _configure_stdout()
-    _configure_logging()
     token, names = read_handshake(dev=args.dev, only=args.only)
+    configure(names)
     app, results = build_app(Path.cwd(), names, token)
 
     sock = _bind_socket()

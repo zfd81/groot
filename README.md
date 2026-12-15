@@ -2464,7 +2464,7 @@ Groot 可托管 Python 插件并对外代理。`groot plugins init` 在 `{GROOT_
 
 ```
 plugins/
-├── plugin.yaml                # 全局配置：启动/请求超时、插件权限点（全注释模板）
+├── plugin.yaml                # 全局配置：启动/请求超时、插件权限点、插件日志级别（全注释模板）
 ├── requirements.txt           # 基础依赖：fastapi、uvicorn、python-multipart（所有插件共用）
 ├── .sdk/                      # 运行时解压的 Python SDK（由 Groot 维护）
 ├── _template/                 # 手工复制用模板副本；groot plugins create 使用内嵌模板
@@ -2527,6 +2527,46 @@ pip install -r my-plugin/requirements.txt
 
 取消 `permission` 两行注释即把 `my-plugin` 归入 `chat` 权限点；未列出的插件使用 `all`。改动在重启后生效。
 `/web/health` 的 `checks.plugins` 报告插件整体状态（没有插件时为 `healthy`）。
+
+#### 配置插件日志
+
+`plugins/plugin.yaml` 的 `logging` 段控制插件日志级别：
+
+```yaml
+# logging:
+#   level: info          # 所有插件默认日志级别：debug/info/warn/error
+#   plugins:             # 单插件覆盖，键为插件目录名
+#     my-plugin: debug
+```
+
+- `logging.level`：所有插件的默认级别，取值为 `debug`、`info`、`warn`、`error`（`warning` 为 `warn` 的别名）。未配置时跟随 `~/.groot/bootstrap.yaml` 的 `logging.level`；两者都为空时使用 `info`。
+- `logging.plugins`：按插件覆盖级别，键是 `{GROOT_HOME}/plugins/` 下的插件目录名；未列出的插件使用默认级别。
+- 级别在插件进程启动时读取：低于生效级别的日志在插件进程内直接丢弃，不写入宿主日志。修改后重启生效。
+
+插件代码使用 SDK 的 `get_logger` 记录日志，不要配置根 logger 或调用 `logging.basicConfig`。下面是一个完整可运行的 `handle`：
+
+```python
+from fastapi import File, UploadFile
+
+from groot_plugin_sdk import get_logger
+
+log = get_logger(__name__)  # 模块级创建一次，日志自动归属本插件
+
+
+async def handle(file: UploadFile = File(...)) -> dict:
+    content = await file.read()
+    log.info("收到文件", extra={"file_name": file.filename, "size": len(content)})
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        log.exception("文件不是 UTF-8 文本")  # 自动附带当前异常堆栈
+        raise
+    lines = text.count("\n") + 1 if text else 0
+    log.debug("解码完成", extra={"lines": lines})
+    return {"file_name": file.filename, "bytes": len(content), "lines": lines}
+```
+
+`extra` 中的字段随日志一起转发；`log.exception` 把当前异常堆栈追加到消息。插件日志写入宿主日志文件，可用 `groot tail` 查看，日志条目带有 `plugin`（插件名）、`plugin_logger`（插件内 logger 名，如 `app.main`）、`plugin_fields`（`extra` 字段）与 `plugin_pid`。Web 会话日志面板按 `session_id` 过滤，插件日志不属于任何会话，因此不会显示在该面板中。
 
 ---
 

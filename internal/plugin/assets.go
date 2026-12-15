@@ -10,7 +10,7 @@ import (
 )
 
 // SDKVersion 是嵌入的 Python SDK 版本，就绪行中的 sdk 字段必须与之一致。
-const SDKVersion = "1.0.0"
+const SDKVersion = "1.1.0"
 
 // assets 是随二进制发布的 Python SDK 与 plugins init 模板。
 // 两棵目录树都含以下划线开头的路径（sdk 的 __init__.py、template 的 _template），

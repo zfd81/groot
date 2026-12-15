@@ -210,3 +210,58 @@ func TestLoadGlobalConfig_StopTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadGlobalConfig_Logging(t *testing.T) {
+	path := writeConfig(t, "logging:\n  level: DEBUG\n  plugins:\n    word-count: warning\n")
+	cfg, err := LoadGlobalConfig(path)
+	if err != nil {
+		t.Fatalf("合法配置不应报错: %v", err)
+	}
+	if cfg.Logging.Level != "debug" {
+		t.Errorf("Logging.Level = %q, want debug", cfg.Logging.Level)
+	}
+	if cfg.Logging.Plugins["word-count"] != "warn" {
+		t.Errorf("Logging.Plugins[word-count] = %q, want warn", cfg.Logging.Plugins["word-count"])
+	}
+}
+
+func TestLoadGlobalConfig_LoggingInvalidLevel(t *testing.T) {
+	path := writeConfig(t, "logging:\n  level: verbose\n")
+	cfg, err := LoadGlobalConfig(path)
+	if err == nil {
+		t.Fatal("非法级别应报错")
+	}
+	if !reflect.DeepEqual(cfg, DefaultGlobalConfig()) {
+		t.Errorf("非法配置应返回默认值, got %+v", cfg)
+	}
+}
+
+func TestLoadGlobalConfig_LoggingInvalidPluginLevel(t *testing.T) {
+	path := writeConfig(t, "logging:\n  plugins:\n    word-count: silent\n")
+	if _, err := LoadGlobalConfig(path); err == nil {
+		t.Fatal("非法单插件级别应报错")
+	}
+}
+
+func TestLoadGlobalConfig_LoggingDefaults(t *testing.T) {
+	cfg, err := LoadGlobalConfig(filepath.Join(t.TempDir(), "missing.yaml"))
+	if err != nil {
+		t.Fatalf("缺省配置不应报错: %v", err)
+	}
+	if cfg.Logging.Level != "" {
+		t.Errorf("Logging.Level = %q, want 空（继承宿主）", cfg.Logging.Level)
+	}
+	if cfg.Logging.Plugins == nil || len(cfg.Logging.Plugins) != 0 {
+		t.Errorf("Logging.Plugins = %#v, want 非 nil 空 map", cfg.Logging.Plugins)
+	}
+}
+
+func TestLoadGlobalConfig_LoggingNilPluginsMap(t *testing.T) {
+	cfg, err := LoadGlobalConfig(writeConfig(t, "logging:\n  plugins:\n"))
+	if err != nil {
+		t.Fatalf("显式空 plugins 不应报错: %v", err)
+	}
+	if cfg.Logging.Plugins == nil {
+		t.Error("Logging.Plugins 应为非 nil 空 map")
+	}
+}

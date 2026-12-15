@@ -489,11 +489,12 @@
 
 覆盖点：
 
-- 全局配置（`config_test.go`）：缺失文件用默认值；显式超时与权限；未知字段/非法时长报错；`ValidPermission` 集合；未知权限值原样保留由发现阶段回退
+- 全局配置（`config_test.go`）：缺失文件用默认值；显式超时与权限；未知字段/非法时长报错；`ValidPermission` 集合；未知权限值原样保留由发现阶段回退；插件日志配置（`TestLoadGlobalConfig_Logging`、`TestLoadGlobalConfig_LoggingInvalidLevel`、`TestLoadGlobalConfig_LoggingInvalidPluginLevel`、`TestLoadGlobalConfig_LoggingDefaults`、`TestLoadGlobalConfig_LoggingNilPluginsMap`）覆盖级别规范化（`DEBUG`→`debug`、`warning`→`warn`）、非法默认级别与非法单插件级别回退默认配置、缺省时 `logging.level` 为空且 `logging.plugins` 为非 nil 空 map、显式空 `plugins` 保持非 nil
 - 目录发现（`discover_test.go`）：有效插件；权限来自配置；缺少 `app/__init__.py` / `app/main.py` / `requirements.txt`；忽略 `.` / `_` 开头目录；`-`/`_` 换算重名；非法权限回退 `all`；非法命名；符号链接目录按目标识别；断链记为无效；`healthz` 为保留名称
 - 嵌入资源（`assets_test.go`）：`EnsureLayout` 创建与幂等、模板内容（基础依赖含 `python-multipart`）；`ExtractSDK` 解压与重复调用；SDK 根目录权限 0755；模板 `main.py` 契约；解压结果不含 `__pycache__` / `.pyc`
 - 虚拟环境（`venv_test.go`）：解释器已存在跳过；正常创建；`.venv` 损坏或解释器为目录；`--py` 指定后不回退（`TestEnsureVenv_ExplicitPythonNoFallback`）；版本查询失败、版本输出无法解析（各自独立用例，走默认探测路径）；`.venv` 路径是文件（在存在性检查阶段即报错）；无可用解释器与版本过低；候选回落；venv 创建失败；Windows `py -3` 候选；创建后解释器缺失；基础依赖安装成功/失败尾行；PipPath 平台差异；外部命令均带超时；Windows 删除目录提示用 `rmdir /s /q`
 - 子进程监督（`supervisor_test.go`）：就绪进入 `running`；握手令牌与插件清单；SDK 版本不一致；就绪超时；退避重启；健康运行后退避档位重置；连续快速失败后放弃；`stop` 关闭 stdin 并通过进程对象发送终止信号；不响应时升级 Kill；崩溃进程的 stderr 完整进入日志；超长日志行（含 >1MB）截断后管道继续读取；`readLines` 截断语义
+- 插件日志（`supervisor_test.go`、`manager_test.go`、`internal/logger/logger_test.go`）：`TestChildEnv_PluginLogging` 验证默认级别、按插件覆盖（JSON）与格式变量各出现一次且父进程同名变量被丢弃；`TestSupervisor_ForwardsPluginLog` 验证 `debug`/`warning`/`critical` 级别映射、`plugin`/`plugin_logger`/`plugin_fields`/`plugin_pid` 字段，非法 JSON 与普通 stdout 行按原文 info 转发；`TestSupervisor_OversizedPluginLogFallsBackToRaw` 验证超长结构化行按原文 info 转发；`TestSupervisor_EmptyPluginLogFallsBackToRaw` 验证 `null` 与 `{}` 等无有效内容的载荷按原文 info 转发；`TestManager_PluginLogLevelPropagation` 验证默认级别与单插件覆盖经监督器传入子进程环境；`TestLogger_LogPluginBypassesHostLevel` 验证宿主 error 级别下插件 debug 仍以 debug 旁路写出并带 `plugin` 字段
 - 反向代理（`proxy_test.go`）：方法/路径/查询/请求体转发；剥离伪造 `X-Groot-*`；逐跳头双向剔除（含 `Connection` 列出的额外头）；Web 用户回退；未就绪 503；上游错误 502；响应头超时 504；20MB 流式转发；multipart 流式；未知长度响应逐块透传；`Content-Length: 0` 流式体转为 `NoBody`；请求体上限 413；客户端取消（无正文与带正文）；302 不跟随重定向且原样透传
 - Manager 编排（`manager_test.go`）：启动前发现与权限解析；启动前状态；无效插件聚合；健康状态；无插件不拉起进程；`Stop`；SDK 安装失败（root 下 skip）；`permission` 中未识别插件名记录警告；状态 JSON 空数组；plugins 目录缺失或路径不是目录时的停用原因
 - 插件创建（`create_test.go`）：`ValidateNewPluginName` 覆盖合法名、空名、大写、前导 `-`/`_`、点、空格、斜杠、中文、保留名、精确重名、归一化（`-`/`_`）重名、无效目录占名；`CreatePlugin` 生成内容与内嵌模板逐字节一致（磁盘 `_template` 被篡改也不影响）、返回绝对路径、复核可被发现、普通文件占名报已存在、失败后无临时目录残留
@@ -1732,6 +1733,7 @@ API Key 为 JWT（HS256），元数据存数据库（`api_keys` 表），token �
 | `test_errors.py` | 错误信封字段；`param`/`code` 缺省为 `None` |
 | `test_identity.py` | 六个 `X-Groot-*` 头映射到身份字段；缺头为空串；FastAPI 依赖注入 |
 | `test_launcher.py` | 入口契约加载；路由注册；令牌校验与 `/healthz` 放行；`/healthz` 返回各插件就绪状态；身份依赖；`APIError` 与校验错误信封；单个插件启动失败隔离；路由注册失败隔离为 503；逆序 `shutdown`；405 信封；就绪行与生命线；非 UTF-8 stdout 仍上报就绪行；握手令牌与清单；导入失败 503 占位路由；`--dev` 扫描跳过保留名 `healthz` |
+| `test_log.py` | SDK 统一日志：JSON 行字段（`level`/`plugin`/`logger`/`message`/`fields`）；默认级别过滤与 `warning` 别名；单插件覆盖、非法覆盖跳过；非法默认级别回退 `info`；根级别取默认与覆盖级别的最小值；上下文变量归属第三方 logger；未归属记录省略 `plugin`；无附加字段省略 `fields`；`critical` 映射为 `critical`；异常堆栈单行附加；文本格式；重复 `configure` 不重复输出；未 `configure` 时按环境变量设级别且不安装处理器；启动器请求/startup/导入期归属 |
 | `test_py39_compat.py` | AST 静态检查：SDK 所有用 `X \| None` 注解的模块都带 `from __future__ import annotations`（3.9 兼容） |
 
 ---
@@ -1882,17 +1884,17 @@ focused 日志为 `tests/temp/final-fix-focused-{monitoring,api}.log`，其余�
 
 | 测试类型 | 测试类/函数数 | 测试文件数 |
 |---------|-------------|-----------|
-| Go 单元测试 | 1481 个函数 | 155 |
-| Python 系统测试 | 405 个测试函数 | 33 |
-| Python SDK 单元测试 | 23 个测试（pytest，2026-12-14 运行通过） | 4 |
+| Go 单元测试 | 1613 个函数 | 163 |
+| Python 系统测试 | 413 个测试函数 | 33 |
+| Python SDK 单元测试 | 40 个测试（pytest，2026-12-15 运行通过） | 5 |
 
-**总计**: 约 1909 个测试点覆盖核心功能（另有 26 个可执行前端监控测试与 7 个 Agent 卡片测试；上述 Go/Python 计数不含这些 TypeScript 用例）。
+**总计**: 约 2066 个测试点覆盖核心功能（另有 26 个可执行前端监控测试与 7 个 Agent 卡片测试；上述 Go/Python 计数不含这些 TypeScript 用例）。
 
 统计方法：
 
 - Go：`grep -rhE '^func Test[A-Za-z0-9_]*\(' --include='*_test.go' internal cmd pkg | wc -l` 得函数数，`find internal cmd pkg -name '*_test.go' | wc -l` 得文件数（子测试不单独计数）。
 - Python 系统测试：`grep -rhE '^\s*(async )?def test_' tests/python --include='*.py' --exclude-dir=.venv --exclude-dir=venv | wc -l` 得测试函数数（参数化用例按一个函数计，因此与 `pytest --collect-only` 的结果可能不同），`ls tests/python/test_*.py | wc -l` 得文件数。
-- Python SDK 单元测试：`tests/plugins/.venv/bin/pytest tests/plugins -v` 得 23 个测试全部通过，`ls tests/plugins/sdk/test_*.py | wc -l` 得文件数 4。
+- Python SDK 单元测试：`tests/plugins/.venv/bin/pytest tests/plugins -v` 得 40 个测试全部通过，`ls tests/plugins/sdk/test_*.py | wc -l` 得文件数 5。
 
 ---
 

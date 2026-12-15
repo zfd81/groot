@@ -4,3 +4,7 @@
 # stop_timeout: 30s
 # permission:
 #   asr-router: chat
+# logging:
+#   level: info          # 所有插件默认日志级别：debug/info/warn/error；缺省跟随 bootstrap.yaml 的 logging.level
+#   plugins:             # 单插件覆盖，键为插件目录名
+#     asr-router: debug

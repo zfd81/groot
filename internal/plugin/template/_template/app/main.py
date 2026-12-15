@@ -1,10 +1,10 @@
 """插件入口：handle 是本插件唯一的处理函数。"""
 
-import logging
-
 from fastapi import File, UploadFile
 
-log = logging.getLogger(__name__)  # 记录器名自带插件名
+from groot_plugin_sdk import get_logger
+
+log = get_logger(__name__)  # 记录器名自带插件名
 
 METHODS = ["POST"]  # 可选；接口接受的 HTTP 方法，缺省 ["POST"]
 

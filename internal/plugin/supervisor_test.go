@@ -13,12 +13,13 @@ import (
 	"time"
 
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/zfd81/groot/internal/logger"
 )
 
 const (
-	readyLine = `GROOT_PLUGIN_READY {"port":53124,"pid":123,"sdk":"1.0.0","plugins":{"a":"ok"}}`
+	readyLine = `GROOT_PLUGIN_READY {"port":53124,"pid":123,"sdk":"1.1.0","plugins":{"a":"ok"}}`
 	mismatch  = `GROOT_PLUGIN_READY {"port":53125,"pid":124,"sdk":"0.9.0","plugins":{"a":"ok"}}`
 )
 
@@ -215,6 +216,23 @@ func longLineThenReadyProcess(pid int, line string, length int) *fakeProcess {
 	return p
 }
 
+// linesThenReadyProcess 先写若干行 stdout，再写就绪行，随后保持运行。
+func linesThenReadyProcess(pid int, lines []string, ready string) *fakeProcess {
+	p := newFakeProcess(pid)
+	go func() {
+		for _, line := range lines {
+			_, _ = io.WriteString(p.stdoutW, line+"\n")
+		}
+		_, _ = io.WriteString(p.stdoutW, ready+"\n")
+		select {
+		case <-p.killCh:
+		case <-p.stdinClosed:
+		}
+		p.finish(nil)
+	}()
+	return p
+}
+
 // fakeRunner 记录每次启动参数，并按测试提供的 spawn 返回假子进程。
 type fakeRunner struct {
 	mu    sync.Mutex
@@ -244,6 +262,34 @@ func (f *fakeRunner) specAt(i int) launchSpec {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.specs[i]
+}
+
+func TestChildEnv_PluginLogging(t *testing.T) {
+	t.Setenv("GROOT_PLUGIN_LOG_LEVEL", "inherited")
+	env := childEnv("/sdk", "debug", map[string]string{"word-count": "warn"})
+
+	counts := map[string]int{}
+	values := map[string]string{}
+	for _, kv := range env {
+		key, value, _ := strings.Cut(kv, "=")
+		counts[key]++
+		values[key] = value
+	}
+	if counts["GROOT_PLUGIN_LOG_LEVEL"] != 1 {
+		t.Errorf("GROOT_PLUGIN_LOG_LEVEL 出现 %d 次, want 1", counts["GROOT_PLUGIN_LOG_LEVEL"])
+	}
+	if values["GROOT_PLUGIN_LOG_LEVEL"] != "debug" {
+		t.Errorf("GROOT_PLUGIN_LOG_LEVEL = %q, want debug", values["GROOT_PLUGIN_LOG_LEVEL"])
+	}
+	if values["GROOT_PLUGIN_LOG_LEVELS"] != `{"word-count":"warn"}` {
+		t.Errorf("GROOT_PLUGIN_LOG_LEVELS = %q", values["GROOT_PLUGIN_LOG_LEVELS"])
+	}
+	if values["GROOT_PLUGIN_LOG_FORMAT"] != "json" {
+		t.Errorf("GROOT_PLUGIN_LOG_FORMAT = %q, want json", values["GROOT_PLUGIN_LOG_FORMAT"])
+	}
+	if got := childEnv("/sdk", "info", nil); !slices.Contains(got, "GROOT_PLUGIN_LOG_LEVELS={}") {
+		t.Error("nil 覆盖映射应序列化为 {}", got)
+	}
 }
 
 func TestSupervisor_ReadyThenRunning(t *testing.T) {
@@ -309,6 +355,127 @@ func TestSupervisor_LongLogLineBeforeReady(t *testing.T) {
 	waitFor(t, 2*time.Second, "长日志行后进程仍能进入 running", func() bool {
 		return sup.snapshot().Status == "running"
 	})
+}
+
+func TestSupervisor_ForwardsPluginLog(t *testing.T) {
+	appLog, observed := logger.NewObserved()
+	runner := &fakeRunner{spawn: func(int) (childProcess, error) {
+		return linesThenReadyProcess(300, []string{
+			`GROOT_PLUGIN_LOG {"level":"debug","plugin":"word-count","logger":"app.main","message":"调试","fields":{"k":"v"}}`,
+			`GROOT_PLUGIN_LOG {"level":"warning","plugin":"word-count","message":"警告"}`,
+			`GROOT_PLUGIN_LOG {"level":"critical","plugin":"word-count","message":"严重"}`,
+			`GROOT_PLUGIN_LOG 不是 JSON`,
+			`plain stdout line`,
+		}, readyLine), nil
+	}}
+	cfg := testSupervisorConfig(t, runner)
+	cfg.Log = appLog
+	s := newSupervisor(cfg)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.run(ctx)
+	t.Cleanup(func() { s.stop() })
+
+	waitFor(t, 2*time.Second, "日志全部转发", func() bool { return observed.Len() >= 5 })
+	waitFor(t, 2*time.Second, "就绪行仍被解析", func() bool {
+		return s.snapshot().Status == "running"
+	})
+
+	find := func(msg string) observer.LoggedEntry {
+		for _, e := range observed.All() {
+			if e.Message == msg {
+				return e
+			}
+		}
+		t.Fatalf("未找到日志 %q: %+v", msg, observed.All())
+		return observer.LoggedEntry{}
+	}
+
+	debug := find("调试")
+	if debug.Level != zapcore.DebugLevel {
+		t.Errorf("调试 level = %v, want debug", debug.Level)
+	}
+	ctxMap := debug.ContextMap()
+	if ctxMap["plugin"] != "word-count" || ctxMap["plugin_logger"] != "app.main" {
+		t.Errorf("插件字段 = %#v", ctxMap)
+	}
+	if fields, ok := ctxMap["plugin_fields"].(map[string]any); !ok || fields["k"] != "v" {
+		t.Errorf("plugin_fields = %#v", ctxMap["plugin_fields"])
+	}
+	if _, ok := ctxMap["plugin_pid"]; !ok {
+		t.Error("缺少 plugin_pid")
+	}
+	if got := find("警告").Level; got != zapcore.WarnLevel {
+		t.Errorf("warning level = %v, want warn", got)
+	}
+	if got := find("严重").Level; got != zapcore.ErrorLevel {
+		t.Errorf("critical level = %v, want error", got)
+	}
+	if got := find("GROOT_PLUGIN_LOG 不是 JSON").Level; got != zapcore.InfoLevel {
+		t.Errorf("非法 JSON 应按原文 info 转发, got %v", got)
+	}
+	if got := find("plain stdout line").Level; got != zapcore.InfoLevel {
+		t.Errorf("普通 stdout 行应 info 转发, got %v", got)
+	}
+}
+
+func TestSupervisor_OversizedPluginLogFallsBackToRaw(t *testing.T) {
+	appLog, observed := logger.NewObserved()
+	line := "GROOT_PLUGIN_LOG " + strings.Repeat("x", 2<<20)
+	runner := &fakeRunner{spawn: func(int) (childProcess, error) {
+		return linesThenReadyProcess(301, []string{line}, readyLine), nil
+	}}
+	cfg := testSupervisorConfig(t, runner)
+	cfg.Log = appLog
+	s := newSupervisor(cfg)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.run(ctx)
+	t.Cleanup(func() { s.stop() })
+
+	waitFor(t, 2*time.Second, "超长行被转发", func() bool { return observed.Len() >= 1 })
+	waitFor(t, 2*time.Second, "进程仍就绪", func() bool { return s.snapshot().Status == "running" })
+	if got := observed.All()[0].Level; got != zapcore.InfoLevel {
+		t.Errorf("超长结构化行应按原文 info 转发, got %v", got)
+	}
+}
+
+func TestSupervisor_EmptyPluginLogFallsBackToRaw(t *testing.T) {
+	appLog, observed := logger.NewObserved()
+	runner := &fakeRunner{spawn: func(int) (childProcess, error) {
+		return linesThenReadyProcess(302, []string{
+			`GROOT_PLUGIN_LOG null`,
+			`GROOT_PLUGIN_LOG {}`,
+		}, readyLine), nil
+	}}
+	cfg := testSupervisorConfig(t, runner)
+	cfg.Log = appLog
+	s := newSupervisor(cfg)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.run(ctx)
+	t.Cleanup(func() { s.stop() })
+
+	waitFor(t, 2*time.Second, "空结构化行按原文转发", func() bool { return observed.Len() >= 2 })
+	waitFor(t, 2*time.Second, "进程仍就绪", func() bool { return s.snapshot().Status == "running" })
+	for _, want := range []string{"GROOT_PLUGIN_LOG null", "GROOT_PLUGIN_LOG {}"} {
+		found := false
+		for _, e := range observed.All() {
+			if e.Message != want {
+				continue
+			}
+			found = true
+			if e.Level != zapcore.InfoLevel {
+				t.Errorf("%q 应按原文 info 转发, got %v", want, e.Level)
+			}
+		}
+		if !found {
+			t.Errorf("未找到原文转发日志 %q: %+v", want, observed.All())
+		}
+	}
 }
 
 func TestSupervisor_WritesHandshake(t *testing.T) {
@@ -545,7 +712,7 @@ func TestSupervisor_StopDoesNotRestart(t *testing.T) {
 }
 
 func TestSupervisor_InvalidReadyPort(t *testing.T) {
-	line := `GROOT_PLUGIN_READY {"port":0,"pid":133,"sdk":"1.0.0","plugins":{"a":"ok"}}`
+	line := `GROOT_PLUGIN_READY {"port":0,"pid":133,"sdk":"1.1.0","plugins":{"a":"ok"}}`
 	runner := &fakeRunner{spawn: func(int) (childProcess, error) {
 		return readyHoldingProcess(133, line), nil
 	}}

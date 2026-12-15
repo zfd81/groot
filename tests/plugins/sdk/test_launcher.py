@@ -164,7 +164,7 @@ def _sdk_root() -> Path:
 def _child_env() -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(_sdk_root())
-    env["GROOT_LOG_LEVEL"] = "WARNING"
+    env["GROOT_PLUGIN_LOG_LEVEL"] = "WARNING"
     return env
 
 

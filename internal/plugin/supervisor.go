@@ -16,12 +16,16 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/zfd81/groot/internal/logger"
 )
 
 // readyPrefix 是子进程就绪行的前缀，其后紧跟一段 JSON。
 const readyPrefix = "GROOT_PLUGIN_READY "
+
+// pluginLogPrefix 是插件结构化日志行的前缀，其后紧跟一段 JSON。
+const pluginLogPrefix = "GROOT_PLUGIN_LOG "
 
 const (
 	// internalTokenBytes 是内部令牌的随机字节数，十六进制编码后为 64 个字符。
@@ -70,6 +74,7 @@ type launchSpec struct {
 	WorkDir       string
 	SDKPath       string
 	LogLevel      string
+	LogLevels     map[string]string
 	Plugins       []string
 	InternalToken string
 }
@@ -101,7 +106,9 @@ type supervisorConfig struct {
 	Config      GlobalConfig
 	Log         *logger.Logger
 	LogLevel    string
-	Runner      childRunner
+	// LogLevels 是按插件名覆盖的日志级别，随环境变量传给子进程。
+	LogLevels map[string]string
+	Runner    childRunner
 
 	// 以下字段生产环境留空取默认值，测试注入小值加速。
 	Backoff        []time.Duration
@@ -119,6 +126,15 @@ type readyMessage struct {
 	PID     int               `json:"pid"`
 	SDK     string            `json:"sdk"`
 	Plugins map[string]string `json:"plugins"`
+}
+
+// pluginLogMessage 是插件结构化日志行的 JSON 结构。
+type pluginLogMessage struct {
+	Level   string         `json:"level"`
+	Plugin  string         `json:"plugin"`
+	Logger  string         `json:"logger"`
+	Message string         `json:"message"`
+	Fields  map[string]any `json:"fields"`
 }
 
 // startSignal 是 stdout 扫描协程交给监督循环的就绪结果。
@@ -276,6 +292,7 @@ func (s *supervisor) runOnce(ctx context.Context) attemptOutcome {
 		WorkDir:       s.cfg.PluginsDir,
 		SDKPath:       s.cfg.SDKPath,
 		LogLevel:      s.cfg.LogLevel,
+		LogLevels:     s.cfg.LogLevels,
 		Plugins:       names,
 		InternalToken: token,
 	}
@@ -427,7 +444,8 @@ func readLines(r io.Reader, fn func(line string)) error {
 	}
 }
 
-// pumpStdout 逐行读取子进程 stdout：第一行就绪行解析后交给 readyCh，其余行写入日志。
+// pumpStdout 逐行读取子进程 stdout：第一行就绪行解析后交给 readyCh，
+// 结构化日志行解析后按插件报告的级别转发，其余行按 info 原文写入日志。
 func (s *supervisor) pumpStdout(child childProcess, readyCh chan<- startSignal) {
 	sent := false
 	err := readLines(child.Stdout(), func(line string) {
@@ -443,6 +461,13 @@ func (s *supervisor) pumpStdout(child childProcess, readyCh chan<- startSignal) 
 				readyCh <- startSignal{ready: msg}
 			}
 			return
+		}
+		// 解析失败（含超长行被截断的 JSON）与无前缀行都按原文转发，不能丢日志。
+		if strings.HasPrefix(line, pluginLogPrefix) {
+			if msg, ok := parsePluginLog(line); ok {
+				s.log.LogPlugin(pluginLogLevel(msg.Level), msg.Message, pluginLogFields(msg, child.Pid())...)
+				return
+			}
 		}
 		s.log.Info(line, zap.Int("plugin_pid", child.Pid()))
 	})
@@ -664,6 +689,49 @@ func parseReady(body string) (readyMessage, error) {
 	return msg, nil
 }
 
+// parsePluginLog 解析日志行前缀之后的 JSON；解析失败或没有任何有效内容时 ok 为 false。
+func parsePluginLog(line string) (pluginLogMessage, bool) {
+	var msg pluginLogMessage
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(line, pluginLogPrefix)), &msg); err != nil {
+		return pluginLogMessage{}, false
+	}
+	// null、{} 等没有级别的载荷解析成功但无内容：交回调用方按原文转发，
+	// 不能产生一条消息、级别、插件都为空的宿主日志。
+	if msg.Message == "" && msg.Level == "" && msg.Plugin == "" {
+		return pluginLogMessage{}, false
+	}
+	return msg, true
+}
+
+// pluginLogLevel 把插件报告的级别名映射为 zap 级别，未知级别按 info 处理。
+func pluginLogLevel(level string) zapcore.Level {
+	switch level {
+	case "debug":
+		return zapcore.DebugLevel
+	case "warn", "warning":
+		return zapcore.WarnLevel
+	case "error", "critical":
+		return zapcore.ErrorLevel
+	default:
+		return zapcore.InfoLevel
+	}
+}
+
+// pluginLogFields 把插件日志的附加信息转换为 zap 字段，末尾始终附带 plugin_pid。
+func pluginLogFields(msg pluginLogMessage, pid int) []zap.Field {
+	fields := make([]zap.Field, 0, 4)
+	if msg.Plugin != "" {
+		fields = append(fields, zap.String("plugin", msg.Plugin))
+	}
+	if msg.Logger != "" {
+		fields = append(fields, zap.String("plugin_logger", msg.Logger))
+	}
+	if len(msg.Fields) > 0 {
+		fields = append(fields, zap.Any("plugin_fields", msg.Fields))
+	}
+	return append(fields, zap.Int("plugin_pid", pid))
+}
+
 // newToken 生成 32 字节随机令牌的十六进制编码。
 func newToken() (string, error) {
 	buf := make([]byte, internalTokenBytes)
@@ -718,7 +786,7 @@ func (execRunner) Start(_ context.Context, spec launchSpec) (childProcess, error
 	// 「关 stdin → SIGTERM → 等待 → Kill」优雅停止流程。生命周期完全由 supervisor 管理。
 	cmd := exec.Command(spec.Interpreter, "-m", "groot_plugin_sdk.launcher")
 	cmd.Dir = spec.WorkDir
-	cmd.Env = childEnv(spec.SDKPath, spec.LogLevel)
+	cmd.Env = childEnv(spec.SDKPath, spec.LogLevel, spec.LogLevels)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -789,17 +857,27 @@ func (p *execProcess) Pid() int {
 	return p.cmd.Process.Pid
 }
 
-// childEnv 继承当前进程环境，覆盖 PYTHONPATH、PYTHONUNBUFFERED 与 GROOT_LOG_LEVEL。
-// PYTHONPATH 前置 SDK 目录，已有值保留在其后。
-func childEnv(sdkPath, logLevel string) []string {
+// childEnv 继承当前进程环境，覆盖 PYTHONPATH、PYTHONUNBUFFERED 与插件日志相关变量。
+// PYTHONPATH 前置 SDK 目录，已有值保留在其后。插件日志变量固定由宿主写入：
+// 默认级别、按插件覆盖级别（JSON，空映射为 {}）与格式 json；父进程继承的同名变量
+// 以及旧的 GROOT_LOG_LEVEL 一律丢弃，避免重复或旧值干扰。
+func childEnv(sdkPath, logLevel string, logLevels map[string]string) []string {
 	if logLevel == "" {
 		logLevel = "info"
 	}
-	env := make([]string, 0, len(os.Environ())+3)
+	levelsJSON := "{}"
+	if len(logLevels) > 0 {
+		// 键值都是字符串，编码不会失败；失败时回退为 {} 保证变量仍然有效。
+		if data, err := json.Marshal(logLevels); err == nil {
+			levelsJSON = string(data)
+		}
+	}
+	env := make([]string, 0, len(os.Environ())+5)
 	for _, kv := range os.Environ() {
 		key, _, _ := strings.Cut(kv, "=")
 		switch strings.ToUpper(key) {
-		case "PYTHONPATH", "PYTHONUNBUFFERED", "GROOT_LOG_LEVEL":
+		case "PYTHONPATH", "PYTHONUNBUFFERED", "GROOT_LOG_LEVEL",
+			"GROOT_PLUGIN_LOG_LEVEL", "GROOT_PLUGIN_LOG_LEVELS", "GROOT_PLUGIN_LOG_FORMAT":
 			continue
 		}
 		env = append(env, kv)
@@ -811,6 +889,8 @@ func childEnv(sdkPath, logLevel string) []string {
 	return append(env,
 		"PYTHONPATH="+pythonPath,
 		"PYTHONUNBUFFERED=1",
-		"GROOT_LOG_LEVEL="+logLevel,
+		"GROOT_PLUGIN_LOG_LEVEL="+logLevel,
+		"GROOT_PLUGIN_LOG_LEVELS="+levelsJSON,
+		"GROOT_PLUGIN_LOG_FORMAT=json",
 	)
 }

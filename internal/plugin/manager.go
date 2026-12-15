@@ -181,6 +181,15 @@ func (m *Manager) Start(ctx context.Context) {
 		return
 	}
 
+	// 插件日志默认级别：plugin.yaml 的 logging.level 优先，其次宿主日志级别，最后回退 info。
+	defaultLogLevel := m.cfg.Logging.Level
+	if defaultLogLevel == "" {
+		defaultLogLevel = m.opts.LogLevel
+	}
+	if defaultLogLevel == "" {
+		defaultLogLevel = "info"
+	}
+
 	sup := newSupervisor(supervisorConfig{
 		PluginsDir:  m.pluginsDir,
 		Interpreter: interpreter,
@@ -188,7 +197,8 @@ func (m *Manager) Start(ctx context.Context) {
 		Plugins:     m.validPlugins(),
 		Config:      m.cfg,
 		Log:         m.log,
-		LogLevel:    m.opts.LogLevel,
+		LogLevel:    defaultLogLevel,
+		LogLevels:   m.cfg.Logging.Plugins,
 		Runner:      m.runner,
 		StopTimeout: m.cfg.StopTimeout,
 	})

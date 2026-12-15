@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	managerReadySingle = `GROOT_PLUGIN_READY {"port":53124,"pid":123,"sdk":"1.0.0","plugins":{"asr-router":"ok"}}`
-	managerReadyMulti  = `GROOT_PLUGIN_READY {"port":53124,"pid":123,"sdk":"1.0.0","plugins":{"asr-router":"ok","ocr":"error: No module named 'torch'"}}`
+	managerReadySingle = `GROOT_PLUGIN_READY {"port":53124,"pid":123,"sdk":"1.1.0","plugins":{"asr-router":"ok"}}`
+	managerReadyMulti  = `GROOT_PLUGIN_READY {"port":53124,"pid":123,"sdk":"1.1.0","plugins":{"asr-router":"ok","ocr":"error: No module named 'torch'"}}`
 )
 
 // validPluginFiles 是一个通过目录校验的插件所需的文件。
@@ -318,6 +318,31 @@ func TestManager_StopTimeoutPropagation(t *testing.T) {
 	}
 	if m.sup.stopTimeout != 45*time.Second {
 		t.Errorf("supervisor.stopTimeout = %v, want %v", m.sup.stopTimeout, 45*time.Second)
+	}
+}
+
+func TestManager_PluginLogLevelPropagation(t *testing.T) {
+	home, pluginsDir := newTestHome(t, map[string][]string{"asr-router": validPluginFiles})
+	writeFakeInterpreter(t, pluginsDir)
+	writePluginYAML(t, pluginsDir, "logging:\n  level: debug\n  plugins:\n    asr-router: warn\n")
+
+	proc := readyHoldingProcess(205, managerReadySingle)
+	runner := &fakeRunner{spawn: func(int) (childProcess, error) { return proc, nil }}
+	m := newManagerWithRunner(managerOptions(home), runner)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx)
+	defer m.Stop(ctx)
+
+	waitFor(t, 2*time.Second, "进程进入 running", func() bool {
+		return m.Status().Process.Status == "running"
+	})
+	if m.sup.cfg.LogLevel != "debug" {
+		t.Errorf("supervisor LogLevel = %q, want debug", m.sup.cfg.LogLevel)
+	}
+	if m.sup.cfg.LogLevels["asr-router"] != "warn" {
+		t.Errorf("supervisor LogLevels = %#v, want asr-router=warn", m.sup.cfg.LogLevels)
 	}
 }
 
